@@ -27,11 +27,8 @@ impl<N: Node> Sequential<N> {
     }
 
     fn start(inputs: Inputs<N>, checksum: bool) -> Sequential<N> {
-        let sealed = inputs.seal();
-        let one_part = vec![0; sealed.nodes.len()];
-        let mut engines = Engine::split(sealed, &one_part, 1, checksum);
         Sequential {
-            engine: engines.remove(0),
+            engine: Engine::new(inputs.seal(), checksum),
             stopped: None,
         }
     }

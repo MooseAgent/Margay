@@ -2,10 +2,10 @@
 //! the least delay between parts, so each part runs that far on its own
 
 use super::checksum::{Checksum, Checksums};
-use super::engine::Engine;
 use super::error::Violation;
 use super::inputs::Inputs;
 use super::node::{Node, NodeId};
+use super::part::Part;
 use super::parts;
 use super::queue::Key;
 use super::time::{Duration, Time};
@@ -17,7 +17,7 @@ use std::thread;
 /// delivers to each node the events `Sequential` does, in the same order, on several threads
 pub struct Parallel<N: Node> {
     /// parts of thread `t`: `engines[first[t]..first[t + 1]]`
-    engines: Vec<Engine<N>>,
+    engines: Vec<Part<N>>,
     first: Vec<usize>,
     /// per part: time of its next event
     next: Vec<Option<u64>>,
@@ -32,7 +32,7 @@ type Sent<N> = (u32, Key, <N as Node>::Message);
 
 /// the parts of one thread, for one call of `run`
 struct Crew<'a, N: Node> {
-    engines: &'a mut [Engine<N>],
+    engines: &'a mut [Part<N>],
     next: &'a mut [Option<u64>],
     /// number of its first part
     base: usize,
@@ -97,7 +97,7 @@ where
         let sealed = inputs.seal();
         let plan = parts::plan(&sealed, threads);
         let parts = plan.first.last().copied().unwrap_or(0);
-        let engines = Engine::split(sealed, &plan.part_of, parts, checksum);
+        let engines = Part::split(sealed, &plan.part_of, parts, checksum);
         let mut home = vec![(0, 0); plan.part_of.len()];
         for (part, engine) in (0..).zip(&engines) {
             for (place, id) in (0..).zip(&engine.ids) {
@@ -105,7 +105,7 @@ where
             }
         }
         Parallel {
-            next: engines.iter().map(Engine::next).collect(),
+            next: engines.iter().map(Part::next).collect(),
             engines,
             first: plan.first,
             home,
@@ -304,7 +304,7 @@ where
 
 impl<'a, N: Node> Crew<'a, N> {
     fn new(
-        engines: &'a mut [Engine<N>],
+        engines: &'a mut [Part<N>],
         next: &'a mut [Option<u64>],
         base: usize,
         thread_of: &'a [u32],

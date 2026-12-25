@@ -125,33 +125,9 @@ impl<M> Queue<M> {
 /// most times have few events and do not come here
 #[inline(never)]
 fn count<M>(batch: &mut [(Key, M)], [order, room]: &mut [Vec<(u64, usize)>; 2]) {
-    let places = || batch.iter().map(|(key, _)| key.place);
     order.clear();
-    order.extend(places().zip(0..));
-    if room.len() < batch.len() {
-        room.resize(batch.len(), (0, 0));
-    }
-    let (mut order, mut room) = (&mut order[..], &mut room[..batch.len()]);
-    let differ = places().fold(0, |differ, place| differ | (place ^ batch[0].0.place));
-    // least byte first, each pass keeping the order of the pass before
-    for shift in (0..u64::BITS).step_by(8) {
-        let byte = |place: u64| (place >> shift) as usize & 0xff;
-        if byte(differ) == 0 {
-            continue;
-        }
-        let mut next = [0; 256];
-        order.iter().for_each(|(place, _)| next[byte(*place)] += 1);
-        let mut before = 0;
-        for count in &mut next {
-            (*count, before) = (before, before + *count);
-        }
-        for entry in order.iter() {
-            let at = &mut next[byte(entry.0)];
-            room[*at] = *entry;
-            *at += 1;
-        }
-        mem::swap(&mut order, &mut room);
-    }
+    order.extend(batch.iter().map(|(key, _)| key.place).zip(0..));
+    by_bytes(order, room);
     for same in order.chunk_by_mut(|a, b| a.0 == b.0) {
         if same.len() > 1 {
             same.sort_unstable_by_key(|(_, index)| batch[*index].0.seq);
@@ -166,6 +142,46 @@ fn count<M>(batch: &mut [(Key, M)], [order, room]: &mut [Vec<(u64, usize)>; 2]) 
         }
         order[at].1 = from;
         batch.swap(at, from);
+    }
+}
+
+/// sorts `order` by its first field and keeps equals in the order they came: by counting,
+/// a byte at a time, the bytes in which the fields differ. the work for each entry is
+/// the same however many there are. `room` is space to count into
+pub(super) fn by_bytes(order: &mut Vec<(u64, usize)>, room: &mut Vec<(u64, usize)>) {
+    let Some((first, _)) = order.first().copied() else {
+        return;
+    };
+    if room.len() < order.len() {
+        room.resize(order.len(), (0, 0));
+    }
+    let differ = (order.iter()).fold(0, |differ, (key, _)| differ | (key ^ first));
+    let sorted = order.len();
+    let (mut from, mut to) = (&mut order[..], &mut room[..sorted]);
+    let mut moved = false;
+    // least byte first, each pass keeping the order of the pass before
+    for shift in (0..u64::BITS).step_by(8) {
+        let byte = |key: u64| (key >> shift) as usize & 0xff;
+        if byte(differ) == 0 {
+            continue;
+        }
+        let mut next = [0; 256];
+        from.iter().for_each(|(key, _)| next[byte(*key)] += 1);
+        let mut before = 0;
+        for count in &mut next {
+            (*count, before) = (before, before + *count);
+        }
+        for entry in from.iter() {
+            let at = &mut next[byte(entry.0)];
+            to[*at] = *entry;
+            *at += 1;
+        }
+        mem::swap(&mut from, &mut to);
+        moved = !moved;
+    }
+    if moved {
+        mem::swap(order, room);
+        order.truncate(sorted);
     }
 }
 
@@ -276,6 +292,23 @@ mod tests {
                 }
                 let popped = std::iter::from_fn(|| pair.pop(u64::MAX)).count();
                 assert_eq!(popped, 2 * crowd);
+            }
+        }
+    }
+
+    /// keys that differ in no byte, in one, in all, and equal keys, which keep their order
+    #[test]
+    fn by_bytes_sorts_as_a_stable_sort_does() {
+        let masks = [0, 0xff, 0xff00, 0xffff_0000_00ff, u64::MAX, 0x3];
+        for (seed, count) in (0..).zip([0, 1, 2, 63, 1_000, 5_000]) {
+            for mask in masks {
+                let mut dice = seed;
+                let keys = (0..count).map(|index| (random(&mut dice) & mask, index));
+                let mut order: Vec<(u64, usize)> = keys.collect();
+                let (mut sorted, mut room) = (order.clone(), vec![(7, 7); 3]);
+                sorted.sort_by_key(|(key, _)| *key);
+                by_bytes(&mut order, &mut room);
+                assert_eq!(order, sorted);
             }
         }
     }

@@ -1,5 +1,4 @@
-//! delivers the events of a set of nodes in order. alone it is the whole of a
-//! sequential run; several, each on a thread, are a parallel one
+//! delivers the events of a run in order, from one queue: the whole of a sequential run
 
 use super::checksum::Checksums;
 use super::error::{Rule, Violation};
@@ -8,25 +7,20 @@ use super::node::{Node, NodeId, Outbox, Outgoing, Source};
 use super::queue::{Key, Queue};
 use super::time::{Duration, Time};
 
-/// the nodes of one part of a run. places in its keys are places in `nodes`
+/// the nodes of a run, by id
 pub(super) struct Engine<N: Node> {
-    /// in order of their ids, so the order of places is the order of ids
     pub(super) nodes: Vec<N>,
-    pub(super) ids: Vec<u32>,
     wires: Wires,
     queue: Queue<N::Message>,
     /// events of the time being delivered
     batch: Vec<(Key, N::Message)>,
     outbox: Outbox<N::Message, N::Record>,
     pub(super) checksums: Option<Checksums>,
-    /// sent to nodes of other parts and not yet handed over: part, key, message
-    pub(super) away: Vec<(u32, Key, N::Message)>,
     pub(super) now: u64,
     pub(super) delivered: u64,
 }
 
 struct Wires {
-    part: u32,
     /// edges of node `n`: `edges[first[n]..first[n + 1]]`
     first: Vec<u32>,
     edges: Vec<Edge>,
@@ -35,8 +29,6 @@ struct Wires {
 }
 
 struct Edge {
-    /// part of the node at the far end, and its place there
-    part: u32,
     to: u32,
     rank: u32,
     minimum: u64,
@@ -46,74 +38,34 @@ struct Edge {
 }
 
 impl<N: Node> Engine<N> {
-    /// one engine per part. `part_of[n]`: the part of node `n`
-    pub(super) fn split(
-        sealed: Sealed<N>,
-        part_of: &[u32],
-        parts: usize,
-        checksum: bool,
-    ) -> Vec<Engine<N>> {
-        let mut engines: Vec<Engine<N>> = (0..parts as u32)
-            .map(|part| Engine {
-                nodes: Vec::new(),
-                ids: Vec::new(),
-                wires: Wires {
-                    part,
-                    first: vec![0],
-                    edges: Vec::new(),
-                    timers: Vec::new(),
-                },
-                queue: Queue::new(),
-                batch: Vec::new(),
-                outbox: Outbox::new(),
-                checksums: None,
-                away: Vec::new(),
-                now: 0,
-                delivered: 0,
-            })
-            .collect();
-        let mut counts = vec![0u32; parts];
-        let place: Vec<u32> = (part_of.iter())
-            .map(|part| {
-                let count = &mut counts[*part as usize];
-                *count += 1;
-                *count - 1
-            })
-            .collect();
-        let mut edges = sealed.edges.into_iter();
-        for (id, node) in (0..).zip(sealed.nodes) {
-            let engine = &mut engines[part_of[id as usize] as usize];
-            engine.nodes.push(node);
-            engine.ids.push(id);
-            engine.wires.timers.push(0);
-            let count = sealed.first[id as usize + 1] - sealed.first[id as usize];
-            engine
-                .wires
-                .edges
-                .extend(edges.by_ref().take(count as usize).map(|edge| Edge {
-                    part: part_of[edge.to as usize],
-                    to: place[edge.to as usize],
-                    rank: edge.rank,
-                    minimum: edge.minimum,
-                    last: 0,
-                    sent: 0,
-                }));
-            engine.wires.first.push(engine.wires.edges.len() as u32);
-        }
+    pub(super) fn new(sealed: Sealed<N>, checksum: bool) -> Engine<N> {
+        let nodes = sealed.nodes.len();
+        let edges = sealed.edges.into_iter().map(|edge| Edge {
+            to: edge.to,
+            rank: edge.rank,
+            minimum: edge.minimum,
+            last: 0,
+            sent: 0,
+        });
+        let mut queue = Queue::new();
         for ((time, node, message), seq) in sealed.events.into_iter().zip(0..) {
-            let key = Key {
-                time,
-                place: spot(place[node as usize], Source::INPUT),
-                seq,
-            };
-            engines[part_of[node as usize] as usize]
-                .queue
-                .push(key, message);
+            let place = spot(node, Source::INPUT);
+            queue.push(Key { time, place, seq }, message);
         }
-        for engine in &mut engines {
-            engine.checksums = checksum.then(|| Checksums::new(engine.nodes.len()));
+        Engine {
+            nodes: sealed.nodes,
+            wires: Wires {
+                first: sealed.first,
+                edges: edges.collect(),
+                timers: vec![0; nodes],
+            },
+            queue,
+            batch: Vec::new(),
+            outbox: Outbox::new(),
+            checksums: checksum.then(|| Checksums::new(nodes)),
+            now: 0,
+            delivered: 0,
         }
-        engines
     }
 
     /// delivers every event up to and including `limit`. `record`: key of the event, node, record
@@ -140,10 +92,9 @@ impl<N: Node> Engine<N> {
                 self.nodes[node as usize].handle(now, Source::of(rank), message, &mut self.outbox);
                 for (edge, delay, message) in self.outbox.sent.drain(..) {
                     match self.wires.key(node, key.time, edge, delay) {
-                        Ok((part, key)) if part == self.wires.part => self.queue.push(key, message),
-                        Ok((part, key)) => self.away.push((part, key, message)),
+                        Ok(key) => self.queue.push(key, message),
                         Err(rule) => {
-                            let node = NodeId(self.ids[node as usize]);
+                            let node = NodeId(node);
                             return Err(Violation {
                                 time: now,
                                 node,
@@ -153,15 +104,10 @@ impl<N: Node> Engine<N> {
                     }
                 }
                 for entry in self.outbox.records.drain(..) {
-                    record(key, NodeId(self.ids[node as usize]), entry);
+                    record(key, NodeId(node), entry);
                 }
             }
         }
-    }
-
-    /// takes an event sent from another part
-    pub(super) fn accept(&mut self, key: Key, message: N::Message) {
-        self.queue.push(key, message);
     }
 
     /// time of its next event
@@ -171,14 +117,14 @@ impl<N: Node> Engine<N> {
 }
 
 impl Wires {
-    /// checks one send or timer of `node`, and gives its place in the order and the part it goes to
+    /// checks one send or timer of `node`, and gives its place in the order
     fn key(
         &mut self,
         node: u32,
         now: u64,
         edge: Option<Outgoing>,
         delay: Duration,
-    ) -> Result<(u32, Key), Rule> {
+    ) -> Result<Key, Rule> {
         let arrival = now.checked_add(delay.as_ps()).ok_or(Rule::TimeOverflow)?;
         let Some(number) = edge else {
             if delay == Duration::ZERO {
@@ -186,12 +132,11 @@ impl Wires {
             }
             let seq = &mut self.timers[node as usize];
             *seq += 1;
-            let key = Key {
+            return Ok(Key {
                 time: arrival,
                 place: spot(node, Source::TIMER),
                 seq: *seq,
-            };
-            return Ok((self.part, key));
+            });
         };
         let (first, end) = (self.first[node as usize], self.first[node as usize + 1]);
         if number.0 >= end - first {
@@ -216,14 +161,11 @@ impl Wires {
         }
         edge.last = arrival;
         edge.sent += 1;
-        Ok((
-            edge.part,
-            Key {
-                time: arrival,
-                place: spot(edge.to, edge.rank),
-                seq: edge.sent,
-            },
-        ))
+        Ok(Key {
+            time: arrival,
+            place: spot(edge.to, edge.rank),
+            seq: edge.sent,
+        })
     }
 }
 

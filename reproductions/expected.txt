@@ -356,6 +356,17 @@ $ infiniflow_2026 victim lanes=2
 8 3 10004 5000000 1693255
 0 3 10001 5000000 1694682
 1 2 10000 45000000 4230151
+$ infiniflow_2026 victim fc=infiniflow lanes=2
+6 3 10002 5000000 1728176
+7 3 10003 5000000 1728263
+8 3 10004 5000000 1728349
+0 3 10001 5000000 1729785
+1 2 10000 45000000 4319794
+$ infiniflow_2026 share us=200 qmin=1 qmax=3
+flow 1: 10.0 Gb/s, 0.058 of the buffer in flight or queued, may have 0.063
+flow 2: 10.0 Gb/s, 0.058 of the buffer in flight or queued, may have 0.063
+flow 3: 10.0 Gb/s, 0.058 of the buffer in flight or queued, may have 0.063
+flow 4: 70.0 Gb/s, 0.343 of the buffer in flight or queued, may have 1.000
 $ awk 'BEGIN { print 300; for (i = 0; i < 300; i++) printf "%d %d %d %d %d %.9f\n", 37 * i % 1024, (91 * i + 5) % 1024, 2 + i % 6, 10000 + i, 1000 + i * i * 7919 % 400000, i / 1e7 }' >flows.txt
 $ for fc in cbfc pfc infiniflow; do infiniflow_2026 fabric flows=flows.txt fc=$fc lanes=8 kb=6400 >$fc; infiniflow_2026 table $fc fc=$fc; done
 size flows mean p99

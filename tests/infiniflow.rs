@@ -131,13 +131,19 @@ fn a_channel_that_is_held_up_holds_up_no_other() {
     }
 }
 
-/// flows between 8 hosts on 2 leaves and 2 spines, on few channels and with a buffer of 2 to 9
-/// packets. all end, and then every port has all its credits back
+/// flows between 8 hosts on 2 leaves and 2 spines, on few channels, with a buffer of 2 to 9
+/// packets and limits that fall early and far. all end, and then every port has all its credits
+/// back
 #[test]
 fn every_flow_ends_and_every_credit_comes_back() {
     for seed in 0..20 {
         let mut dice = Random::new(seed, 0, 0);
-        let config = config(1 + dice.below(4) as u32, 2 + dice.below(8) as u32);
+        let [qmin, more] = [(); 2].map(|()| dice.below(3) as u32 * PACKET);
+        let config = Config {
+            qmin,
+            qmax: qmin + more,
+            ..config(1 + dice.below(4) as u32, 2 + dice.below(8) as u32)
+        };
         let mut network = Network::with_program(seed, InfiniFlow::new(config));
         let spines = [(); 2].map(|()| network.switch(Duration::ZERO));
         let mut hosts = Vec::new();

@@ -3,7 +3,11 @@
 //!   cargo run --release --features mimalloc --example infiniflow_2026 -- victim [lanes=1]
 //! four hosts send 5 MB each to one host from 1 ms on. one of them shares the link between two
 //! switches with the victim, a flow of 45 MB to an idle host that began at time zero. with
-//! `lanes=2` the victim has a lane of its own (Figure 2)
+//! `lanes=2` the victim has a lane of its own (Figures 2 and 13)
+//!   ... --example infiniflow_2026 -- share [us=1000] [delay=5]
+//! InfiniFlow with four flows over one link, three of which go on over links of 10 Gb/s. a port has
+//! a buffer of twice what a link with `delay` us carries in an RTT. prints the throughput of each
+//! from the middle to the end, and its share of the buffer of the first port (Figure 14)
 //!   ... --example infiniflow_2026 -- fabric flows=FILE [lanes=8 kb=100000 seed=1 threads=1]
 //! 1,024 hosts under 32 leaves and 8 spines (Figures 3 and 15). each line of the file is a flow, as
 //! in the authors' ns-3: source, destination, lane, port, bytes, start in seconds. a switch has
@@ -16,8 +20,8 @@
 //! port and the room left at the second, every 100 ns (Figure 21)
 //!   ... --example infiniflow_2026 -- table FILE [fc=cbfc]
 //! mean and 99th percentile of the slowdown of those flows, by size
-//! `fc=cbfc|pfc|infiniflow`: the flow control, the last for the fabric alone. `byte=79`: the ps
-//! that a byte takes
+//! `fc=cbfc|pfc|infiniflow`: the flow control, for InfiniFlow with [qmin=3 qmax=6] packets.
+//! `byte=79`: the ps that a byte takes
 
 mod options;
 
@@ -27,8 +31,8 @@ use margay::model::program::infiniflow::{self, InfiniFlow};
 use margay::model::roce::control::FixedRate;
 use margay::model::roce::{self, Header, Record as Done};
 use margay::model::{
-    Buffer, Flow, HostId, LeafSpine, Link, MessageHandler, Multipath, Network, Program, Rate,
-    Record, Roce, Speed,
+    Buffer, Flow, HostId, LeafSpine, Link, MessageHandler, Multipath, Network, Program, Queue,
+    Rate, Record, Roce, Speed, SwitchId,
 };
 use options::Options;
 use std::collections::BTreeMap;
@@ -91,24 +95,37 @@ where
     Ok(())
 }
 
+/// `buffer`: bytes for a port. Qmin and Qmax are in packets
+fn marked(options: &Options, channels: u32, buffer: u32) -> Fallible<InfiniFlow<Header<()>>> {
+    let roce::Config { mss, header, .. } = preset::roce();
+    let packets = |name, or| Ok::<_, Box<dyn Error>>(options.number(name, or)? as u32);
+    Ok(InfiniFlow::new(infiniflow::Config {
+        qmin: packets("qmin", 3)? * (mss + header),
+        qmax: packets("qmax", 6)? * (mss + header),
+        ..preset::infiniflow(channels, buffer)
+    }))
+}
+
+/// InfiniFlow: a host whose NIC has a link to `switch`. the host reacts to nothing that comes
+/// back, so the link between the two only adds its delay to each FCT, 4 times
+fn behind_nic(
+    network: &mut Network<Transport, (), InfiniFlow<Header<()>>>,
+    switch: SwitchId,
+    link: Link,
+    queues: &[Queue],
+) -> Fallible<HostId> {
+    let inside = Link::new(Speed::per_byte(Duration::from_ps(1)), link.delay);
+    let nic = network.switch(Duration::ZERO);
+    network.link(switch, nic, link, queues)?;
+    Ok(network.host(nic, inside, (queues, queues), transport(link.speed), ())?)
+}
+
 fn victim(options: &Options, fc: &str, speed: Speed) -> Fallible<()> {
     let lane = match options.number("lanes", 1)? {
         1 => 3,
         2 => 2,
         other => return Err(format!("lanes={other}: not 1 or 2").into()),
     };
-    // of 40 MB, which the authors divide by other numbers of ports
-    let ports = if fc == "pfc" { 41 } else { 64 };
-    let mut network = Network::new(options.number("seed", 1)?);
-    network.buffer(per_lane(fc, 8, 40_000_000 / ports / 8));
-    let (link, queues) = (Link::new(speed, Duration::from_us(1)), queues(8));
-    let [near, far] = [(); 2].map(|()| network.switch(Duration::ZERO));
-    network.link(near, far, link, &queues)?;
-    let mut hosts = Vec::new();
-    for switch in [near, near, far, far, far, far, far] {
-        let queues = (&queues[..], &queues[..]);
-        hosts.push(network.host(switch, link, queues, transport(speed), ())?);
-    }
     let flows = [
         (0, 1, 2, lane, 45_000_000),
         (1_000, 0, 3, 3, 5_000_000),
@@ -116,20 +133,123 @@ fn victim(options: &Options, fc: &str, speed: Speed) -> Fallible<()> {
         (1_000, 5, 3, 5, 5_000_000),
         (1_000, 6, 3, 6, 5_000_000),
     ];
+    // in the authors' topology 4 and 5 are the switches
+    let names = [0, 1, 2, 3, 6, 7, 8];
+    let ended = |from: u32, to: HostId, port, size, fct: Duration| {
+        let [from, to] = [from, to.0].map(|host| names[host as usize]);
+        println!("{from} {to} {port} {size} {}", fct.as_ps() / 1_000);
+    };
+    let (seed, link) = (
+        options.number("seed", 1)?,
+        Link::new(speed, Duration::from_us(1)),
+    );
+    if fc == "infiniflow" {
+        let mut network = Network::with_program(seed, marked(options, 8, 40_000_000 / 64)?);
+        let queues = queues(3);
+        let [near, far] = [(); 2].map(|()| network.switch(Duration::ZERO));
+        network.link(near, far, link, &queues)?;
+        let mut hosts = Vec::new();
+        for switch in [near, near, far, far, far, far, far] {
+            hosts.push(behind_nic(&mut network, switch, link, &queues)?);
+        }
+        for (port, (start, from, to, lane, size)) in (10_000..).zip(flows) {
+            let start = Time::ZERO + Duration::from_us(start);
+            network.start(
+                start,
+                hosts[from],
+                Flow::new(hosts[to], port * 8 + lane, size),
+            )?;
+        }
+        return run(network, options, |from, to, id, size, fct| {
+            ended(from, to, id / 8, size, fct - link.delay.times(4));
+        });
+    }
+    // of 40 MB, which the authors divide by other numbers of ports
+    let ports = if fc == "pfc" { 41 } else { 64 };
+    let mut network = Network::new(seed);
+    network.buffer(per_lane(fc, 8, 40_000_000 / ports / 8));
+    let queues = queues(8);
+    let [near, far] = [(); 2].map(|()| network.switch(Duration::ZERO));
+    network.link(near, far, link, &queues)?;
+    let mut hosts = Vec::new();
+    for switch in [near, near, far, far, far, far, far] {
+        let queues = (&queues[..], &queues[..]);
+        hosts.push(network.host(switch, link, queues, transport(speed), ())?);
+    }
     for (port, (start, from, to, lane, size)) in (10_000..).zip(flows) {
         let start = Time::ZERO + Duration::from_us(start);
         let flow = Flow {
-            class: Some(lane),
+            class: Some(lane as u8),
             ..Flow::new(hosts[to], port, size)
         };
         network.start(start, hosts[from], flow)?;
     }
-    // in the authors' topology 4 and 5 are the switches
-    let names = [0, 1, 2, 3, 6, 7, 8];
-    run(network, options, |from, to, port, size, fct| {
-        let [from, to] = [from, to.0].map(|host| names[host as usize]);
-        println!("{from} {to} {port} {size} {}", fct.as_ps() / 1_000);
-    })
+    run(network, options, ended)
+}
+
+fn share(options: &Options, speed: Speed) -> Fallible<()> {
+    let delay = Duration::from_us(options.number("delay", 5)?);
+    let buffer = 2 * Rate::of(speed).bytes(delay.times(2)) as u32;
+    let mut network = Network::with_program(1, marked(options, 8, buffer)?);
+    let queues = queues(3);
+    let [near, far] = [(); 2].map(|()| network.switch(Duration::ZERO));
+    network.link(near, far, Link::new(speed, delay), &queues)?;
+    let slow = Speed::per_byte(Duration::from_ps(800));
+    let mut hosts = Vec::new();
+    for _ in 0..4 {
+        hosts.push(behind_nic(
+            &mut network,
+            near,
+            Link::new(speed, Duration::from_ns(500)),
+            &queues,
+        )?);
+    }
+    for speed in [slow, slow, slow, speed] {
+        hosts.push(behind_nic(
+            &mut network,
+            far,
+            Link::new(speed, delay),
+            &queues,
+        )?);
+    }
+    for flow in 0..4 {
+        let to = hosts[flow + 4];
+        network.start(Time::ZERO, hosts[flow], Flow::new(to, flow as u32, 1 << 40))?;
+    }
+    let (inputs, nodes) = network.build()?;
+    let (mut run, end) = (Parallel::new(inputs, 1), options.number("us", 1_000)?);
+    let (mut from, mut held, mut limits) = ([0; 4], [0; 4], [0; 4]);
+    for us in 1..=end {
+        run.run(Time::ZERO + Duration::from_us(us), &mut Vec::new())?;
+        let switch = |at: SwitchId| {
+            run.node(nodes.switches[at.0 as usize])
+                .switch()
+                .expect("one")
+        };
+        let sent = [1, 2, 3, 4].map(|port| switch(far).ports()[port].counters().bytes);
+        if us == end / 2 {
+            from = sent;
+        }
+        for flow in 0..4 {
+            let (limit, in_flight) = switch(near).program().in_flight(0, flow as u32);
+            if us > end / 2 {
+                held[flow] += u64::from(in_flight);
+                limits[flow] += u64::from(limit);
+            }
+            if us == end {
+                let bits = (sent[flow] - from[flow]) * 8;
+                let samples = (end - end / 2) * u64::from(buffer);
+                println!(
+                    "flow {}: {:.1} Gb/s, {:.3} of the buffer in flight or queued, may have {:.3}",
+                    flow + 1,
+                    bits as f64 / (end - end / 2) as f64 / 1e3,
+                    held[flow] as f64 / samples as f64,
+                    limits[flow] as f64 / samples as f64,
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// a packet of the FPGA
@@ -313,13 +433,10 @@ fn behind_nics(
     (channels, buffer): (u32, u32),
     link: Link,
 ) -> Fallible<()> {
-    let program = InfiniFlow::new(preset::infiniflow(channels, buffer));
+    let program = marked(options, channels, buffer)?;
     let mut network = Network::with_program(options.number("seed", 1)?, program);
     // for updates, ACKs and data
     let queues = queues(3);
-    // from a host to its NIC. a host reacts to nothing that comes back, so the delay only adds to
-    // each FCT
-    let inside = Link::new(Speed::per_byte(Duration::from_ps(1)), link.delay);
     let spines: Vec<_> = (0..SPINES)
         .map(|_| network.switch(Duration::ZERO))
         .collect();
@@ -330,10 +447,7 @@ fn behind_nics(
             network.link(leaf, *spine, link, &queues)?;
         }
         for _ in 0..HOSTS_PER_LEAF {
-            let nic = network.switch(Duration::ZERO);
-            network.link(leaf, nic, link, &queues)?;
-            let queues = (&queues[..], &queues[..]);
-            hosts.push(network.host(nic, inside, queues, transport(link.speed), ())?);
+            hosts.push(behind_nic(&mut network, leaf, link, &queues)?);
         }
     }
     for line in lines {
@@ -392,17 +506,21 @@ fn main() -> Fallible<()> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let (scenario, given) = match words[..] {
         ["table", _, ..] => ("table", &words[2..]),
-        [scenario @ ("victim" | "prototype" | "fabric"), ..] => (scenario, &words[1..]),
+        [scenario @ ("victim" | "share" | "prototype" | "fabric"), ..] => (scenario, &words[1..]),
         _ => {
             return Err(
-                "infiniflow_2026 victim, prototype, fabric flows=FILE or table FILE".into(),
+                "infiniflow_2026 victim, share, prototype, fabric flows=FILE or table FILE".into(),
             );
         }
     };
-    let options = Options::new(given, "fc lanes byte seed threads flows kb paths us")?;
+    let options = Options::new(
+        given,
+        "fc lanes byte seed threads flows kb paths us delay qmin qmax",
+    )?;
     let speed = Speed::per_byte(Duration::from_ps(options.number("byte", 80)?));
     match (scenario, options.word("fc").unwrap_or("cbfc")) {
-        ("victim", fc @ ("cbfc" | "pfc")) => victim(&options, fc, speed),
+        ("victim", fc @ ("cbfc" | "pfc" | "infiniflow")) => victim(&options, fc, speed),
+        ("share", _) => share(&options, speed),
         ("prototype", _) => prototype(&options),
         ("fabric", fc @ ("cbfc" | "pfc" | "infiniflow")) => fabric(&options, fc, speed),
         ("table", fc @ ("cbfc" | "pfc" | "infiniflow")) => table(words[1], fc),

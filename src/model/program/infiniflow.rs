@@ -152,9 +152,10 @@ impl<H> Port<H> {
 
     fn may_send(&self, channel: Channel, bytes: u32) -> bool {
         let sending = &self.sending[&channel];
-        let after = sending.sent.wrapping_sub(sending.left) + bytes;
-        // in the authors' code data stays below its limit, and ACKs may reach theirs
-        let within = after < sending.limit + u32::from(channel.is_none());
+        let there = sending.sent.wrapping_sub(sending.left);
+        // in the authors' code data stays below its limit, and ACKs may reach theirs. a limit is
+        // for more than 1 packet at least, as in the paper: with less a channel stops for good
+        let within = there == 0 || there + bytes < sending.limit + u32::from(channel.is_none());
         within && self.limit.wrapping_sub(self.sent) >= bytes
     }
 

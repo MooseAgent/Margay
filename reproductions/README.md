@@ -59,7 +59,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [LinkGuardian](linkguardian-2023/README.md), SIGCOMM 2023 | testbed of 2 Tofino switches | speed of a link that corrupts packets within 2% at 100 Gb/s, goodput of CUBIC over it within 0.1% |
 | [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.5, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 219, and 116 to 214 in ns-3 |
 | | the paper, 256 hosts | ABM lowers it by 90% and 92% at 40% and 80% load, and by 90% and 94% in the paper |
-| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 0.99 to 1.01. Under bursts of RDMA Reverie has 44% to 56% fewer PFC pauses than SONiC, and 43% to 53% in ns-3. Bursts of TCP gain only by a rule that the paper does not mention |
+| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 1.00. Under bursts of RDMA Reverie has 45% to 57% fewer PFC pauses than SONiC, and 44% to 53% in ns-3. Bursts of TCP finish 18% to 27% sooner, 19% to 30% in ns-3 with one error corrected, and 33.7% in the paper |
 
 ## Optical circuits
 

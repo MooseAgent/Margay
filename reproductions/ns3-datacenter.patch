@@ -6,6 +6,7 @@ rdma-queue-pair.cc: PowerTCP compares the telemetry of a flow's first ACK with m
 powertcp-evaluation-burst.cc: with ACKS_FIRST in the environment, switches put ACKs ahead of data. ACK_HIGH_PRIO of the configuration does so at hosts alone.
 abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what a port holds below the shared buffer, where the buffer management does not count it. --fifoHosts gives a host a FIFO queue in place of FQ-CoDel.
 reverie-evaluation-sigcomm2023.cc: --flowFile takes the flows from a file, and --flowFcts writes when each has completed. The end of the arrivals is no longer cut to whole seconds. --unscheduled is for how many packets of a TCP flow the threshold of a queue is raised, 100 in their program.
+switch-mmu.cc: the thresholds of Reverie and ABM are divided by the number of congested queues, and a queue counted as congested until its next packet came, however long ago it had drained. It is counted anew when a packet leaves it too, unless STALE_COUNT is in the environment.
 switch-node.cc: with PATH_BY_PORT in the environment, the source port of a flow picks its next hop in place of a hash, so that a file can give a flow its path.
 
 --- a/simulator/ns-3.39/examples/ABM/abm-evaluation.cc
@@ -264,6 +265,52 @@ switch-node.cc: with PATH_BY_PORT in the environment, the source port of a flow 
  	for (uint32_t i = 0; i < IntHeader::maxHop; i++) {
  		hp.hopState[i].u = 1;
  		hp.hopState[i].incStage = 0;
+--- a/simulator/ns-3.39/src/point-to-point/model/switch-mmu.cc
++++ b/simulator/ns-3.39/src/point-to-point/model/switch-mmu.cc
+@@ -955,6 +955,7 @@ void SwitchMmu::RemoveFromIngressAdmission(uint32_t port, uint32_t qIndex, uint3
+ 				sharedPoolUsed = 0;
+ 		}
+ 		xoffTotalUsed += xoffUsed[port][qIndex]; // add the current used headroom to total headroom
++		Recount(port, qIndex, "ingress");
+ 	}
+ }
+ 
+@@ -997,9 +998,25 @@ void SwitchMmu::RemoveFromEgressAdmission(uint32_t port, uint32_t qIndex, uint32
+ 		if (egress_bytes[port][qIndex] < egressLpf_bytes[port][qIndex]) {
+ 			egressLpf_bytes[port][qIndex] = egress_bytes[port][qIndex];
+ 		}
++		Recount(port, qIndex, "egress");
+ 	}
+ }
+ 
++// how far a queue counts as congested moves when a packet leaves it as well. STALE_COUNT: only
++// when the next one comes
++void SwitchMmu::Recount(uint32_t port, uint32_t qIndex, std::string inout) {
++	static const bool stale = getenv("STALE_COUNT");
++	if (stale)
++		return;
++	bool ingress = inout == "ingress";
++	double now;
++	if (bufferModel == "reverie")
++		now = ingress ? ingressLpf_bytes[port][qIndex] : egressLpf_bytes[port][qIndex];
++	else
++		now = ingress ? ingress_bytes[port][qIndex] : egress_bytes[port][qIndex];
++	setCongested(port, qIndex, inout, std::min(now / congestionIndicator, 1.0));
++}
++
+ 
+ 
+ uint64_t SwitchMmu::GetHdrmBytes(uint32_t port, uint32_t qIndex) {
+--- a/simulator/ns-3.39/src/point-to-point/model/switch-mmu.h
++++ b/simulator/ns-3.39/src/point-to-point/model/switch-mmu.h
+@@ -88,6 +88,7 @@ public:
+ 	uint64_t GetIngressSharedUsed();
+ 
+ 	void setCongested(uint32_t portId, uint32_t qIndex, std::string inout, double satLevel);
++	void Recount(uint32_t port, uint32_t qIndex, std::string inout);
+ 
+ 	double GetNofP(std::string inout, uint32_t qIndex);
+ 
 --- a/simulator/ns-3.39/src/point-to-point/model/switch-node.cc
 +++ b/simulator/ns-3.39/src/point-to-point/model/switch-node.cc
 @@ -104,6 +104,9 @@ int SwitchNode::GetOutDev(Ptr<const Packet> p, CustomHeader &ch) {

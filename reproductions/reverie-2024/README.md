@@ -1,6 +1,6 @@
 # Reverie
 
-[Reverie](https://www.usenix.org/conference/nsdi24/presentation/addanki-reverie) (Addanki, Bai, Schmid and Apostolaki, NSDI 2024) shares the buffer of a switch between RDMA and TCP. SONiC, the usual switch software, gives lossless and lossy traffic pools and thresholds of their own, so a burst of one takes the buffer of the other. Reverie admits both by a single threshold on the free buffer, and holds against it not the length of a queue but its moving average, so that a queue may exceed the threshold for the length of a burst. On the same flows margay and the authors' ns-3 agree. Under bursts of RDMA Reverie has 44% to 56% fewer PFC pauses than SONiC in margay and 43% to 53% fewer in ns-3. Under bursts of TCP the lower FCT that the paper reports comes from a rule of the authors' program that its text does not have. Without that rule Reverie is slower than SONiC, by 9% to 13% in ns-3 and by 6% to 10% in margay.
+[Reverie](https://www.usenix.org/conference/nsdi24/presentation/addanki-reverie) (Addanki, Bai, Schmid and Apostolaki, NSDI 2024) shares the buffer of a switch between RDMA and TCP. SONiC, the usual switch software, gives lossless and lossy traffic pools and thresholds of their own, so a burst of one takes the buffer of the other. Reverie admits both by a single threshold on the free buffer, and holds against it not the length of a queue but its moving average, so that a queue may exceed the threshold for the length of a burst. On the same flows margay and the authors' ns-3 agree. Under bursts of RDMA Reverie has 45% to 57% fewer PFC pauses than SONiC in margay and 44% to 53% fewer in ns-3. Under bursts of TCP the mean FCT of the burst is 18% to 27% lower in margay and 19% to 30% lower in ns-3, and the paper reports 33.7%. For that the ns-3 needs a correction: it goes on [counting queues as congested](#a-count-that-went-stale) that have drained, and as published it makes the bursts slower than under SONiC.
 
 ## Setup
 
@@ -11,9 +11,11 @@ We run 2 cases of the paper for 50 ms each:
 - TCP carries web search flows, and hosts query 16 others that answer at the same time with 2 MB in total over RDMA.
 - RDMA carries the web search flows, and the answers have 1.5 MB in total and use TCP.
 
-margay is `examples/reverie_2024.rs` with the preset [`reverie-2024`](../../src/model/presets/reverie-2024.md). It writes its flows to a file, which gives each of them its spine as well. [ns-3.sh](ns-3.sh) runs the same file on the authors' [ns3-datacenter](https://github.com/inet-tub/ns3-datacenter) at commit `4dd55d8` with the settings of their script. An FCT slowdown is the FCT over 1 base RTT (17.28 µs) plus the transmission time of the flow at 25 Gb/s.
+Each host has 20 queries a second, 10 times as many as in the paper, so that 50 ms have 258 to 267 of them. The [last table](#the-rate-of-the-paper) has margay at the paper's rate for the 2 s of the authors' scripts.
 
-The paper holds every packet against the same threshold. In the authors' program the first 100 packets of a TCP flow have a threshold 1,024 times as high under Reverie, a rule that ABM has for the first RTT of a flow. Under SONiC they do not. The tables have Reverie by the paper and by the program.
+margay is `examples/reverie_2024.rs` with the preset [`reverie-2024`](../../src/model/presets/reverie-2024.md). It writes its flows to a file, which gives each of them its spine as well. [ns-3.sh](ns-3.sh) runs the same file on the authors' [ns3-datacenter](https://github.com/inet-tub/ns3-datacenter) at commit `4dd55d8` with [ns3-datacenter.patch](../ns3-datacenter.patch) and the settings of their script. An FCT slowdown is the FCT over 1 base RTT (17.28 µs) plus the transmission time of the flow at 25 Gb/s.
+
+The paper holds every packet against the same threshold, and so do the tables. In the authors' program the first 100 packets of a TCP flow have a threshold 1,024 times as high under Reverie, a rule that ABM has for the first RTT of a flow. `sharing=reverie-ns3` has it too.
 
 ## Bursts of RDMA
 
@@ -22,16 +24,13 @@ The load is that of the TCP flows on the uplinks. "Answers" is the mean FCT slow
 | Load | Buffer | Pauses, ns-3 | margay | Answers, ns-3 | margay | Short flows, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 20% | SONiC | 5,004 | 5,156 | 12.1 | 12.2 | 11.8 | 12.4 |
-| | Reverie | 2,790 | 2,881 | 11.9 | 11.9 | 7.8 | 8.5 |
-| | Reverie, program | 2,848 | 2,852 | 11.9 | 11.9 | 7.3 | 7.7 |
+| | Reverie | 2,808 | 2,834 | 11.9 | 11.9 | 8.7 | 9.6 |
 | 40% | SONiC | 6,388 | 6,366 | 13.5 | 13.5 | 16.5 | 19.4 |
-| | Reverie | 3,369 | 3,290 | 12.8 | 12.7 | 10.9 | 11.7 |
-| | Reverie, program | 3,229 | 3,251 | 12.8 | 12.7 | 9.9 | 10.3 |
+| | Reverie | 3,172 | 3,345 | 12.7 | 12.6 | 11.4 | 31.4 |
 | 60% | SONiC | 8,579 | 9,078 | 15.1 | 15.1 | 16.9 | 33.1 |
-| | Reverie | 3,995 | 4,017 | 13.2 | 13.3 | 40.4 | 42.3 |
-| | Reverie, program | 4,139 | 3,996 | 13.2 | 13.2 | 11.0 | 10.4 |
+| | Reverie | 3,991 | 3,902 | 13.2 | 13.3 | 44.9 | 40.9 |
 
-The paper reports 60% fewer pauses than SONiC and an FCT of the answers that is 18.5% lower, both on average over the loads. At 60% load we have 52% to 56% and 12% to 13%. Without the rule of the program more than 1% of the short TCP flows wait for an RTO at that load.
+The paper reports 60% fewer pauses than SONiC and an FCT of the answers that is 18.5% lower, both on average over the loads. At 60% load we have 53% to 57% and 12%. The short flows of TCP depend on the few that wait for an RTO. Under Reverie at 40% load these are 4 of 1,244 in ns-3 and 13 in margay, so the 99th percentile falls on either side of them. At 60% load they are 34 and 35 of 1,846. The rule of the program saves them: the 99th percentile is then 10.3 in both.
 
 ## Bursts of TCP
 
@@ -40,23 +39,31 @@ The load is that of the RDMA flows. "Answers" is the mean FCT slowdown of the TC
 | Load | Buffer | Answers, ns-3 | margay | Short flows, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- |
 | 20% | SONiC | 17.4 | 17.2 | 9.0 | 10.2 |
-| | Reverie | 18.9 | 18.9 | 10.3 | 9.7 |
-| | Reverie, program | 11.3 | 11.2 | 9.8 | 10.2 |
+| | Reverie | 12.1 | 12.5 | 10.3 | 10.2 |
 | 40% | SONiC | 17.4 | 17.5 | 13.2 | 12.2 |
-| | Reverie | 18.9 | 18.6 | 13.8 | 14.1 |
-| | Reverie, program | 11.7 | 11.4 | 13.5 | 14.0 |
+| | Reverie | 12.4 | 12.8 | 14.3 | 13.9 |
 | 60% | SONiC | 17.9 | 17.7 | 22.8 | 21.0 |
-| | Reverie | 20.2 | 19.5 | 21.6 | 20.5 |
-| | Reverie, program | 13.1 | 12.0 | 23.5 | 21.7 |
+| | Reverie | 14.6 | 14.5 | 21.6 | 20.4 |
 
-All 94 packets of an answer are among the first 100 of its flow, so the program admits them as long as the pool has room. That gives the answers a slowdown 27% to 35% lower than under SONiC in ns-3 and 32% to 35% lower in margay, and the paper reports 33.7%. By the rule of the paper it is higher than under SONiC, by 9% to 13% in ns-3 and by 6% to 10% in margay.
+The answers have a slowdown 19% to 30% lower than under SONiC in ns-3 and 18% to 27% lower in margay. The paper reports 33.7% on average over the loads, with the rule of the program. That gives 11.1, 11.3 and 12.0 in ns-3 and 11.1, 11.4 and 12.3 in margay, which is 31% to 36% lower.
 
 The median over flows of the FCT in margay over that in ns-3 is between 0.99 and 1.01 in every row of both tables.
+
+## The rate of the paper
+
+Here each host has the paper's 2 queries a second, and flows start for 2 s. The table has margay's mean slowdown of the answers, and the pauses under bursts of RDMA.
+
+@C@
+
+## A count that went stale
+
+A threshold is α times the free buffer over the number of congested queues of the class. How far a queue counts as congested follows from its moving average. The authors' program works that out for a queue when a packet comes to it. After a burst no packet comes, and the queue stays in the count until the next burst for the same port, which at the paper's rate comes half a second later on average. So each port that has had a burst lowers the thresholds of all others.
+
+The patch counts a queue anew when a packet leaves it too, as margay does. `STALE_COUNT=1` runs the program as published. Then the mean slowdown of the TCP answers is 18.9, 18.9 and 20.2 at 20%, 40% and 60% load, which is 9% to 13% above SONiC. The program has a second rule that hides this. The first 100 packets of a TCP flow, which are all 94 of an answer, have a threshold 1,024 times as high and get in as long as the pool has room.
 
 ## Differences
 
 - The slowest answers over TCP take longer in ns-3. Under SONiC at 20% load 89 of the 4,128 need more than 2 ms there and 18 in margay. That is not traced.
-- The paper has 2 queries a second from each host. We have 20, so that 50 ms have 258 to 267 of them.
 - The program sets headroom aside for a class of control packets as well, whose bytes it does not count. The preset does the same with a class that has no traffic.
 - Not run: ABM, which the authors extend to lossless classes, PowerTCP for RDMA, which the paper has under bursts of TCP, and other sizes of bursts.
 

@@ -485,17 +485,17 @@ FCT 15.9 us at the 99th percentile, 6.0 us on average: 4.3 and 1.6 epochs. goodp
 $ negotiator_2024 fabric=thin-clos ms=1 pb=0 pq=0
 FCT 125.3 us at the 99th percentile, 17.4 us on average: 34.2 and 4.8 epochs. goodput 50.7%, 70.2% of grants accepted, 48025 flows
 $ reverie_2024 tcp=60 ms=2 write=flows.txt
-184 pauses, 824 packets dropped, 2 timeouts of TCP
-99th percentile in the buffer of a leaf: 1597 kB of RDMA, 314 kB of TCP
+179 pauses, 716 packets dropped, 3 timeouts of TCP
+99th percentile in the buffer of a leaf: 1597 kB of RDMA, 316 kB of TCP
 FCT slowdown             flows  median    mean     99%
-RDMA, bursts               288   11.50   11.63   26.29
+RDMA, bursts               288   11.50   11.66   26.97
 TCP, up to 100 kB           76    0.76    1.03    5.72
-TCP, from 1 MB              34    1.48    1.88    6.99
+TCP, from 1 MB              34    1.48    1.87    6.67
 $ for sharing in reverie-ns3 sonic; do reverie_2024 flows=flows.txt sharing=$sharing; done
-183 pauses, 743 packets dropped, 2 timeouts of TCP
-99th percentile in the buffer of a leaf: 1598 kB of RDMA, 316 kB of TCP
+183 pauses, 712 packets dropped, 1 timeouts of TCP
+99th percentile in the buffer of a leaf: 1598 kB of RDMA, 322 kB of TCP
 FCT slowdown             flows  median    mean     99%
-RDMA, bursts               288   11.50   11.60   26.01
+RDMA, bursts               288   11.50   11.63   26.71
 TCP, up to 100 kB           76    0.76    1.03    5.72
 TCP, from 1 MB              34    1.48    1.89    6.55
 233 pauses, 71 packets dropped, 0 timeouts of TCP

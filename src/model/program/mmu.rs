@@ -130,7 +130,7 @@ impl<H: Clone> Mmu<H> {
     }
 
     /// bytes that the queue may hold now
-    fn threshold(&mut self, at: usize, alpha: Alpha) -> u64 {
+    fn threshold(&self, at: usize, alpha: Alpha) -> u64 {
         let class = at % CLASSES;
         let used = self.used - self.headroom;
         let free = self.pool().saturating_sub(used);
@@ -140,11 +140,7 @@ impl<H: Clone> Mmu<H> {
                 alpha.of(pool.saturating_sub(self.lossy))
             }
             Sharing::Sonic { .. } => alpha.of(free),
-            Sharing::Reverie { congested, .. } => {
-                let queue = &mut self.queues[at];
-                let now = (queue.average / congested as f64).min(1.0);
-                self.congested[class] += now - queue.congested;
-                queue.congested = now;
+            Sharing::Reverie { .. } => {
                 (alpha.of(free) as f64 / self.congested[class].max(1.0)) as u64
             }
         }
@@ -196,9 +192,12 @@ impl<H: Clone> Mmu<H> {
         self.used -= bytes;
         let queue = &mut self.queues[at];
         queue.bytes -= bytes;
-        if let Sharing::Reverie { gamma, .. } = self.config.sharing {
+        if let Sharing::Reverie { gamma, congested } = self.config.sharing {
             let now = queue.bytes as f64;
             queue.average = (gamma * queue.average + (1.0 - gamma) * now).min(now);
+            let now = (queue.average / congested as f64).min(1.0);
+            self.congested[usize::from(class)] += now - queue.congested;
+            queue.congested = now;
         }
         if has(self.config.lossy, class) {
             self.lossy -= bytes;

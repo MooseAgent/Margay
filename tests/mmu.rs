@@ -141,6 +141,17 @@ fn classes_divide_the_pool() {
     }
 }
 
+/// hosts 2 and 3 send a burst to host 0, and hosts 0 and 1 go on sending to host 4. once the
+/// queue of the burst has drained it is not congested, and the other holds what is free: half
+#[test]
+fn a_queue_that_has_drained_is_not_congested() {
+    let until = Time::ZERO + Duration::from_us(300);
+    let [long, burst] = [(4, LOSSY, 99_999), (0, LOSSY, 500)];
+    let ran = run(reverie(0.9), [long, long, burst, burst], until);
+    let held = ran.held[1] / POOL as f64;
+    assert!((held - 0.5).abs() < 0.03, "{held}");
+}
+
 /// two hosts send to one at once, so half of what they send is queued when they end. SONiC
 /// stops a lossy queue at 0.4 of the pool, and two lossless ones at 1/3 each. the average of
 /// Reverie is far below that when the burst is over

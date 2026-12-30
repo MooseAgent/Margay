@@ -24,6 +24,11 @@ harness = false
 required-features = ["mimalloc"]
 
 [[bench]]
+name = "programs"
+harness = false
+required-features = ["mimalloc"]
+
+[[bench]]
 name = "clos"
 harness = false
 required-features = ["mimalloc"]

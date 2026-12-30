@@ -516,7 +516,7 @@ mod tests {
             self.0.push((edge.0, delay, until));
         }
 
-        fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {}
+        fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {}
         fn lost(&mut self, _: Time, _: impl Fn() -> Loss) {}
         fn free(&mut self, _: Slot) {}
     }

@@ -99,7 +99,7 @@ struct Sending<C> {
     /// the first byte of the packet that goes next, if one may: `Roce::schedule` sees to it
     ready: Option<u64>,
     /// packets sent, and timeouts
-    sent: u32,
+    sent: u64,
     timeouts: u32,
     control: C,
     /// the last packet: when it left, its bytes, and the gap its rate asked for
@@ -425,7 +425,7 @@ impl<C: RateControl> Roce<C> {
                 flow: flow.id,
                 dst: flow.dst,
                 size: flow.size,
-                retransmits: sent - flow.packets(self.config.mss),
+                retransmits: (sent - u64::from(flow.packets(self.config.mss))) as u32,
                 timeouts,
                 fct: now - began,
             });

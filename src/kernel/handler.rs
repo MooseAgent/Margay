@@ -56,14 +56,8 @@ impl<'a, M: Copy, B, T, R> Effects<'a, M, B, T, R> {
     #[inline(always)]
     pub fn timer(&mut self, delay: Duration, timer: T) {
         let time = self.now.as_ps().saturating_add(delay.as_ps());
-        self.timer_at((self.now, Time::from_ps(time)), timer);
-    }
-
-    /// the same with the time, from one that is not before the event
-    #[inline(always)]
-    pub fn timer_at(&mut self, (now, time): (Time, Time), timer: T) {
-        if self.out.may_wait(now.as_ps(), time.as_ps()) {
-            self.timers.set(time, timer);
+        if self.out.may_wait(self.now.as_ps(), time) {
+            self.timers.set(Time::from_ps(time), timer);
         }
     }
 
@@ -77,9 +71,9 @@ impl<'a, M: Copy, B, T, R> Effects<'a, M, B, T, R> {
         &mut self.out.bodies
     }
 
-    /// for effects of other times than that of the event
+    /// it takes any time of the visit, where a handler has only that of the event
     #[inline(always)]
-    pub fn outbox(&mut self) -> &mut Outbox<M, B, R> {
+    pub(crate) fn outbox(&mut self) -> &mut Outbox<M, B, R> {
         self.out
     }
 }

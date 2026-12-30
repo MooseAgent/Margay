@@ -302,18 +302,20 @@ fn an_input_is_for_one_part_or_for_all() {
 #[derive(Clone)]
 struct Line {
     is_last: bool,
-    /// it says of this message that it left at `LAST`
-    lies_of: Option<u64>,
+    /// it says another time at which this message left
+    lies_of: Option<(u64, Lie)>,
 }
+
+type Lie = fn(Time) -> Time;
 
 /// with any delay it is an early time in 64 bits
 const LAST: Time = Time::from_ps(u64::MAX);
 
 impl Line {
     fn left(&self, nth: u64, now: Time) -> Time {
-        match self.lies_of == Some(nth) {
-            true => LAST,
-            false => now,
+        match self.lies_of {
+            Some((of, lie)) if of == nth => lie(now),
+            _ => now,
         }
     }
 }
@@ -341,7 +343,7 @@ impl Node for Line {
             });
             if let Some((_, messages)) = inbox.next_group() {
                 out.send_line(edge, &messages, messages.dues(0), |came, (nth, takes)| {
-                    Some((self.left(*nth, came) - came, *takes))
+                    Some((self.left(*nth, came), *takes))
                 });
             }
             return Time::MAX;
@@ -404,25 +406,47 @@ fn messages_sent_on_at_once_are_the_same_as_one_by_one() {
     assert!((50..350).contains(&broken), "{broken} broke a rule");
 }
 
+/// of 8 messages that come 1 ns apart from 60 ns on, within a pass, the second node lies about
+/// one
+fn with_a_lie(nth: u64, lie: Lie) -> (Both<Line>, NodeId) {
+    let mut inputs = Inputs::new();
+    let node = |(is_last, lies_of)| inputs.node(Line { is_last, lies_of }).unwrap();
+    let [a, b, c] = [(false, None), (false, Some((nth, lie))), (true, None)].map(node);
+    for (from, to) in [(a, b), (b, c), (c, a)] {
+        inputs.edge(from, to, LEAST).unwrap();
+    }
+    let messages = (60..68).map(|ns| [Duration::from_ns(ns), LEAST]);
+    inputs.event(Time::ZERO, a, messages.collect()).unwrap();
+    (Both::with_checksum(inputs), b)
+}
+
 /// what is written down before a violation that says it is the last depends on how far each
 /// executor is
 #[test]
 fn no_message_leaves_after_the_end_of_time() {
-    for lies_of in 0..8 {
-        let mut inputs = Inputs::new();
-        let node = |(is_last, lies_of)| inputs.node(Line { is_last, lies_of }).unwrap();
-        let [a, b, c] = [(false, None), (false, Some(lies_of)), (true, None)].map(node);
-        for (from, to) in [(a, b), (b, c), (c, a)] {
-            inputs.edge(from, to, LEAST).unwrap();
-        }
-        inputs.event(Time::ZERO, a, vec![[LEAST; 2]; 8]).unwrap();
-        let mut run = Both::with_checksum(inputs);
+    for nth in 0..8 {
+        let (mut run, node) = with_a_lie(nth, |_| LAST);
         let violation = Violation {
             time: LAST,
-            node: b,
+            node,
             rule: Rule::TimeOverflow,
         };
         assert_eq!(run.run(Time::MAX, &mut ()), Err(violation));
+    }
+}
+
+#[test]
+fn no_message_leaves_before_it_came() {
+    let lies: [Lie; 2] = [|came| Time::from_ps(came.as_ps() - 1), |_| Time::ZERO];
+    for (nth, lie) in (0..8).flat_map(|nth| lies.map(|lie| (nth, lie))) {
+        let (mut run, node) = with_a_lie(nth, lie);
+        let time = Time::from_ps(60_000 + 1_000 * nth);
+        let violation = Violation {
+            time,
+            node,
+            rule: Rule::Past(lie(time)),
+        };
+        assert_eq!(run.run(Time::MAX, &mut Vec::new()), Err(violation));
     }
 }
 

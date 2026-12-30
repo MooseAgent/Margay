@@ -3,6 +3,7 @@
 use super::bounds::is_from;
 use super::cells::Cells;
 use super::edges::{EdgeState, Edges};
+use super::error::Rule;
 use super::inbox::{Due, Group, Item, Place};
 use super::node::{At, OutEdge, Outbox};
 use super::store::Slot;
@@ -61,27 +62,31 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         self.send_items(edge, messages.map(item))
     }
 
-    /// messages of a group in this order. `when` gets the time at which one comes, and says how
-    /// long it waits here and how long it takes then. if it says nothing that one stays, and all
-    /// after it. returns how many have left
+    /// messages of a group in this order. `when` gets the time at which one comes, and says when
+    /// it leaves and how long it takes then. if it says nothing that one stays, and all after it.
+    /// returns how many have left
     #[inline(always)]
     pub fn send_line(
         &mut self,
         number: OutEdge,
         group: &Group<M>,
         dues: &[Due],
-        mut when: impl FnMut(Time, &M) -> Option<(Duration, Duration)>,
+        mut when: impl FnMut(Time, &M) -> Option<(Time, Duration)>,
     ) -> usize {
         let mut sent = 0;
         while let Some(next) = dues.get(sent) {
             let line = &dues[sent..dues.len().min(sent + MANY)];
             let nowhere = &mut [*group.item(next.place())];
-            let to = near(
-                &mut self.edges,
-                &mut self.cells,
-                (&self.at, number),
-                line.len(),
-            );
+            // once a rule is broken nothing goes the short way
+            let to = match self.has_violation() {
+                true => None,
+                false => near(
+                    &mut self.edges,
+                    &mut self.cells,
+                    (&self.at, number),
+                    line.len(),
+                ),
+            };
             // all that the loop needs, where it is at hand
             let (edge, room, count) = match to {
                 Some((edge, room, count)) => (Some(edge), room, count),
@@ -94,15 +99,15 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             let (mut here, mut elsewhere) = (0, None);
             for (next, due) in room.iter_mut().zip(line) {
                 let (came, item) = (group.time(*due), group.item(due.place()));
-                let Some((waits, delay)) = when(came, &item.message) else {
+                let Some((leaves, delay)) = when(came, &item.message) else {
                     break;
                 };
                 // `Outbox::allows` and `Edges::again`
-                let now = came.as_ps().wrapping_add(waits.as_ps());
-                let time = now.wrapping_add(delay.as_ps());
-                let is_right = is_from(self.from, now) && is_from(least, delay.as_ps());
+                let time = leaves.as_ps().wrapping_add(delay.as_ps());
+                let is_right =
+                    is_from(came.as_ps(), leaves.as_ps()) && is_from(least, delay.as_ps());
                 if !is_right || time < last || time >= until {
-                    elsewhere = Some(((Time::from_ps(now), delay), item));
+                    elsewhere = Some((came, (leaves, delay), item));
                     break;
                 }
                 // a copy of all of it takes less than one of what stays
@@ -118,8 +123,11 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
                 *count += here;
             }
             sent += here;
-            if let Some((times, item)) = elsewhere {
-                self.send_first(times, number, &item.message, item.body);
+            if let Some((came, times, item)) = elsewhere {
+                match times.0 < came {
+                    true => self.breaks(came.as_ps(), Rule::Past(times.0)),
+                    false => self.send_first(times, number, &item.message, item.body),
+                }
                 sent += 1;
             } else if here < line.len() {
                 break;

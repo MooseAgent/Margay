@@ -263,8 +263,8 @@ impl Credits {
         let pending = &mut self.links[at as usize].pending[CreditUpdate::Consumed as usize];
         if !std::mem::replace(pending, true) {
             let period = self.cbfc.cc_msg_timer.as_ps().max(1);
-            let next = now + Duration::from_ps(period - now.as_ps() % period);
-            out.credit_update((now, next), at, CreditUpdate::Consumed);
+            let next = Duration::from_ps(period - now.as_ps() % period);
+            out.credit_update(next, at, CreditUpdate::Consumed);
         }
     }
 
@@ -346,7 +346,7 @@ impl Credits {
             }
             if leaves > now {
                 link.pending[CreditUpdate::Freed as usize] = true;
-                return out.credit_update((now, leaves), at, CreditUpdate::Freed);
+                return out.credit_update(leaves - now, at, CreditUpdate::Freed);
             }
         }
         let counts = CreditCounts::new([one, other], |class| {

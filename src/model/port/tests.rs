@@ -26,7 +26,7 @@ impl Wire for Log {
         self.dues.push(at);
     }
 
-    fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {
+    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
         unreachable!("no credits here");
     }
 
@@ -287,7 +287,7 @@ impl Wire for Far {
         self.dues.push(Reverse(at));
     }
 
-    fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {
+    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
         unreachable!("no credits here");
     }
 

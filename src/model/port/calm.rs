@@ -5,7 +5,7 @@
 
 use super::sweep::{Serialization, ones};
 use super::{Class, Port, Profile, Queued};
-use crate::kernel::{Due, Duration, Group, OutEdge, Outbox, Time};
+use crate::kernel::{Due, Group, OutEdge, Outbox, Time};
 use crate::model::packet::Frame;
 use crate::model::random::Random;
 
@@ -251,7 +251,7 @@ impl Visit<'_> {
                 }
                 let (takes, delay) = self.wire.of(packet.bytes());
                 free_at = now + takes;
-                Some((Duration::from_ps(now - came.as_ps()), delay))
+                Some((Time::from_ps(now), delay))
             });
             if let Some(last) = passed.checked_sub(1) {
                 sent.last = (self.packet(line[last]).packet.bytes(), class as u8);

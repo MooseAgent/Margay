@@ -155,8 +155,8 @@ impl<H, S: Program<H>, R, A> Wire for Bus<'_, H, S, R, A> {
         self.dues.set(at, port);
     }
 
-    fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate) {
-        self.effects.timer_at(times, Timer::Credits(port, update));
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.effects.timer(delay, Timer::Credits(port, update));
     }
 
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
@@ -714,7 +714,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for Lane<'_, SHARED, H, S,
         self.out.send(times, edge, frame, headers);
     }
 
-    fn credit_update(&mut self, _: (Time, Time), _: u32, _: CreditUpdate) {
+    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
         unreachable!("ports with credits share a buffer");
     }
 
@@ -1263,8 +1263,8 @@ impl<H, S: Program<H>, O: Out<H, S>> Wire for Egress<'_, H, S, O> {
         self.out.due(at, port);
     }
 
-    fn credit_update(&mut self, times: (Time, Time), port: u32, update: CreditUpdate) {
-        self.out.credit_update(times, port, update);
+    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
+        self.out.credit_update(delay, port, update);
     }
 
     #[inline(always)]

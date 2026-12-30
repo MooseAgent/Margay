@@ -215,7 +215,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             return self.breaks(now, Rule::NoNextPart);
         };
         if now < self.began {
-            self.breaks(now, Rule::Past(delivery.time));
+            self.breaks(self.began, Rule::Past(delivery.time));
         }
         if now < self.from {
             return;
@@ -237,13 +237,11 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     /// the message is of a time before the visit, or a rule was broken before. it may break
     /// one at an earlier time
     #[cold]
-    fn refuse(&mut self, (now, delay): (u64, u64), edge: OutEdge) {
-        let rule = match now < self.began {
-            true => Some(Rule::Past(Time::from_ps(now.saturating_add(delay)))),
-            false => (self.edges.send(&self.at, edge, (now, delay))).err(),
-        };
-        if let Some(rule) = rule {
-            self.breaks(now, rule);
+    fn refuse(&mut self, times: (u64, u64), edge: OutEdge) {
+        if times.0 < self.began {
+            self.breaks(self.began, Rule::Past(Time::from_ps(times.0)));
+        } else if let Err(rule) = self.edges.send(&self.at, edge, times) {
+            self.breaks(times.0, rule);
         }
     }
 

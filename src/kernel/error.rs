@@ -54,7 +54,7 @@ pub enum Rule {
         last: Time,
     },
     ZeroTimer,
-    /// a message said to leave before its visit begins
+    /// a message said to leave at this time, before it came or before the visit
     Past(Time),
     /// message or timer at `Time::MAX`, or later
     TimeOverflow,
@@ -111,9 +111,7 @@ impl fmt::Display for Rule {
                 edge.0
             ),
             Rule::ZeroTimer => write!(f, "timer with no delay"),
-            Rule::Past(arrival) => {
-                write!(f, "message for {arrival} from before the visit")
-            }
+            Rule::Past(leaves) => write!(f, "message that left at {leaves}"),
             Rule::TimeOverflow => write!(f, "message or timer at 2^63 ps or later"),
         }
     }

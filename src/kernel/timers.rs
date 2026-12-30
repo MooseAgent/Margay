@@ -38,7 +38,7 @@ impl<T> Default for Timers<T> {
 
 impl<T> Timers<T> {
     #[inline(always)]
-    pub fn set(&mut self, time: Time, timer: T) {
+    pub(super) fn set(&mut self, time: Time, timer: T) {
         self.set += 1;
         let mut later = Set {
             time,

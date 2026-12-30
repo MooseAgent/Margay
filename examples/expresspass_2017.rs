@@ -5,9 +5,9 @@
 //!   cargo run --release --features mimalloc --example expresspass_2017 -- flows [load=60] [us=5000] [sizes=FILE]
 //!   cargo run --release --features mimalloc --example expresspass_2017 -- fat-tree FLOWS
 //! all take [seed=1]. all but flows take [alpha=2] and [w=16], the inverse of `alpha` and
-//! `w_init`, [credits=8], which a queue holds, and [spread=8], by how many bytes a credit may be
-//! shorter or longer. the first three take [delay=16], the propagation delay of a link in
-//! microseconds: 16 make an RTT of 100 over three links.
+//! `w_init`, [credits=8], which a queue holds, [bytes=84], of a credit on average, and
+//! [spread=8], by how many bytes one may be shorter or longer. the first three take [delay=16],
+//! the propagation delay of a link in microseconds: 16 make an RTT of 100 over three links.
 //!
 //! dumbbell: FLOWS flows from as many hosts to as many others, over one link of 10 Gb/s.
 //! parking-lot: one flow over LINKS links, and one over each. both print for the second half
@@ -46,6 +46,7 @@ fn config(options: &Options) -> Result<Config, Fail> {
     Ok(Config {
         alpha: 1.0 / options.number("alpha", 2)? as f64,
         w_init: 1.0 / options.number("w", 16)? as f64,
+        credit_size: options.number("bytes", 84)? as u32,
         credit_spread: options.number("spread", 8)? as u32,
         ..EXPRESSPASS
     })
@@ -359,17 +360,17 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
 fn main() -> Result<(), Fail> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let row = "ms delay alpha w credits spread seed";
+    let row = "ms delay alpha w credits bytes spread seed";
     match &words[..] {
         ["dumbbell", flows, rest @ ..] => dumbbell(flows.parse()?, &Options::new(rest, row)?),
         ["parking-lot", links, rest @ ..] => parking_lot(links.parse()?, &Options::new(rest, row)?),
         ["convergence", rest @ ..] => {
-            let names = "delay alpha w credits spread seed";
+            let names = "delay alpha w credits bytes spread seed";
             convergence(&Options::new(rest, names)?)
         }
         ["flows", rest @ ..] => write_flows(&Options::new(rest, "load us sizes seed")?),
         ["fat-tree", flows, rest @ ..] => {
-            let options = Options::new(rest, "alpha w credits spread queues seed")?;
+            let options = Options::new(rest, "alpha w credits bytes spread queues seed")?;
             fat_tree(&std::fs::read_to_string(flows)?, &options)
         }
         _ => Err("expresspass_2017 dumbbell <flows>, parking-lot <links>, convergence, flows, or fat-tree <flows>".into()),

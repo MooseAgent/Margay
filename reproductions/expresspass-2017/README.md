@@ -42,22 +42,22 @@ Table 3 of the paper gives the queue lengths of switches at 10 Gb/s in KB. We ru
 
 | Workload | Load | Mean, paper | margay | Max, paper | margay |
 | --- | --- | --- | --- | --- | --- |
-| Web server | 20% | 0.06 | 0.03 | 38.5 | 26.1 |
-| | 40% | 0.12 | 0.14 | 40.7 | 17.2 |
-| | 60% | 0.47 | 0.34 | 46.1 | 17.2 |
-| Cache follower | 20% | 0.08 | 0.03 | 40.2 | 26.1 |
-| | 40% | 0.29 | 0.15 | 49.3 | 27.8 |
-| | 60% | 0.54 | 0.36 | 30.9 | 23.2 |
-| Web search | 20% | 0.07 | 0.04 | 34.0 | 30.9 |
-| | 40% | 0.27 | 0.16 | 41.8 | 28.4 |
-| | 60% | 0.50 | 0.36 | 32.3 | 26.1 |
-| Data mining | 20% | 0.14 | 0.06 | 30.8 | 305.8 |
-| | 40% | 0.32 | 0.11 | 29.3 | 94.2 |
-| | 60% | 0.41 | 0.16 | 20.8 | 51.4 |
+| Web server | 20% | 0.14 | 0.03 | 30.8 | 26.1 |
+| | 40% | 0.32 | 0.14 | 29.3 | 17.2 |
+| | 60% | 0.41 | 0.34 | 20.8 | 17.2 |
+| Cache follower | 20% | 0.07 | 0.03 | 34.0 | 26.1 |
+| | 40% | 0.27 | 0.15 | 41.8 | 27.8 |
+| | 60% | 0.50 | 0.36 | 32.3 | 23.2 |
+| Web search | 20% | 0.08 | 0.04 | 40.2 | 30.9 |
+| | 40% | 0.29 | 0.16 | 49.3 | 28.4 |
+| | 60% | 0.54 | 0.36 | 30.9 | 26.1 |
+| Data mining | 20% | 0.06 | 0.06 | 38.5 | 305.8 |
+| | 40% | 0.12 | 0.11 | 40.7 | 94.2 |
+| | 60% | 0.47 | 0.16 | 46.1 | 51.4 |
 
-The means grow with the load as in the paper, and all but one are lower. The paper does not say how it averages. We sample every port of every switch each 1 µs until the last flow ends. Samples 100 ns apart raise the max by at most 1 packet in the two runs we tried, web server and web search at 60% load with 10,000 flows. The max agrees in scale except for data mining, which has flows of up to 1 GB.
+The means grow with the load as in the paper, and none is higher. The paper does not say how it averages. We sample every port of every switch each 1 µs until the last flow ends. Samples 100 ns apart raise the max by at most 1 packet in the two runs we tried, web server and web search at 60% load with 10,000 flows. The max agrees in scale except for data mining at 20% and 40% load, which has flows of up to 1 GB.
 
-These flows show a weakness of the credit sizes in the authors' script. Credits have 76 to 92 bytes, and the rate limit is set for their mean of 84. A nearly full queue has room for a short credit more often than for a long one, so the credits that get through are shorter than the mean and trigger up to 96% of the link rate in data. A link that also carries 5% of credits for the data of the other direction is then overloaded by about 1%, and its queue grows as long as the flows last. On the first 3,000 flows at 20% load the queue reaches 351 KB in ns-2. In margay it reaches its limit of 384.6 KB, and 54 data packets are dropped. With credits of one size (`spread=0`) the max is 23 KB. The paper gives credits 84 to 92 bytes, which leaves a reserve.
+These flows show a weakness of the credit sizes in the authors' script. Credits have 76 to 92 bytes, and the rate limit is set for their mean of 84. A nearly full queue has room for a short credit more often than for a long one, so the credits that get through are shorter than the mean and trigger up to 96% of the link rate in data. A link that also carries 5% of credits for the data of the other direction is then overloaded by about 1%, and its queue grows as long as the flows last. On the first 3,000 flows at 20% load the queue reaches 351 KB in ns-2. In margay it reaches its limit of 384.6 KB, and 54 data packets are dropped. With credits of one size (`spread=0`) the max is 23 KB. The paper gives credits 84 to 92 bytes, which leaves a reserve. With these (`bytes=88 spread=4`) the max is 12 to 20 KB over the 12 rows, and no more than 16 KB for data mining.
 
 In the paper's parking lot 1 flow crosses 1 to 6 links and competes with 1 other flow on each. The table shows the data rate of the least utilized link as a share of the possible 94.8%, with the parameters of the authors' script for it (4 µs per link, a queue of 2 credits, α = `w_init` = 1/32).
 

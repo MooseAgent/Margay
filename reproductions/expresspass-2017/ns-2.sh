@@ -9,8 +9,8 @@
 #   reproductions/expresspass-2017/ns-2.sh convergence
 #   reproductions/expresspass-2017/ns-2.sh fat-tree <flows> [ms=1000]
 #
-# all take [seed=1], [alpha=2], [w=16], [credits=8] and [spread=8], and all but fat-tree
-# [delay=16]. fat-tree runs for `ms` milliseconds.
+# all take [seed=1], [alpha=2], [w=16], [credits=8], [bytes=84] and [spread=8], and all but
+# fat-tree [delay=16]. fat-tree runs for `ms` milliseconds.
 # the first run fetches the simulator into target/ns2-xpass, with ns2-xpass.patch applied, and
 # builds it with the packages tcl-dev, tk-dev, libotcl1-dev and libtclcl1-dev of Debian or
 # Ubuntu. NS2_XPASS names another place.
@@ -37,14 +37,14 @@ convergence)
     ;;
 *) usage ;;
 esac
-ms=20 seed=1 alpha=2 w=16 credits=8 spread=8 delay=16
+ms=20 seed=1 alpha=2 w=16 credits=8 bytes=84 spread=8 delay=16
 case $network in
 convergence) ms=22 ;;
 fat-tree) ms=1000 ;;
 esac
 for word in "$@"; do
     case $word in
-    ms=* | seed=* | alpha=* | w=* | credits=* | spread=* | delay=*) eval "${word%%=*}=\${word#*=}" ;;
+    ms=* | seed=* | alpha=* | w=* | credits=* | bytes=* | spread=* | delay=*) eval "${word%%=*}=\${word#*=}" ;;
     *) usage ;;
     esac
 done
@@ -74,8 +74,8 @@ fi
 cd "$work"
 inverse() { awk -v x="$1" 'BEGIN { print 1 / x }'; }
 SEED=$seed US=$((ms * 1000)) ALPHA=$(inverse "$alpha") W=$(inverse "$w") CREDITS=$credits
-SPREAD=$spread DELAY=$delay
-export SEED US ALPHA W CREDITS SPREAD DELAY
+BYTES=$bytes SPREAD=$spread DELAY=$delay
+export SEED US ALPHA W CREDITS BYTES SPREAD DELAY
 "$tree/ns" "$here/networks.tcl" "$network" ${what:+"$what"} >log 2>&1 || {
     tail -5 log >&2
     exit 1

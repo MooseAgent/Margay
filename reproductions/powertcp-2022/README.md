@@ -1,6 +1,6 @@
 # PowerTCP
 
-[PowerTCP](https://www.usenix.org/conference/nsdi22/presentation/addanki) (Addanki, Michel and Schmid, NSDI 2022) sets the window of a flow from the queue length and its gradient, which switches write into the packets. Figure 4 of the paper compares 6 algorithms under a 10:1 incast. We run the same incast in margay and in the ns-3 that the authors [published](https://github.com/inet-tub/ns3-datacenter). For all 6 algorithms the peak queue agrees within 3% and the average queue within 4%.
+[PowerTCP](https://www.usenix.org/conference/nsdi22/presentation/addanki) (Addanki, Michel and Schmid, NSDI 2022) sets the window of a flow from the queue length and its gradient, which switches write into the packets. Figure 4 of the paper has a 10:1 incast of 5 algorithms. We run this incast in margay and in the ns-3 that the authors [published](https://github.com/inet-tub/ns3-datacenter), with 4 of them, PowerTCP, θ-PowerTCP, HPCC and TIMELY, and with DCQCN and DCTCP. For all 6 the peak queue agrees within 3% and the average queue within 4%.
 
 ## Setup
 
@@ -27,7 +27,7 @@ The table shows the peak queue, the integral of the queue over time, the mean qu
 | DCTCP | ns-3 | 600.5 | 453.7 | 160.8 | 50 |
 | | margay | 587.9 to 605.7 | 442.6 to 453.8 | 154.6 to 161.4 | 55 |
 
-Both reproduce the paper's result. PowerTCP and θ-PowerTCP have the smallest queues and lose little throughput. HPCC drains the queue too, but leaves the link idle for a while. DCTCP keeps the link busy with a longer queue, and TIMELY and DCQCN neither control the queue nor keep the link busy.
+Both reproduce what the paper says of the 4 in its figure. PowerTCP and θ-PowerTCP have the smallest queues and lose little throughput. HPCC drains the queue too, but leaves the link idle for a while, and TIMELY neither controls the queue nor keeps the link busy. DCQCN, which the figure does not have, does as TIMELY does, and DCTCP keeps the link busy with a longer queue.
 
 ## The first ACK of a flow
 
@@ -36,7 +36,7 @@ PowerTCP needs 2 ACKs to compute the gradient of a queue. The published code com
 ## Differences
 
 - margay's telemetry is exact. The INT header of the reference has units of 80 bytes for the queue, 128 bytes for bytes sent and 1 ns for time.
-- Not run: the 255:1 incast of Figure 4.
+- Not run: Homa and the 255:1 incast of Figure 4.
 
 ## How to run
 

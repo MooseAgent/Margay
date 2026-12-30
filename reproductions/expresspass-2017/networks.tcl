@@ -8,14 +8,14 @@
 #   ns networks.tcl fat-tree <flows>
 #
 # the environment has US, the microseconds to run for, ALPHA, W, DELAY, the propagation delay of
-# a link of the first three in microseconds, CREDITS, the credits that a queue holds, and SPREAD,
-# by how many bytes a credit may be shorter or longer. the file `trace` gets what the links
-# between their switches carry
+# a link of the first three in microseconds, CREDITS, the credits that a queue holds, BYTES, of
+# a credit on average, and SPREAD, by how many bytes one may be shorter or longer. the file
+# `trace` gets what the links between their switches carry
 
 set ns [new Simulator]
 set credits 64734895
-Agent/XPass set min_credit_size_ [expr 84 - $env(SPREAD)]
-Agent/XPass set max_credit_size_ [expr 84 + $env(SPREAD)]
+Agent/XPass set min_credit_size_ [expr $env(BYTES) - $env(SPREAD)]
+Agent/XPass set max_credit_size_ [expr $env(BYTES) + $env(SPREAD)]
 Agent/XPass set max_credit_rate_ $credits
 Agent/XPass set retransmit_timeout_ 0.0001
 Agent/XPass set alpha_ $env(ALPHA)

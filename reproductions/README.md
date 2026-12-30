@@ -27,6 +27,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap or are less than 2% apart |
 | | the paper | 99th percentile FCT of short flows under HPCC 6x to 9x that under BFC with incast, and 5x to 30x in the paper |
 | [InfiniFlow](infiniflow-2026/README.md), SIGCOMM 2026, with credit-based flow control and PFC | the authors' ns-3, 1,024 hosts | mean FCT slowdown within 2% for each |
+| | the paper, 1,024 hosts | mean FCT slowdown within 3% in the 6 cases of Table 1 |
 | | the authors' FPGA | credits and limits within 3 packets, of 64 in the buffer |
 | [Swift](swift-2020/README.md), SIGCOMM 2020 | htsim with 2 bugs fixed, up to 1,024 hosts | FCT per flow within 0.3% on average in a permutation, 2% in incasts |
 
@@ -51,9 +52,9 @@ Each page takes published results, runs their scenario in margay, and compares. 
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
-| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 10 of 14 cases, 2% and 4% below it in 2, and 5% and 9% above it under DRILL |
+| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT of ns-3 in margay's range over 10 seeds in 9 of 14 cases, up to 4% below it in 3, and 5% and 9% above it in the 2 with DRILL |
 | [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.4% for ConWeave and ECMP, and 2.6% for LetFlow |
-| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT in the range over 10 seeds in 3 of 4 cases, 2% above it in 1 |
+| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT of ns-3 in margay's range over 10 seeds in 3 of 4 cases, and 2% above it in 1 |
 | | the paper, 8 to 24 flows between 2 racks | mean FCT within 10% |
 | [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |
 | [LinkGuardian](linkguardian-2023/README.md), SIGCOMM 2023 | testbed of 2 Tofino switches | speed of a link that corrupts packets within 2% at 100 Gb/s, goodput of CUBIC over it within 0.1% |

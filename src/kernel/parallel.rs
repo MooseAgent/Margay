@@ -67,6 +67,8 @@ struct PartState<N: Node> {
     /// how many edges lead to that
     fan_in: u32,
     at: At,
+    /// its edges that lead to other domains (`Edges::leaving`)
+    leaving: Vec<u32>,
     /// those not yet given, and the time of the first. `NEVER`: none
     inputs: VecDeque<(u64, N::Input)>,
     input: u64,
@@ -190,9 +192,16 @@ impl<N: Node> Parallel<N> {
                         next: sealed.next(*part).map(|next| placement[next as usize].1),
                         edges: own,
                     },
+                    leaving: Vec::new(),
                     inputs: VecDeque::new(),
                     input: NEVER,
                 });
+            }
+            let local = parts.len() as u32;
+            if known.len() > parts.len() {
+                for (edge, from) in edges.leaving(local) {
+                    states[from as usize].leaving.push(edge);
+                }
             }
             let order = known.iter().map(|part| visits[*part as usize]);
             let calendar = Calendar::new((step, last), phases, order.collect());
@@ -418,6 +427,7 @@ where
     fn clone(&self) -> Parallel<N> {
         let state = |state: &PartState<N>| PartState {
             inputs: state.inputs.clone(),
+            leaving: state.leaving.clone(),
             ..*state
         };
         let domain = |domain: &Domain<N>| Domain {
@@ -554,6 +564,9 @@ impl<N: Node> Domain<N> {
         out.begin(from, state.at);
         let next = nodes[state.node as usize].visit(&mut inbox, out).as_ps();
         out.came(inbox.came());
+        for edge in &state.leaving {
+            out.mailboxes.pack(out.edges.slot(*edge), &mut out.bodies);
+        }
         if let Some((time, rule)) = out.violation.take() {
             *violation = earlier(*violation, Some((time, state.at.part, rule)));
             out.mailboxes.clear_part(place);

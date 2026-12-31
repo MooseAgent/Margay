@@ -199,6 +199,22 @@ pub(super) struct PassSlot {
 /// messages, and the bodies of those that have one
 type Packed<M, B> = (List<M>, Vec<B>);
 
+/// how many messages of a list for another domain have left their bodies here, and these
+#[derive(Clone)]
+struct Bodies<B> {
+    messages: usize,
+    bodies: Vec<B>,
+}
+
+impl<B> Default for Bodies<B> {
+    fn default() -> Bodies<B> {
+        Bodies {
+            messages: 0,
+            bodies: Vec::new(),
+        }
+    }
+}
+
 /// what a thread has for the parts of another in a phase, by their places there
 pub(super) struct Mail<M, B> {
     lists: Vec<(u32, Packed<M, B>)>,
@@ -227,6 +243,9 @@ pub(super) struct Mailboxes<M, B> {
     mailboxes: Vec<Mailbox>,
     /// one that is empty has no memory
     lists: Vec<List<M>>,
+    /// for each of `lists` from this one on, which are for other domains
+    packed: Vec<Bodies<B>>,
+    first_remote: u32,
     /// how many are of this thread
     pub(super) local: u32,
     /// from other threads, for the pass in progress: messages for one part, and the next that
@@ -272,7 +291,11 @@ impl<M, B> Mailboxes<M, B> {
             }
         };
         let mailboxes: Vec<_> = calendar.visits().iter().zip(ahead).map(mailbox).collect();
+        let first_remote = mailboxes.get(local as usize);
+        let first_remote = first_remote.map_or(lists, |mailbox| mailbox.first);
         Mailboxes {
+            packed: (first_remote..lists).map(|_| Bodies::default()).collect(),
+            first_remote,
             local,
             received: Vec::new(),
             mailboxes,
@@ -382,19 +405,44 @@ impl<M: Copy, B> Mailboxes<M, B> {
         mail: &mut Mail<M, B>,
         store: &mut Store<B>,
     ) {
-        let mailbox = &mut self.mailboxes[place as usize];
-        let list = std::mem::take(&mut self.lists[mailbox.list(self.now.pass)]);
-        mailbox.size = bits(list.count);
+        let slot = self.mailboxes[place as usize].list(self.now.pass);
+        self.pack(slot as u32, store);
+        let list = std::mem::take(&mut self.lists[slot]);
+        let packed = &mut self.packed[slot - self.first_remote as usize];
+        let mut bodies = std::mem::take(packed).bodies;
+        self.mailboxes[place as usize].size = bits(list.count);
         if list.count < MANY {
-            store.pack(list.items(), &mut mail.bodies);
+            mail.bodies.append(&mut bodies);
             (mail.single).extend(list.items().iter().map(|item| (there, *item)));
             self.pool.give(list.memory);
+            self.body_pool.give(bodies);
         } else {
-            let bodies = self.body_pool.take(mailbox.size);
-            let mut bodies = bodies.unwrap_or_else(|| Vec::with_capacity(1 << mailbox.size));
-            store.pack(list.items(), &mut bodies);
             mail.lists.push((there, (list, bodies)));
         }
+    }
+
+    /// takes the bodies of the messages for another domain that have come to a slot since. a
+    /// visit does that at its end, with the messages in the cache
+    #[inline(always)]
+    pub(super) fn pack(&mut self, slot: u32, store: &mut Store<B>) {
+        if let Some(at) = slot.checked_sub(self.first_remote)
+            && self.packed[at as usize].messages < self.lists[slot as usize].count
+        {
+            self.pack_more(slot, store);
+        }
+    }
+
+    #[inline(never)]
+    fn pack_more(&mut self, slot: u32, store: &mut Store<B>) {
+        let list = &self.lists[slot as usize];
+        let packed = &mut self.packed[(slot - self.first_remote) as usize];
+        if packed.bodies.capacity() == 0 {
+            let size = bits(list.memory.len());
+            let memory = self.body_pool.take(size);
+            packed.bodies = memory.unwrap_or_else(|| Vec::with_capacity(1 << size));
+        }
+        store.pack(&list.items()[packed.messages..], &mut packed.bodies);
+        packed.messages = list.count;
     }
 
     /// takes in what another thread has for parts that this phase visits
@@ -554,6 +602,12 @@ impl<M: Copy, B> Mailboxes<M, B> {
     /// returns the time of all that is to come, if these are too many: all threads are to
     /// `rebuild` then
     pub(super) fn suspend(&mut self, store: &mut Store<B>) -> Option<u64> {
+        // what was packed for a pass that is not begun
+        for (list, packed) in (self.first_remote as usize..).zip(&mut self.packed) {
+            let items = &mut self.lists[list].items_mut()[..packed.messages];
+            store.unpack(items.iter_mut(), &mut packed.bodies);
+            packed.messages = 0;
+        }
         // what was taken over for a pass that is not done
         if !self.received.is_empty() {
             (0..self.local).for_each(|place| self.merge_received(place, store));

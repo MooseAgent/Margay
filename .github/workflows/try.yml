@@ -1,4 +1,4 @@
-# experiments, on this branch alone. each push runs try/now.sh once for each job and machine
+# experiments, on this branch alone. runners of one kind differ, so each has several copies
 name: try
 
 on:
@@ -14,14 +14,18 @@ defaults:
 
 jobs:
   try:
-    name: ${{ matrix.machine }} ${{ matrix.job }}
+    name: ${{ matrix.machine }} ${{ matrix.copy }}
     runs-on: ${{ matrix.machine }}
     strategy:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        job: [debug, release, ucmp, swing]
+        copy: [1, 2, 3, 4]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
-      - run: try/now.sh ${{ matrix.job }}
+        with:
+          fetch-depth: 0
+      # the first version may be one of main
+      - run: git fetch -q origin main
+      - run: try/perf.sh

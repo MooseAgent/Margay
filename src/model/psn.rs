@@ -1,7 +1,5 @@
 //! packet sequence numbers as one end of a connection counts them, which never start again
 
-use std::collections::VecDeque;
-
 /// the PSN whose lower 32 bits a packet carries: of those with these bits the nearest to `known`
 pub fn nearest(carried: u32, known: u64) -> u64 {
     let ahead = carried.wrapping_sub(known as u32) as i32;
@@ -14,40 +12,53 @@ pub fn nearest(carried: u32, known: u64) -> u64 {
 pub struct PsnSet {
     /// a multiple of 64, up to `next` and less than 64 below it
     base: u64,
-    /// bit `b` of word `w`: PSN `base + 64 * w + b`. packets that several paths reorder fall into
-    /// these two. the others go to the heap, and a set seldom has any
+    /// PSN `p` is bit `p % 64` of word `p / 64`. the words from `base` on are in a ring: word `w` in
+    /// place `w % 2` here, as long as 2 are enough. most sets never need more, and none of the heap
     near: [u64; 2],
-    /// the words after them. the last is not zero
-    others: VecDeque<u64>,
+    /// or in a larger one, of 4 words, 8 and so on
+    far: Box<[u64]>,
 }
 
 impl PsnSet {
     /// all before `next`
     pub fn before(next: u64) -> PsnSet {
+        let mut near = [0; 2];
+        near[(next / 64 % 2) as usize] = (1 << (next % 64)) - 1;
         PsnSet {
             base: next / 64 * 64,
-            near: [(1 << (next % 64)) - 1, 0],
-            others: VecDeque::new(),
+            near,
+            far: Box::default(),
+        }
+    }
+
+    #[inline(always)]
+    fn ring(&self) -> &[u64] {
+        match self.far.is_empty() {
+            true => &self.near,
+            false => &self.far,
         }
     }
 
     /// the lowest PSN not in the set
     #[inline(always)]
     pub fn next(&self) -> u64 {
-        self.base + u64::from(self.near[0].trailing_ones())
+        let ring = self.ring();
+        let first = ring[(self.base / 64) as usize & (ring.len() - 1)];
+        self.base + u64::from(first.trailing_ones())
     }
 
     pub fn len(&self) -> u64 {
-        let words = self.near.iter().chain(&self.others);
+        let words = self.ring().iter();
         self.base + words.map(|word| u64::from(word.count_ones())).sum::<u64>()
     }
 
     /// PSNs `64 * at` to `64 * at + 63`, lowest bit first
     pub fn word(&self, at: u64) -> u64 {
+        let ring = self.ring();
         match at.checked_sub(self.base / 64) {
             None => u64::MAX,
-            Some(near @ 0..2) => self.near[near as usize],
-            Some(above) => (self.others.get(above as usize - 2)).map_or(0, |word| *word),
+            Some(above) if above < ring.len() as u64 => ring[at as usize & (ring.len() - 1)],
+            Some(_) => 0,
         }
     }
 
@@ -60,35 +71,49 @@ impl PsnSet {
     pub fn insert(&mut self, psn: impl Into<u64>) -> bool {
         let psn = psn.into();
         let above = psn.wrapping_sub(self.base);
-        let Some(word) = self.near.get_mut((above / 64) as usize) else {
-            return self.insert_far(psn);
+        let ring = match self.far.is_empty() {
+            true => &mut self.near[..],
+            false => &mut self.far[..],
         };
-        let (before, bit) = (*word, 1 << (above % 64));
+        if above >= 64 * ring.len() as u64 {
+            return self.insert_outside(psn);
+        }
+        let word = &mut ring[(psn / 64) as usize & (ring.len() - 1)];
+        let (before, bit) = (*word, 1 << (psn % 64));
         *word = before | bit;
-        if self.near[0] == u64::MAX {
+        // the other words wait for the first
+        if before | bit == u64::MAX && above < 64 {
             self.advance();
         }
         before & bit == 0
     }
 
+    /// one that the ring has no place for
     #[cold]
-    fn insert_far(&mut self, psn: u64) -> bool {
-        if self.has(psn) {
+    fn insert_outside(&mut self, psn: u64) -> bool {
+        if psn < self.base {
             return false;
         }
-        let above = (psn - self.base) as usize / 64 - 2;
-        if self.others.len() <= above {
-            self.others.resize(above + 1, 0);
+        let (first, words) = (self.base / 64, self.ring().len() as u64);
+        let more = (psn / 64 - first + 1).next_power_of_two();
+        let mut ring = vec![0; more as usize];
+        for at in first..first + words {
+            ring[(at % more) as usize] = self.word(at);
         }
-        self.others[above] |= 1 << (psn % 64);
+        ring[(psn / 64 % more) as usize] |= 1 << (psn % 64);
+        self.far = ring.into();
         true
     }
 
     /// over the words that are full
     #[inline(never)]
     fn advance(&mut self) {
-        while self.near[0] == u64::MAX {
-            self.near = [self.near[1], self.others.pop_front().unwrap_or(0)];
+        while self.word(self.base / 64) == u64::MAX {
+            let ring = match self.far.is_empty() {
+                true => &mut self.near[..],
+                false => &mut self.far[..],
+            };
+            ring[(self.base / 64) as usize & (ring.len() - 1)] = 0;
             self.base += 64;
         }
     }
@@ -109,17 +134,15 @@ impl PsnSet {
 
     /// the word with the highest PSN in the set
     pub fn last_word(&self) -> u64 {
-        let above = match self.others.len() as u64 {
-            0 => u64::from(self.near[1] != 0),
-            others => 1 + others,
-        };
-        self.base / 64 + above
+        let first = self.base / 64;
+        let mut words = (first..first + self.ring().len() as u64).rev();
+        words.find(|at| self.word(*at) != 0).unwrap_or(first)
     }
 
     /// a PSN is missing below the highest
     pub fn has_gaps(&self) -> bool {
-        let [first, second] = self.near;
-        !self.others.is_empty() || second != 0 || first & (first + 1) != 0
+        let first = self.word(self.base / 64);
+        first & (first + 1) != 0 || self.last_word() > self.base / 64
     }
 }
 

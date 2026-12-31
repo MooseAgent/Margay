@@ -29,6 +29,8 @@ pub struct Config {
 #[derive(Clone)]
 pub struct OpenLoop {
     config: Config,
+    /// the flow that is being sent, and those after it
+    current: Option<Waiting>,
     waiting: VecDeque<Waiting>,
     sent: u32,
     /// bit `p`: port `p` has packets of ours and calls `port_idle` once they have left.
@@ -119,6 +121,7 @@ impl OpenLoop {
         );
         OpenLoop {
             config,
+            current: None,
             waiting: VecDeque::new(),
             sent: 0,
             busy: 0,
@@ -207,7 +210,7 @@ impl OpenLoop {
             began,
             ports,
             first,
-        }) = self.waiting.front_mut()
+        }) = &mut self.current
         {
             let (entropy, port) = Self::pick(if spray { self.sent } else { flow.id }, *ports);
             if self.busy & (1 << port) != 0 {
@@ -242,10 +245,9 @@ impl OpenLoop {
             self.sent = self.sent.wrapping_add(1);
             nic.send(port, packet);
             if is_last {
-                if let Some(ended) = self.waiting.pop_front() {
-                    nic.sent(ended.flow);
-                }
-                if self.waiting.is_empty() {
+                nic.sent(*flow);
+                self.current = self.waiting.pop_front();
+                if self.current.is_none() {
                     return;
                 }
             }
@@ -281,17 +283,18 @@ impl Transport for OpenLoop {
             0 | u64::BITS => resolve(nic, 0, flow.dst),
             _ => Address::LINK,
         };
-        self.waiting.push_back(Waiting {
+        let waiting = Waiting {
             flow,
             sent: 0,
             left: flow.size,
             began: nic.now(),
             ports,
             first,
-        });
-        if self.waiting.len() > 1 {
-            return;
+        };
+        if self.current.is_some() {
+            return self.waiting.push_back(waiting);
         }
+        self.current = Some(waiting);
         // the last packet of an earlier flow may be queued there still, and `busy` unset
         let (_, port) = Self::pick(self.entropy(&flow), ports);
         match nic.queue_length(port) {

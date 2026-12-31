@@ -94,7 +94,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
             Frame::Control(Control::Credits(update, counts)) => {
                 self.credits(now, from, (update, counts), out);
             }
-            Frame::Packet(_) | Frame::Control(Control::Connect(_)) => {}
+            Frame::Packet(_) | Frame::Control(Control::Connect(_) | Control::LinkSpeed { .. }) => {}
         }
         if let Some(headers) = delivery.body {
             out.free(headers);

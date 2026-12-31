@@ -66,6 +66,7 @@ impl Ccc {
 
     /// a packet of `bytes` leaves. whether it is to ask for an ACK, and its credit_target.
     /// `busy`: PDCs of the host with something to send
+    #[inline(always)]
     pub fn on_send(&mut self, config: &Config, bytes: u64, busy: usize) -> (bool, u32) {
         self.backlog -= bytes;
         let mut ask = false;

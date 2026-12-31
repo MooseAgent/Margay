@@ -3,10 +3,9 @@
 
 use super::asic::Execution;
 use super::due_ports::DuePorts;
-use super::hardware::Hardware;
 use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch, Timer};
 use crate::kernel::{Duration, Effects, OutEdge, Slot, Store, Time};
-use crate::model::packet::Frame;
+use crate::model::packet::{Control, Frame};
 use crate::model::port::Outage;
 use crate::model::program::{HeadersOf, Program};
 use crate::model::{Input, Loss, Record, Wire};
@@ -18,6 +17,7 @@ struct InOrder<'a, H, S: Program<H>, R, A> {
 
 impl<H, S: Program<H>> Switch<H, S> {
     /// some of the messages may have been taken
+    #[inline(never)]
     pub(super) fn run_in_order<I, R, A>(
         &mut self,
         inbox: &mut InboxOf<H, S, I>,
@@ -41,10 +41,23 @@ impl<H, S: Program<H>> Switch<H, S> {
             let (input, message) = (inbox.next_input(), inbox.next_message());
             let (departure, timer) = (departures.next(), timers.next());
             let now = input.min(message).min(departure).min(timer);
+            // what credits do at a time comes last
+            let cc_update = data_plane.hardware.cc_update();
+            if cc_update < now && cc_update <= until {
+                let run = &mut InOrder::<H, S, R, A> {
+                    effects: Effects::new(cc_update, timers, out),
+                    departures,
+                };
+                data_plane.hardware.synchronize(cc_update, run);
+                continue;
+            }
             if now > until {
                 break;
             }
             let ports = &data_plane.hardware.ports;
+            // in a switch of two parts one sends at a port, and the other hears what comes in there
+            let is_whole = others.is_none();
+            let sends = |port| others.as_ref().is_none_or(|others| !others.contains(port));
             if now == input {
                 let run = &mut InOrder {
                     effects: Effects::new(now, timers, out),
@@ -57,14 +70,18 @@ impl<H, S: Program<H>> Switch<H, S> {
                         let Some(at) = ports.get(port as usize) else {
                             continue;
                         };
-                        let sends = others.as_ref().is_none_or(|others| !others.contains(port));
-                        // in a switch of two parts the other hears what comes in there
-                        let hears = others.is_none() || !sends;
-                        if let (Outage::CableCut { until }, true) = (outage, hears) {
+                        if let Outage::CableCut { until } = outage
+                            && (is_whole || !sends(port))
+                        {
                             cuts.begin(now, at, port, until);
                         }
-                        if sends {
+                        if sends(port) {
                             data_plane.link_down(now, port, outage, run);
+                        }
+                    }
+                    Some((_, Input::LinkSpeed { port, speed })) if sends(port) => {
+                        if let Some(at) = data_plane.hardware.ports.get_mut(port as usize) {
+                            at.set_speed(now, speed, run);
                         }
                     }
                     _ => {}
@@ -74,10 +91,17 @@ impl<H, S: Program<H>> Switch<H, S> {
                     continue;
                 };
                 let port = delivery.from.0;
+                if let Frame::Control(Control::LinkSpeed { eight_bytes }) = delivery.message
+                    && let Some(at) = data_plane.hardware.ports.get_mut(port as usize)
+                {
+                    at.set_inbound_speed(eight_bytes);
+                    cuts.at_speed(now, at, port);
+                    continue;
+                }
                 if cuts.may_hit(now)
                     && let (Frame::Packet(packet), Some(headers)) =
                         (&delivery.message, delivery.body)
-                    && let Some(at) = ports.get(port as usize)
+                    && let Some(at) = data_plane.hardware.ports.get(port as usize)
                     && cuts.hit(now, at, port, packet.bytes())
                 {
                     out.bodies.take(headers);
@@ -114,11 +138,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                 }
             }
         }
-        let run = &mut InOrder {
-            effects: Effects::new(until, timers, out),
-            departures,
-        };
-        let credits = data_plane.hardware.finish_credits(until, run);
+        let credits = data_plane.hardware.tell(until, out);
         let hardware = &data_plane.hardware;
         let next = departures.end(|port| hardware.ports[port as usize].due());
         next.min(credits).min(timers.next())
@@ -142,11 +162,6 @@ impl<H, S: Program<H>, R, A> Execution<H, S> for InOrder<'_, H, S, R, A> {
 
     fn record(&mut self, record: impl Fn() -> S::Record) {
         self.effects.record(|| Record::Program(record()));
-    }
-
-    #[inline(always)]
-    fn catch_up(&mut self, hardware: &mut Hardware<H, S>, port: u32) {
-        hardware.catch_up(self.effects.now(), port, self);
     }
 }
 

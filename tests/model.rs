@@ -288,7 +288,7 @@ fn a_full_queue_drops_and_neither_sender_wins_the_room() {
     let port = ran.port(SwitchId(0), 2);
     let most = packets + 4;
     assert_eq!((port.packets, port.dropped, port.trimmed), (most, 996, 0));
-    let [first, second] = [0, 1].map(|sender| ran.host(2).received(hosts[sender], 0));
+    let [first, second] = [0, 1].map(|sender| ran.host(2).received(hosts[sender], 0).unwrap());
     // the port sends without pause
     assert_eq!(
         first.latest.max(second.latest),
@@ -328,8 +328,8 @@ fn a_full_queue_trims_what_may_be_trimmed() {
     let (ran, hosts) = incast(20, class);
     let port = ran.port(SwitchId(0), 2);
     let (first, second) = (
-        ran.host(2).received(hosts[0], 0),
-        ran.host(2).received(hosts[1], 0),
+        ran.host(2).received(hosts[0], 0).unwrap(),
+        ran.host(2).received(hosts[1], 0).unwrap(),
     );
     // nothing is lost: every packet arrives, whole or as its headers
     assert_eq!((port.packets, port.dropped), (40, 0));
@@ -464,7 +464,8 @@ fn a_line_loses_every_third_frame_one_way() {
     // packets 3, 6 and 9 are gone. the tenth comes when it would have: a lost packet takes
     // its time on the wire
     let took = SLOT * 9 + ACROSS;
-    assert_eq!(ran.host(1).received(hosts[0], 0), arrived(7, 0, took));
+    let first = ran.host(1).received(hosts[0], 0);
+    assert_eq!(first, Some(arrived(7, 0, took)));
     assert_eq!(ran.received(), [(Time::ZERO + took, hosts[1], 0, took)]);
     let lost: Vec<_> = (ran.trace.iter())
         .filter(|(.., record)| matches!(record, Record::Loss(Loss::Corrupted { .. })))
@@ -527,7 +528,7 @@ fn a_link_that_retries_is_late_and_loses_nothing() {
     let wire = BYTE * u64::from(8 + PACKET);
     let again = (wire + turnaround) * lost;
     let took = SLOT * 19_999 + ACROSS + again;
-    assert_eq!(ran.host(1).received(hosts[0], 0), arrived(20_000, 0, took));
+    assert_eq!(ran.received(), [(Time::ZERO + took, hosts[0], 0, took)]);
 }
 
 /// `leaves` switches with `each` hosts, every leaf linked to every one of `spines`
@@ -597,7 +598,7 @@ fn sprayed_frames_use_every_path_and_one_flow_uses_one() {
             )
             .unwrap();
         let ran = run(network);
-        assert_eq!(ran.host(1).received(hosts[0], 3).packets, 4_000);
+        assert_eq!(ran.received().len(), 1);
         [0, 1, 2, 3].map(|port| ran.port(leaves[0], port).packets)
     };
     let sprayed = uplinks(true);
@@ -623,7 +624,7 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "6a2bbaba170f53ec");
+    assert_eq!(checksum(5).to_string(), "423c63970f9e21a8");
 }
 
 #[test]

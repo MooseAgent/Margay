@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.4x to 36x faster than htsim and 30x to 199x faster than ns-3.
+margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.4x to 36x faster than htsim and 42x to 199x faster than ns-3.
 
 ## Features
 
@@ -19,17 +19,17 @@ The table lists what margay models.
 | --- | --- |
 | Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, EQDS, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, NegotiaToR, and any two of them at one host |
 | TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS, FlowBender, PLB, Protective ReRoute |
-| Switches | ECMP, WCMP, source routing, packet spraying, routes that change during a run, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
+| Switches | ECMP, WCMP, source routing, dimension order, packet spraying, routes that change during a run, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
 | Switch programs | CONGA, LetFlow, DRILL, ConWeave, BFC, InfiniFlow, LinkGuardian, Bolt, CSIG, and with any of them ABM, the buffer model of SONiC, Reverie or in-band telemetry |
-| Optical circuit switches | rotor schedules, demand-aware circuits, circuits between NICs, tunable lasers (AWGR), reconfiguration and lock time |
-| Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
+| Optical circuit switches | rotor schedules, multi-hop paths in time (UCMP), demand-aware circuits, circuits between NICs, tunable lasers (AWGR), reconfiguration and lock time |
+| Topologies | leaf-spine, fat tree, torus, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
 | Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, GOAL schedules as ATLAHS and LogGOPSim replay them, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
 
 margay is early: interfaces can change until 0.1.0. [limits.md](https://github.com/BTreeMap/Margay/blob/main/docs/limits.md) lists what is not modeled.
 
 ## Validation
 
-We have reproduced results of [45 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [47 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 
@@ -37,7 +37,7 @@ The first compares margay with the simulators that the papers used or their auth
 | --- | --- | --- | --- | --- |
 | Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 4.4x to 36x |
 | PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 45x to 63x |
-| Credit-based flow control | CBFC, PFC and InfiniFlow, 1,024 hosts | ns-3 of the InfiniFlow authors | mean FCT slowdown within 2% | 30x |
+| Credit-based flow control | CBFC, PFC and InfiniFlow, 1,024 hosts | ns-3 of the InfiniFlow authors | mean FCT slowdown within 2% | 43x |
 | Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 11x |
 | Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 90x to 141x |
 | State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 42x to 113x |
@@ -57,7 +57,7 @@ Each reproduction has a page with the setup, the results, the differences and th
 
 ## Performance
 
-On 1 core of a 2.3 GHz Xeon a packet takes 24 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 48 ns with 100,000 hosts. On 2 cores it takes 14 and 34 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.29 s on 1 core and 0.15 s on 2, and 9.5 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 12 s on 1 core and 7 s on 2. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
+On 1 core of a 2.3 GHz Xeon a packet takes 24 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 48 ns with 100,000 hosts. On 2 cores it takes 14 and 34 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.29 s on 1 core and 0.15 s on 2, and 9.5 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 12 s on 1 core and 7 s on 2. On 4 cores of an Arm Neoverse-N2, runs are 2.8x to 3.5x as fast as on 1. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
 
 ## Installation
 

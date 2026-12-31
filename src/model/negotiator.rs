@@ -517,7 +517,7 @@ impl Transport for Negotiator {
             return;
         }
         self.incoming.remove(&key);
-        let fct = nic.now() - piece.began;
+        let fct = nic.now().since(piece.began);
         nic.record(|| Completion {
             flow: piece.flow,
             src,

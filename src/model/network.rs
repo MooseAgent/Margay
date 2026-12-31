@@ -60,6 +60,8 @@ pub struct Network<T: Transport, A: Application<S::Message> = (), S: Program<T::
     /// by switch, where that is not `program`
     programs: BTreeMap<u32, S>,
     multipath: Multipath,
+    /// `Network::clock_error`
+    clock_error: Duration,
     buffer: Option<Buffer>,
     /// cut-through: bytes of a packet a switch waits for
     cut_through: Option<u32>,
@@ -78,6 +80,7 @@ pub struct Network<T: Transport, A: Application<S::Message> = (), S: Program<T::
     reconfigurations: Vec<(Time, u32, u32, Option<u32>)>,
     /// time, end, port
     outages: Vec<(Time, CableEnd, u32, Outage)>,
+    speeds: Vec<(Time, PortId, Speed)>,
     /// time, switch
     reroutes: Vec<(Time, u32, Routes)>,
 }
@@ -158,6 +161,8 @@ pub enum NetworkError {
     NoSuchPort(u32),
     /// a fat tree of switches of this many ports: half go up and half down
     FatTree(u32),
+    /// a torus with so many switches along one dimension: a ring takes 2
+    Torus(u32),
     /// a cable of a `Topology` between two nodes that are both hosts
     Cable(u32, u32),
     /// no matching, one that is not mutual or has a management port, or a first change later
@@ -193,6 +198,9 @@ pub enum NetworkError {
     /// `reroute` of this switch by the routes of another, or by some that were made before all
     /// switches were there
     Routes(SwitchId),
+    /// `cable_speed` at this port asks for more than the cable was made with, or is for a fiber to an
+    /// optical circuit switch
+    CableSpeed(PortId),
     Input(InputError),
 }
 
@@ -223,6 +231,7 @@ impl std::fmt::Display for NetworkError {
                     "a fat tree of switches of {ports} ports, not an even number"
                 )
             }
+            NetworkError::Torus(size) => write!(f, "a torus with a ring of {size}, less than 2"),
             NetworkError::Cable(a, b) => write!(f, "a cable from host {a} to host {b}"),
             NetworkError::Lossless(switch) => {
                 write!(
@@ -282,6 +291,10 @@ impl std::fmt::Display for NetworkError {
             NetworkError::Routes(switch) => {
                 write!(f, "routes that are not those of switch {} here", switch.0)
             }
+            NetworkError::CableSpeed(port) => write!(
+                f,
+                "{port:?}: a cable cannot get faster than it was made, and a fiber keeps its speed"
+            ),
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -327,6 +340,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             program,
             programs: BTreeMap::new(),
             multipath: Multipath::Ecmp,
+            clock_error: Duration::ZERO,
             buffer: None,
             cut_through: None,
             min_packet: 0,
@@ -338,6 +352,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             program_inputs: Vec::new(),
             reconfigurations: Vec::new(),
             outages: Vec::new(),
+            speeds: Vec::new(),
             reroutes: Vec::new(),
         }
     }
@@ -678,6 +693,24 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             CableEnd::Ocs(_, port) => Some(port as usize),
         };
         (far, at.expect("a cable has two ends") as u32)
+    }
+
+    /// from `time` on the cable at `port` goes on at `speed` in both directions, as with fewer lanes. a
+    /// packet that is leaving goes on as it began. it cannot be faster than it was made, and a
+    /// fiber to an optical circuit switch keeps its speed
+    pub fn cable_speed(
+        &mut self,
+        time: Time,
+        port: impl Into<PortId>,
+        speed: Speed,
+    ) -> Result<(), NetworkError> {
+        let port = port.into();
+        self.locate(port)?;
+        if let (CableEnd::Ocs(..), _) = self.far_end(port) {
+            return Err(NetworkError::CableSpeed(port));
+        }
+        self.speeds.push((time, port, speed));
+        Ok(())
     }
 
     /// at `time` the link is down for what `port` sends, until `until`, or up if that is not
@@ -1110,6 +1143,13 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         Ok(())
     }
 
+    /// the clocks of switches and hosts are off by `error` at most, as in `Clocked`. what
+    /// `circuit_schedule` and `routing_schedule` compute leaves so much of every circuit unused at
+    /// its start and at its end
+    pub fn clock_error(&mut self, error: Duration) {
+        self.clock_error = error;
+    }
+
     /// the circuits of every switch over the schedules given by `rotate`, for `RotorLb`
     pub fn circuit_schedule(&self) -> CircuitSchedule {
         let fibers = self.fibers();
@@ -1125,7 +1165,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 port,
                 first: rotation.first,
                 slot: rotation.slot,
-                dark: optical.reconfiguration + lock,
+                dark: optical.reconfiguration + lock + self.clock_error,
+                early: self.clock_error,
                 peers: (rotation.matchings.iter())
                     .map(|peers| peers[at as usize].map(far))
                     .collect(),
@@ -1144,10 +1185,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     /// `ScheduledRouting`. a packet that comes into the network is sent over circuits that
     /// are lit and will last for `guard` at least
     pub fn routing_schedule(&self, guard: Duration) -> Result<RoutingSchedule, NetworkError> {
-        let rotations = (self.ocs.iter()).filter_map(|optical| {
-            let lock = optical.ports.iter().map(|port| port.lock).max()?;
-            Some((optical.rotation.as_ref()?, optical.reconfiguration + lock))
-        });
+        let guard = guard + self.clock_error;
+        let dark = |optical: &OcsConfig| {
+            let lock = optical.ports.iter().map(|port| port.lock).max();
+            optical.reconfiguration + lock.unwrap_or(Duration::ZERO) + self.clock_error
+        };
+        let turning = self.ocs.iter().filter(|optical| !optical.ports.is_empty());
+        let rotations =
+            turning.filter_map(|optical| Some((optical.rotation.as_ref()?, dark(optical))));
         let rotations: Vec<(&RotorSchedule, Duration)> = rotations.collect();
         // all start over together after this
         let cycle = rotations.iter().try_fold(1u64, |cycle, (rotation, _)| {
@@ -1189,13 +1234,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 let Some(rotation) = &optical.rotation else {
                     continue;
                 };
-                let lock = optical.ports.iter().map(|port| port.lock).max();
-                let dark = optical.reconfiguration + lock.unwrap_or(Duration::ZERO);
                 let (at, held) = match first {
                     true => rotation.at(Time::from_ps(start)),
                     false => rotation.at(Time::from_ps(start + cycle)),
                 };
-                let lit = held >= dark || first && start < rotation.first.as_ps();
+                let lit = held >= dark(optical) || first && start < rotation.first.as_ps();
                 let lasts = lit && held + guard < rotation.slot;
                 circuits.clone_from(&rotation.matchings[at]);
                 if !lasts {
@@ -1333,8 +1376,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.ocs.len()];
         // both ways of a cable next to each other
         let mut edges: Vec<(CableEnd, Direction)> = Vec::new();
-        // as `ports`, with credits: the delay of a control ordered set. their edges come last
-        let mut sets: Vec<Vec<Duration>> = vec![Vec::new(); ports.len()];
+        // as `ports`, with credits: the delay of a control ordered set, and that with the one of
+        // another back. their edges come last
+        let mut sets: Vec<Vec<(Duration, Duration)>> = vec![Vec::new(); ports.len()];
         let mut set_edges: Vec<(NodeId, NodeId, Duration)> = Vec::new();
         let mut dark = Vec::new();
         for cable in &self.cables {
@@ -1371,8 +1415,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 };
                 let number = ports[unit].len() as u32;
                 if let Some(cbfc) = cbfc {
-                    let delay = link.speed.time(SET.into()) + propagation + cbfc.latency;
-                    sets[unit].push(delay);
+                    let set =
+                        |link: &Link| link.speed.time(SET.into()) + propagation + cbfc.latency;
+                    let delay = set(&link);
+                    sets[unit].push((delay, set(&cable.links[0]) + set(&cable.links[1])));
                     set_edges.push((node(near), node(far), delay));
                 }
                 if let CableEnd::Ocs(ocs, port) = far
@@ -1404,7 +1450,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 let (from, minimum) = ((switch, number), link.delay + least);
                 edges.push((near, Direction { from, minimum }));
                 let random = Random::new(self.seed, unit as u32, number);
-                let profile = Profile::new(link, queues);
+                let profile = Profile::new(link, queues).taking(least);
                 let profile = match (far, head) {
                     (_, Some(bytes)) => profile.cut_through(bytes),
                     (CableEnd::Host(_), _) => profile.facing_host(),
@@ -1428,6 +1474,19 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                     ports[unit][port].set_inbound(sent);
                 }
             }
+        }
+
+        let mut speeds = Vec::new();
+        for (time, at, speed) in &self.speeds {
+            let ends = [self.locate(*at)?, self.far_end(*at)];
+            let is_no_faster = |(end, port): (CableEnd, u32)| {
+                let made = unit(end).map(|unit| ports[unit][port as usize].speed());
+                made.is_some_and(|made| made.time(8) <= speed.time(8))
+            };
+            if !ends.into_iter().all(is_no_faster) {
+                return Err(NetworkError::CableSpeed(*at));
+            }
+            speeds.push((*time, ends, *speed));
         }
 
         let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
@@ -1550,6 +1609,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
         for (time, end, port, outage) in self.outages {
             inputs.event(time, node(end), Input::LinkDown { port, outage })?;
+        }
+        for (time, ends, speed) in speeds {
+            for (end, port) in ends {
+                inputs.event(time, node(end), Input::LinkSpeed { port, speed })?;
+            }
         }
         for (time, switch, routes) in self.reroutes {
             inputs.event(time, NodeId(switch), Input::Reroute(routes))?;

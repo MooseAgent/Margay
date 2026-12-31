@@ -1,11 +1,10 @@
 //! all of a switch but its program: ports, routes, and the buffer that queues share
 
 use super::asic::Execution;
-use super::windows::Turns;
 use super::{InboxOf, OutboxOf, undeliverable};
 use crate::kernel::{Duration, Group, OutEdge, Slot, Time};
 use crate::model::buffer::Shared;
-use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf, after};
+use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
 use crate::model::directory::{DeviceId, Directory};
 use crate::model::packet::{Address, Control, Descriptor, Fields, Frame, SwitchId};
 use crate::model::port::{Admission, HeldBy, Outage, Port, Scratch};
@@ -43,11 +42,12 @@ pub(super) struct Hardware<H, S: Program<H>> {
     pub turns: Box<[u16]>,
     /// ports of this switch by number, for a packet whose destination attaches here
     pub local_ports: Vec<u32>,
-    /// kept for their memory: of a port, and of the ports in `Switch::run_windows`
+    /// of a port, kept for its memory
     pub scratch: Scratch,
-    pub turns_of_ports: Turns,
     pub buffer: Option<Box<Shared>>,
     pub credits: Option<Box<Credits>>,
+    /// the classes with credits, a bit each
+    pub credited: u32,
     /// a port leads to an optical circuit switch
     pub on_circuits: bool,
     /// per port: the program asked for `port_idle`
@@ -67,6 +67,7 @@ pub(super) struct EgressPort<'a, H, S: Program<H>, E> {
     port: u32,
     registers: &'a mut [S::Registers],
     dequeued: &'a mut Vec<(u32, u8)>,
+    credited: u32,
     out: &'a mut E,
 }
 
@@ -94,7 +95,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
             registers: all.clone().map(registers).collect(),
             local_ports: all.collect(),
             scratch: Scratch::default(),
-            turns_of_ports: Turns::default(),
             on_circuits: ports.iter().any(Port::is_on_circuits),
             notify: vec![false; ports.len()],
             dequeued: Vec::new(),
@@ -103,6 +103,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             routes,
             turns,
             buffer,
+            credited: credits.as_ref().map_or(0, |credits| credits.classes()),
             credits,
             random,
             directory,
@@ -117,6 +118,10 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let Some(shared) = &mut self.buffer else {
             return true;
         };
+        let credits = self.credits.as_ref();
+        if credits.is_some_and(|credits| credits.may_synchronize(inbox.until())) {
+            return false;
+        }
         let mut bytes = 0;
         let credited = shared.credited();
         for delivery in inbox.messages() {
@@ -128,7 +133,9 @@ impl<H, S: Program<H>> Hardware<H, S> {
                     shared.longest = shared.longest.max(packet.bytes());
                 }
                 Frame::Control(
-                    Control::Pause { .. } | Control::Credits(CreditUpdate::Freed, _),
+                    Control::Pause { .. }
+                    | Control::Credits(CreditUpdate::Freed, _)
+                    | Control::LinkSpeed { .. },
                 ) => {}
                 // a port that drops all it has queued gives that back in order alone
                 Frame::Control(
@@ -137,12 +144,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
         }
         shared.leaves_ports_apart(bytes)
-    }
-
-    /// how long the credits of a packet take after it has left, if any have credits
-    #[inline(always)]
-    pub fn credit_latency(&self) -> Option<Duration> {
-        self.credits.as_ref().map(|credits| credits.latency())
     }
 
     /// the program is told as a circuit of a port goes down or comes up
@@ -231,13 +232,14 @@ impl<H, S: Program<H>> Hardware<H, S> {
 
     fn egress_port<'a, E>(
         (registers, dequeued): (&'a mut [S::Registers], &'a mut Vec<(u32, u8)>),
-        port: u32,
+        (port, credited): (u32, u32),
         out: &'a mut E,
     ) -> EgressPort<'a, H, S, E> {
         EgressPort {
             port,
             registers,
             dequeued,
+            credited,
             out,
         }
     }
@@ -257,7 +259,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
     ) -> Admission {
         let port = &mut self.ports[to as usize];
         let registers = (&mut self.registers[..], &mut self.dequeued);
-        let wire = &mut Hardware::<H, S>::egress_port(registers, to, out);
+        let wire = &mut Hardware::<H, S>::egress_port(registers, (to, self.credited), out);
         let (class, bytes) = (packet.class(), packet.bytes());
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };
@@ -268,20 +270,19 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let before = port.queue_length();
         shared.longest = shared.longest.max(bytes);
         let limit = |class, held| shared.limit(class, held).min(within(class));
-        let admission = match &mut self.credits {
-            None => port.admit(now, class, packet, limit, wire),
-            Some(credits) => {
-                credits.catch_up(now, to, port, wire);
-                credits.admit(now, to, port, packet, limit, wire)
-            }
-        };
+        let mut credits = self.credits.as_mut();
+        let own = credits
+            .as_mut()
+            .map(|credits| credits.before_packet(now, to, port, packet.0));
+        let admission = port.admit(now, class, packet, limit, wire);
         let after = port.queue_length();
-        shared.changed(class, before, after);
-        if let Some(credits) = &mut self.credits
-            && after > before
-        {
-            credits.queues(to, class);
+        if let Some((credits, own)) = credits.zip(own) {
+            credits.after(now, to, port, own);
+            if after > before {
+                credits.queues(to, class);
+            }
         }
+        shared.changed(class, before, after);
         if admission == Admission::Accepted
             && after > before
             && shared.stored(from, (to, class), bytes)
@@ -303,7 +304,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
     ) {
         let programs = self.paused.get(port as usize).copied().unwrap_or(0);
         if programs >> class & 1 == 0 {
-            self.catch_up(now, port, out);
             let pause = Control::Pause { class, paused };
             self.ports[port as usize].control(now, pause, None, out);
         }
@@ -323,7 +323,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
         *programs = *programs & !(1 << class) | u32::from(paused) << class;
         let shared = self.buffer.as_ref();
         if !shared.is_some_and(|shared| shared.pauses(port, class)) {
-            self.catch_up(now, port, out);
             let pause = Control::Pause { class, paused };
             self.ports[port as usize].control(now, pause, None, out);
         }
@@ -361,23 +360,26 @@ impl<H, S: Program<H>> Hardware<H, S> {
     ) -> R {
         let at = &mut self.ports[port as usize];
         let registers = (&mut self.registers[..], &mut self.dequeued);
-        let wire = &mut Hardware::<H, S>::egress_port(registers, port, out);
+        let wire = &mut Hardware::<H, S>::egress_port(registers, (port, self.credited), out);
         let Some(shared) = &mut self.buffer else {
             return next(at, wire);
         };
-        if let Some(credits) = &mut self.credits {
-            credits.catch_up(now, port, at, wire);
-        }
         let before = at.queue_length();
+        let mut credits = self.credits.as_mut();
+        let own = credits
+            .as_mut()
+            .map(|credits| credits.before(now, port, at));
         let done = next(at, wire);
         let after = at.queue_length();
-        if after < before {
-            let (class, _) = at.last_sent();
-            shared.changed(class, before, after);
-            if let Some(credits) = &mut self.credits {
+        let class = at.last_class();
+        if let Some((credits, own)) = credits.zip(own) {
+            credits.after(now, port, at, own);
+            if after < before {
                 credits.unqueues(now, port, class);
-                credits.sent(now, port, at);
             }
+        }
+        if after < before {
+            shared.changed(class, before, after);
             if let Some(from) = shared.released(port, class) {
                 self.pause_by_pfc(now, from, false, out);
             }
@@ -399,24 +401,26 @@ impl<H, S: Program<H>> Hardware<H, S> {
         }
     }
 
-    /// `Credits::catch_up`
+    /// `Credits::tell`
     #[inline(always)]
-    pub fn catch_up(&mut self, now: Time, port: u32, out: &mut impl Execution<H, S>) {
-        if let Some(credits) = &mut self.credits {
-            credits.catch_up(now, port, &mut self.ports[port as usize], out);
-        }
+    pub fn tell<R, A>(&mut self, until: Time, out: &mut OutboxOf<H, S, R, A>) -> Time {
+        let credits = self.credits.as_mut();
+        credits.map_or(Time::MAX, |credits| credits.tell(until, out))
     }
 
-    /// brings the credits of all ports up to the end of `until`. returns when they go on
-    pub fn finish_credits(&mut self, until: Time, out: &mut impl Execution<H, S>) -> Time {
-        let Hardware { credits, ports, .. } = self;
-        let Some(credits) = credits else {
-            return Time::MAX;
-        };
-        if credits.next() <= until {
-            credits.catch_up_all(after(until), ports, out);
+    /// when a CC_Update leaves
+    #[inline(always)]
+    pub fn cc_update(&self) -> Time {
+        let credits = self.credits.as_ref();
+        credits.map_or(Time::MAX, |credits| credits.cc_update())
+    }
+
+    /// `Credits::synchronize`
+    #[cold]
+    pub fn synchronize(&mut self, now: Time, out: &mut impl Wire<Shim = S::Shim>) {
+        if let Some(credits) = &mut self.credits {
+            credits.synchronize(now, &mut self.ports, out);
         }
-        credits.next()
     }
 
     /// a CF_Update has come to `port`. whether the port may send
@@ -452,7 +456,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
                 port.link_down(now, outage, wire)
             });
         }
-        self.catch_up(now, port, out);
         let at = &mut self.ports[port as usize];
         if let Some(shared) = &mut self.buffer {
             for class in 0..at.classes() as u8 {
@@ -466,9 +469,14 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
         }
         let registers = (&mut self.registers[..], &mut self.dequeued);
-        let wire = &mut Hardware::<H, S>::egress_port(registers, port, out);
+        let wire = &mut Hardware::<H, S>::egress_port(registers, (port, self.credited), out);
+        let mut credits = self.credits.as_mut();
+        let own = credits
+            .as_mut()
+            .map(|credits| credits.before(now, port, at));
         let freed = at.link_down(now, outage, wire);
-        if let Some(credits) = &mut self.credits {
+        if let Some((credits, own)) = credits.zip(own) {
+            credits.after(now, port, at, own);
             credits.empties(now, port);
         }
         if let Some(shared) = &mut self.buffer {
@@ -537,7 +545,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Wire for EgressPort<'_, H, S, E> {
                 headers,
                 store: self.out.headers(),
             };
-            S::egress(registers, hop);
+            hop.run::<S>(registers, self.credited);
         }
     }
 }

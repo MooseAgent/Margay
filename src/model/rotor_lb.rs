@@ -300,7 +300,7 @@ impl RotorLb {
             if !std::mem::replace(&mut uplink.armed, true) {
                 let mut circuit = self.circuits.circuit(rack, number, now);
                 if circuit.from <= now {
-                    circuit = self.circuits.circuit(rack, number, circuit.until);
+                    circuit = self.circuits.next(rack, number, now);
                 }
                 nic.timer(circuit.from - now, Timer::Slot(number));
             }
@@ -665,7 +665,7 @@ impl RotorLb {
                 flow,
                 src: from,
                 size,
-                fct: nic.now() - began,
+                fct: nic.now().since(began),
             };
             nic.record(|| done);
             nic.received(ReceivedFlow::new(from, flow, tag));

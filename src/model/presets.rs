@@ -25,11 +25,14 @@ pub mod homa_2018;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
 pub mod infiniflow_2026;
+pub mod ipronics_one_32;
 pub mod irn_2018;
 pub mod linkguardian_2023;
 pub mod linux_6_18;
 pub mod low_2000;
 pub mod mathis_1997;
+pub mod mission_apollo_2022;
+pub mod mixnet_2025;
 pub mod mrc_2026;
 pub mod ndp_2017;
 pub mod negotiator_2024;
@@ -38,6 +41,7 @@ pub mod ns3_datacenter_4dd55d8;
 pub mod ns3_load_balance_41a1350;
 pub mod ns_3_49;
 pub mod opera_sim_c098613;
+pub mod opus_2026;
 pub mod pfabric_2013;
 pub mod phost_2015;
 pub mod pias_2015;
@@ -45,9 +49,11 @@ pub mod retcp_2020;
 pub mod reverie_2024;
 pub mod rfc_9438;
 pub mod rotornet_2017;
+pub mod swing_2024;
 pub mod tdtcp_2022;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;
+pub mod ucmp_2024;
 pub mod ue_1_1;
 pub mod uet_htsim_65ea315;
 pub mod vasudevan_2009;
@@ -68,7 +74,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 46] = [
+pub const ALL: [&Source; 51] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -89,11 +95,14 @@ pub const ALL: [&Source; 46] = [
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,
     &infiniflow_2026::SOURCE,
+    &ipronics_one_32::SOURCE,
     &irn_2018::SOURCE,
     &linkguardian_2023::SOURCE,
     &linux_6_18::SOURCE,
     &low_2000::SOURCE,
     &mathis_1997::SOURCE,
+    &mission_apollo_2022::SOURCE,
+    &mixnet_2025::SOURCE,
     &mrc_2026::SOURCE,
     &ndp_2017::SOURCE,
     &negotiator_2024::SOURCE,
@@ -102,6 +111,7 @@ pub const ALL: [&Source; 46] = [
     &ns3_datacenter_4dd55d8::SOURCE,
     &ns3_load_balance_41a1350::SOURCE,
     &opera_sim_c098613::SOURCE,
+    &opus_2026::SOURCE,
     &pfabric_2013::SOURCE,
     &phost_2015::SOURCE,
     &pias_2015::SOURCE,
@@ -112,6 +122,7 @@ pub const ALL: [&Source; 46] = [
     &tdtcp_2022::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,
+    &ucmp_2024::SOURCE,
     &ue_1_1::SOURCE,
     &uet_htsim_65ea315::SOURCE,
     &vasudevan_2009::SOURCE,

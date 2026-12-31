@@ -88,13 +88,13 @@ impl Bfc {
         let count = at.classes() as u8 - first;
         let empty = |at: &Port, class: &u8| at.packets(*class) == 0 && !at.is_paused(*class);
         let classes = first..first + count;
-        let spare = classes.clone().filter(|class| empty(at, class)).count();
+        let spare = classes.clone().filter(|class| empty(&at, class)).count();
         if spare == 0 {
             return first + asic.random().below(count.into()) as u8;
         }
         let pick = asic.random().below(spare as u64) as usize;
         let at = asic.port(port);
-        let mut classes = classes.filter(|class| empty(at, class));
+        let mut classes = classes.filter(|class| empty(&at, class));
         classes.nth(pick).expect("counted")
     }
 
@@ -158,7 +158,7 @@ impl<H> Program<H> for Bfc {
             Admission::Trimmed => panic!("a queue of a flow does not trim"),
         }
         let may_pause = self.config.pause_single || self.table[entry].packets > 0;
-        let pauses = may_pause && self.is_long(asic.port(port), class);
+        let pauses = may_pause && self.is_long(&asic.port(port), class);
         let pauses = pauses.then_some(slot(from, before));
         self.table[entry].class = Some(class);
         self.table[entry].packets += 1;

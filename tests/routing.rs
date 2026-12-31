@@ -295,14 +295,18 @@ fn expired(mut network: Network<OpenLoop>, [src, dst]: [HostId; 2]) -> (Vec<u64>
         };
         trace.iter().filter(expired).count() as u64
     });
-    let host = run.node(nodes.hosts[1]).host().unwrap();
-    (ends.collect(), host.transport().received(src, 7).packets)
+    let host = run.node(nodes.hosts[1]).host().unwrap().transport();
+    let received = match host.completed() {
+        0 => host.received(src, 7).map_or(0, |received| received.packets),
+        flows => flows * 20,
+    };
+    (ends.collect(), received)
 }
 
 /// a row of switches with a host at each end. in the middle is one more, which makes the kernel
 /// take those of the row in two parts, and packets go from the first to the second there
 #[test]
-fn a_ttl_lasts_for_63_switches() {
+fn a_ttl_of_127_lasts_for_126_switches() {
     let far = ethernet(800, Duration::from_ns(400));
     let kinds = [
         Multipath::Ecmp,
@@ -312,7 +316,7 @@ fn a_ttl_lasts_for_63_switches() {
     let kinds = kinds
         .iter()
         .flat_map(|kind| [(*kind, false), (*kind, true)]);
-    for ((multipath, shared), count) in kinds.flat_map(|kind| [63, 64, 127].map(|n| (kind, n))) {
+    for ((multipath, shared), count) in kinds.flat_map(|kind| [126, 127, 140].map(|n| (kind, n))) {
         let mut network = Network::new(1);
         network.multipath(multipath);
         if shared {
@@ -332,12 +336,12 @@ fn a_ttl_lasts_for_63_switches() {
             host.unwrap()
         });
         let (ends, received) = expired(network, hosts);
-        let at_63 = if count > 63 { 20 } else { 0 };
+        let expired = if count > 126 { 20 } else { 0 };
         let mut want = vec![0; count + 1];
-        want[63] = at_63;
+        want[126] = expired;
         assert_eq!(
             (ends, received),
-            (want, 20 - at_63),
+            (want, 20 - expired),
             "{count} switches, {multipath:?}"
         );
     }

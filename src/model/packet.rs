@@ -522,6 +522,9 @@ pub enum Control {
         until: PackedTime,
         packets: WhileDown,
     },
+    /// packets that come over this link from here on take so long for each 8 bytes. this takes no
+    /// time on the wire
+    LinkSpeed { eight_bytes: PackedTime },
 }
 
 /// a time in 2 words of 4 bytes, for a frame without gaps
@@ -567,7 +570,7 @@ impl<G> Frame<G> {
             Frame::Packet(packet) => packet.bytes(),
             Frame::Control(Control::Pause { .. } | Control::Credits(..)) => CONTROL,
             Frame::Control(Control::Connect(connections)) => CONTROL + 8 * connections,
-            Frame::Control(Control::LossOfSignal { .. }) => 0,
+            Frame::Control(Control::LossOfSignal { .. } | Control::LinkSpeed { .. }) => 0,
         }
     }
 }

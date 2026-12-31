@@ -467,7 +467,7 @@ impl ExpressPass {
                 src,
                 flow: key.1,
                 size: flow.size,
-                fct: nic.now() - flow.began,
+                fct: nic.now().since(flow.began),
             };
             let tag = flow.tag;
             self.receiving.remove(&key);

@@ -62,8 +62,8 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         self.send_items(edge, messages.map(item))
     }
 
-    /// messages of a group in this order. `when` gets the time at which one comes, and says when it
-    /// leaves and how long it takes then. if it says nothing that one stays, and all after it.
+    /// messages of a group in this order. `when` gets the time at which one comes and its place, and
+    /// says when it leaves and how long it takes then. if it says nothing that one stays, and all after it.
     /// returns how many have left
     #[inline(always)]
     pub fn send_line(
@@ -71,7 +71,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         edge: OutEdge,
         group: &Group<M>,
         keys: &[Key],
-        when: impl FnMut(Time, &M) -> Option<(Time, Duration)>,
+        when: impl FnMut((Time, Place), &M) -> Option<(Time, Duration)>,
     ) -> usize {
         let as_it_is = |_, _: &mut M, _| Duration::ZERO;
         self.send_each::<false>(edge, group, keys, (when, as_it_is))
@@ -84,7 +84,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         edge: OutEdge,
         group: &Group<M>,
         keys: &[Key],
-        mut when: impl FnMut(Time, &M) -> Option<Time>,
+        mut when: impl FnMut((Time, Place), &M) -> Option<Time>,
         change: impl FnMut(Time, &mut M, Option<Slot>) -> Duration,
     ) -> usize {
         let when = |came, message: &M| Some((when(came, message)?, Duration::ZERO));
@@ -98,7 +98,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         group: &Group<M>,
         keys: &[Key],
         (mut when, mut change): (
-            impl FnMut(Time, &M) -> Option<(Time, Duration)>,
+            impl FnMut((Time, Place), &M) -> Option<(Time, Duration)>,
             impl FnMut(Time, &mut M, Option<Slot>) -> Duration,
         ),
     ) -> usize {
@@ -129,7 +129,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             let (mut here, mut elsewhere) = (0, None);
             for (next, key) in room.iter_mut().zip(line) {
                 let (came, item) = (group.time(*key), group.item(key.place()));
-                let Some((leaves, mut delay)) = when(came, &item.message) else {
+                let Some((leaves, mut delay)) = when((came, key.place()), &item.message) else {
                     break;
                 };
                 if CHANGES {

@@ -12,14 +12,14 @@ use crate::kernel::{
     Time,
 };
 use crate::model::buffer::{SENT, Shared};
+use crate::model::cbfc::CF_UPDATE;
 use crate::model::packet::{Control, Descriptor, Fields, Frame};
 use crate::model::port::{Admission, EgressHandler, HeldBy, Outage, Port, Scratch};
 use crate::model::program::{EgressHop, EgressMetadata, HeadersOf, Program};
 use crate::model::{Loss, Record, Wire};
 
-/// `Bucket::kind` of what is no packet, and of a CF_Update. those of packets are their classes
+/// `Bucket::kind` of what is neither a packet nor a CF_Update
 const NO_PACKET: u32 = 63;
-pub(super) const CREDITS: u32 = 62;
 
 /// for fewer packets `Port::run_batch` takes longer than one call for each
 const BATCH: usize = 4;
@@ -177,7 +177,10 @@ impl<H, S: Program<H>> Hardware<H, S> {
                     false => nowhere,
                 },
                 // the edges for control ordered sets come after those for packets
-                Frame::Control(Control::Credits(..)) => (from.edge().0 % ports, CREDITS, 0),
+                Frame::Control(Control::Credits(..)) => {
+                    let edge = from.edge().0;
+                    (edge.checked_sub(ports).unwrap_or(edge), CF_UPDATE, 0)
+                }
                 Frame::Control(_) => (from.edge().0, NO_PACKET, 0),
             };
             Bucket { group, kind, size }
@@ -202,12 +205,13 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let has_watermark = shared
             .as_ref()
             .is_some_and(|shared| shared.watermark().is_some());
-        if at.is_plain() && arrivals.len() >= Self::LEAST && !has_watermark {
+        let is_simple = at.is_plain() || at.takes_turns();
+        if is_simple && arrivals.len() >= Self::LEAST && !has_watermark {
             let before = at.queue_length();
-            let handler = &mut Egress::<H, S>(&mut self.registers[port as usize]);
-            if at.run_uncongested(arrivals, until, out, handler) {
+            let handler = &mut Egress::<H, S>(&mut self.registers[port as usize], 0);
+            if at.run_uncongested(arrivals, until, out, handler, &mut ()) {
                 if let Some(shared) = &mut shared {
-                    shared.count_all((port, at), before, arrivals);
+                    shared.count_all((port, at), (before, at.queue_length()), arrivals);
                 }
                 return at.due();
             }
@@ -228,6 +232,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let run = PortRun::<SHARED, H, S, R, A> {
             wire: PortWire {
                 port,
+                credited: 0,
                 registers: &mut self.registers[port as usize],
                 most: at.queue_length(),
                 shared: self.buffer.as_deref_mut().filter(|_| SHARED),
@@ -239,8 +244,8 @@ impl<H, S: Program<H>> Hardware<H, S> {
     }
 }
 
-/// that of a program, with the registers of the port
-struct Egress<'a, H, S: Program<H>>(&'a mut S::Registers);
+/// that of a program, with the registers of the port and the classes that have credits, a bit each
+pub(super) struct Egress<'a, H, S: Program<H>>(pub &'a mut S::Registers, pub u32);
 
 impl<H, S: Program<H>> EgressHandler<S::Shim, HeadersOf<H, S>> for Egress<'_, H, S> {
     const IS_EMPTY: bool = !S::EVENTS.has_egress();
@@ -261,7 +266,7 @@ impl<H, S: Program<H>> EgressHandler<S::Shim, HeadersOf<H, S>> for Egress<'_, H,
                 headers,
                 store,
             };
-            S::egress(self.0, hop);
+            hop.run::<S>(self.0, self.1);
         }
     }
 }
@@ -465,6 +470,8 @@ struct PortRun<'a, const SHARED: bool, H, S: Program<H>, R, A> {
 /// what such a port needs
 pub(super) struct PortWire<'a, const SHARED: bool, H, S: Program<H>, R, A> {
     pub port: u32,
+    /// as in `Egress`
+    credited: u32,
     registers: &'a mut S::Registers,
     shared: Option<&'a mut Shared>,
     /// bytes that the queues of the port held in this visit
@@ -542,6 +549,9 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
                 at.pause(now, HeldBy::FarEnd, (class, paused), wire);
                 self.count_sent((now, rank), before);
             }
+            (&Frame::Control(Control::LinkSpeed { eight_bytes }), _) => {
+                at.set_inbound_speed(eight_bytes);
+            }
             (&Frame::Control(Control::LossOfSignal { until, packets }), _) => {
                 let until = until.into();
                 at.link_down(now, Outage::Disabled { until, packets }, wire);
@@ -559,7 +569,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
             && after < before
             && let Some(shared) = &mut self.wire.shared
         {
-            let (class, _) = self.at.last_sent();
+            let class = self.at.last_class();
             shared.count(when, before, after);
             shared.released(self.wire.port, class);
         }
@@ -568,12 +578,13 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
 
 impl<'a, H, S: Program<H>, R, A> PortWire<'a, false, H, S, R, A> {
     pub fn new(
-        port: u32,
+        (port, credited): (u32, u32),
         registers: &'a mut S::Registers,
         out: &'a mut OutboxOf<H, S, R, A>,
     ) -> PortWire<'a, false, H, S, R, A> {
         PortWire {
             port,
+            credited,
             registers,
             shared: None,
             most: 0,
@@ -640,6 +651,11 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for PortWire<'_, SHARED, H
         headers: Slot,
     ) {
         let store = &mut self.out.bodies;
-        Egress::<H, S>(self.registers).apply(metadata, queue_length, (packet, headers), store);
+        Egress::<H, S>(self.registers, self.credited).apply(
+            metadata,
+            queue_length,
+            (packet, headers),
+            store,
+        );
     }
 }

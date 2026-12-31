@@ -6,7 +6,9 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::rotor_lb::{Config, Direct, RotorLb};
-use margay::model::{Flow, HostId, Link, Network, Queue, Random, Record, RotorSchedule, Speed};
+use margay::model::{
+    Clock, Clocked, Flow, HostId, Link, Network, Queue, Random, Record, RotorSchedule, Speed,
+};
 use std::sync::Arc;
 
 const RACKS: u32 = 8;
@@ -54,6 +56,20 @@ fn rotors() -> [RotorSchedule; 2] {
 
 /// when each flow `(from, to, packets)` has arrived, all started at time zero
 fn run(indirect: bool, flows: &[(u32, u32, u64)]) -> Vec<Duration> {
+    let done = run_by_clocks(Duration::ZERO, Duration::ZERO, indirect, flows);
+    done.into_iter()
+        .map(|done| done.expect("it ends"))
+        .collect()
+}
+
+/// the same, or none if it has lost a packet. the clocks of the hosts are off by up to `error`, and
+/// the schedule allows for `allowed`
+fn run_by_clocks(
+    error: Duration,
+    allowed: Duration,
+    indirect: bool,
+    flows: &[(u32, u32, u64)],
+) -> Vec<Option<Duration>> {
     let mut network = Network::with_program(1, Direct::default());
     let racks: Vec<_> = (0..RACKS).map(|_| network.switch(Duration::ZERO)).collect();
     let queues = [Queue::new(1 << 30); 2];
@@ -65,11 +81,14 @@ fn run(indirect: bool, flows: &[(u32, u32, u64)]) -> Vec<Duration> {
         }
         network.rotate(ocs, rotation).unwrap();
     }
+    network.clock_error(allowed);
     let circuits = Arc::new(network.circuit_schedule());
     let config = Config { indirect, ..CONFIG };
     for number in 0..RACKS * HOSTS {
         let rack = racks[(number / HOSTS) as usize];
+        let clock = Clock::within(error, &mut Random::new(1, number, 1));
         let host = RotorLb::new(config, circuits.clone(), Random::new(1, number, 0));
+        let host = Clocked::new(clock, host);
         let host = network.host(rack, LINK, (&queues, &queues), host, ());
         host.unwrap();
     }
@@ -88,12 +107,11 @@ fn run(indirect: bool, flows: &[(u32, u32, u64)]) -> Vec<Duration> {
     for (at, _, record) in trace {
         match record {
             Record::Transport(arrived) => done[arrived.flow as usize] = Some(at - Time::ZERO),
+            Record::Loss(_) if error > allowed => {}
             other => panic!("{other:?}"),
         }
     }
-    done.into_iter()
-        .map(|done| done.expect("it ends"))
-        .collect()
+    done
 }
 
 fn latest(done: Vec<Duration>) -> Duration {
@@ -150,4 +168,18 @@ fn two_hops_carry_what_is_not_uniform() {
     let (direct, both) = (latest(run(false, &all)), latest(run(true, &all)));
     let times = direct.as_ps() as f64 / both.as_ps() as f64;
     assert!((3.0..4.1).contains(&times), "{times} {direct:?} {both:?}");
+}
+
+/// a host that is ahead sends before there is light, and one that is behind sends after it, once it
+/// is further behind than the guard time. where the schedule allows for that nothing is lost
+#[test]
+fn hosts_whose_clocks_are_off_need_a_schedule_that_allows_for_it() {
+    let hosts = RACKS * HOSTS;
+    let pairs = (0..hosts).flat_map(|from| (0..hosts).map(move |to| (from, to)));
+    let apart = pairs.filter(|(from, to)| from / HOSTS != to / HOSTS);
+    let flows: Vec<_> = apart.map(|(from, to)| (from, to, 2 * EACH)).collect();
+    let error = GUARD + Duration::from_us(3);
+    let lost = |done: Vec<Option<Duration>>| done.iter().filter(|done| done.is_none()).count();
+    assert_ne!(lost(run_by_clocks(error, Duration::ZERO, true, &flows)), 0);
+    assert_eq!(lost(run_by_clocks(error, error, true, &flows)), 0);
 }

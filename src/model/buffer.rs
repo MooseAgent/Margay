@@ -9,7 +9,7 @@ use super::cbfc::Cbfc;
 use super::packet::Frame;
 use super::port::Port;
 use crate::bits::ones;
-use crate::kernel::{Duration, Group, Time};
+use crate::kernel::{Group, Time};
 use std::collections::VecDeque;
 
 /// the buffer every switch has
@@ -91,7 +91,7 @@ pub(super) struct Shared {
     /// what is not set aside, and how much of that is used
     size: u64,
     used: u64,
-    /// used of what is set aside
+    /// used of what is set aside. counted for `peak` alone
     credited: u64,
     /// most it ever held, if `Buffer::watermark` asks for it
     peak: u64,
@@ -154,7 +154,16 @@ impl Shared {
 
     /// whether it holds what `ports` have queued, and knows of each lossless packet there
     pub(super) fn counts<G: Copy>(&self, ports: &[Port<G>]) -> bool {
-        let queued: u64 = ports.iter().map(Port::queue_length).sum();
+        let queued = |classes| {
+            ports
+                .iter()
+                .map(|port| port.queued_in(classes))
+                .sum::<u64>()
+        };
+        let credited = match self.buffer.watermark {
+            true => queued(self.credited()),
+            false => 0,
+        };
         let knows = |(number, port): (u32, &Port<G>)| {
             let mut lossless =
                 (0..port.classes() as u8).filter(|class| self.lossless(*class).is_some());
@@ -164,17 +173,13 @@ impl Shared {
                 (queued.len(), bytes) == (port.packets(class), port.class_queue_length(class))
             })
         };
-        self.used + self.credited == queued && (0..).zip(ports).all(knows)
+        (self.used, self.credited) == (queued(!self.credited()), credited)
+            && (0..).zip(ports).all(knows)
     }
 
     fn lossless(&self, class: u8) -> Option<Pfc> {
         let pfc = self.buffer.pfc?;
         (pfc.classes >> class & 1 != 0).then_some(pfc)
-    }
-
-    /// PFC keeps `class` lossless
-    pub(super) fn is_paused_by_pfc(&self, class: u8) -> bool {
-        self.lossless(class).is_some()
     }
 
     /// the classes for which room is set aside, a bit each
@@ -213,11 +218,11 @@ impl Shared {
 
     /// a queue of `class` went from `before` to `after` bytes
     pub(super) fn changed(&mut self, class: u8, before: u64, after: u64) {
-        let held = match self.is_credited(class) {
-            true => &mut self.credited,
-            false => &mut self.used,
-        };
-        *held = *held + after - before;
+        if !self.is_credited(class) {
+            self.used = self.used + after - before;
+        } else if self.buffer.watermark {
+            self.credited = self.credited + after - before;
+        }
         self.peak = self.peak.max(self.used + self.credited);
     }
 
@@ -231,8 +236,9 @@ impl Shared {
             Xoff::Bytes(bytes) => most <= bytes,
             Xoff::Free(alpha) => within(alpha),
         };
-        let has_windows = |cbfc: Cbfc| cbfc.latency > Duration::ZERO && !self.buffer.watermark;
-        self.buffer.cbfc.is_none_or(has_windows)
+        // what a port with credits does is not counted by its time
+        let is_counted = self.buffer.cbfc.is_none() || !self.buffer.watermark;
+        is_counted
             && self.paused == 0
             && most <= self.size
             && self.buffer.alpha.is_none_or(within)
@@ -249,16 +255,17 @@ impl Shared {
         }
     }
 
-    /// `count`, `stored` and `released` for all that port `number` has done in such a visit. it held
-    /// `before` bytes, and all of `arrivals` came. not for a buffer with a watermark
+    /// `count`, `stored` and `released` for all that port `number` has done in such a visit. all of
+    /// `arrivals` came, and what it held went from `before` to `after`, without classes that have
+    /// credits. not for a buffer with a watermark
     #[inline(always)]
     pub(super) fn count_all<G: Copy>(
         &mut self,
         (number, port): (u32, &Port<G>),
-        before: u64,
+        (before, after): (u64, u64),
         arrivals: &Group<Frame<G>>,
     ) {
-        self.used = self.used + port.queue_length() - before;
+        self.used = self.used + after - before;
         let Some(pfc) = self.buffer.pfc else {
             return;
         };

@@ -56,7 +56,7 @@ A message costs little if it is read while it is still in the cache. So a pass g
 
 ### Threads
 
-A thread owns whole racks, or whole pods if there are enough of them, and a share of the spines. What it sends to a node of another thread it keeps in a list of its own, and hands over the whole list when that node is due. So no thread writes to memory that another one uses, and lists change hands only where threads meet. In a leaf-spine network that is twice in a pass, before the racks and before the spines, or once if the way to a spine and back takes at least 2 steps.
+A thread owns whole racks, or whole pods if there are enough of them, and a share of the spines. Racks next to each other go to different threads, because a job often runs on such, and one thread would have to do most of the work. What a thread sends to a node of another thread it keeps in a list of its own, and hands over the whole list when that node is due. So no thread writes to memory that another one uses, and lists change hands only where threads meet. In a leaf-spine network that is twice in a pass, before the racks and before the spines, or once if the way to a spine and back takes at least 2 steps.
 
 ## Models
 
@@ -68,7 +68,7 @@ Each layer sees the one below it through one interface, so every application run
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, send a message to any host or switch, command an optical circuit switch, hear when a link goes down or comes up, set a timer | ring all-reduce, any graph of operations, ASTRA-sim, or none: flows start at given times |
 | Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, NegotiaToR, open loop, or 2 of them together |
-| Switch program | `Asic` | forward, change, copy, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a queue of its own or a class at the far end of a port, change its routes, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, CSIG, Bolt, BFC, InfiniFlow, LinkGuardian, circuit schedules, demand-aware circuits |
+| Switch program | `Asic` | forward, change, copy, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a queue of its own or a class at the far end of a port, change its routes, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, CSIG, Bolt, BFC, InfiniFlow, LinkGuardian, dimension order on a torus, circuit schedules, demand-aware circuits |
 | Traffic manager | `Queues` | set the threshold of the queue that a packet goes into, change the packet, read queue lengths, pause a class at the far end of a port, set a timer | ABM, SONiC's buffer model, Reverie, INT |
 
 Congestion control has 2 further interfaces. TCP algorithms implement `CongestionControl`. A loss-based algorithm says how the window grows on an ACK and what ssthresh is after a loss. A model-based one such as BBR gets a delivery rate sample with every ACK and sets the window and the pacing rate. The sender handles loss detection, retransmission, pacing and ECN. MPTCP runs one such sender and receiver per subflow, each behind a `Nic` of its own, and tells the algorithm the windows and RTTs of all subflows. RoCEv2 algorithms implement `RateControl`, over go-back-N or over the selective retransmission of IRN. NSCC and RCCC are part of the Ultra Ethernet transport.
@@ -85,12 +85,11 @@ The flow ids of a host always increase. A packet that arrives after its flow has
 
 ### Switches
 
-A switch goes through a visit in one of 4 ways.
+A switch goes through a visit in one of 3 ways.
 
-- Port by port. If the output ports cannot affect each other, the switch routes all packets, and then does all of one port before the next. A switch whose queues have a buffer each always can. With a shared buffer most visits can: a bound on what the buffer can hold by the end of the visit shows that no threshold is reached, and then the buffer only counts. A program that reads and writes packets at egress takes part in this, since it sees one port at a time.
+- Port by port. If the output ports cannot affect each other, the switch routes all packets, and then does all of one port before the next. A switch whose queues have a buffer each always can. With a shared buffer most visits can: a bound on what the buffer can hold by the end of the visit shows that no threshold is reached, and then the buffer only counts. A program that reads and writes packets at egress takes part in this, since it sees one port at a time. With credits a packet that needs them waits for the next CF_Update that has come in for its port. A packet that leaves frees credits at the port that it came in at, but no port depends on that before the far end has heard of it. So the switch sends its own CF_Updates at the end of the visit, each with the time at which it leaves.
 - The program in order, and each port by itself. A program that picks ports or keeps tables gets its packets, messages and timers in order of time. A packet that it sends waits in the list of its port, or leaves at once if the port is idle and the visit has few packets. When the program reads a port, that port first does everything that is due by then. The others do it at the end of the visit, so a program pays for the ports that it reads.
-- In windows, if a class has credits. A packet that leaves a port returns credits at the port that it came in at, and `Cbfc::latency` says how long the two ends take for that. For so long no port affects another, so each runs by itself up to the end of one window after the other.
-- Everything in order of time. This is the way if a threshold could be reached, if PFC has paused a port, if credits take no time, or if the program asks to hear when packets leave their queues.
+- Everything in order of time. This is the way if a threshold could be reached, if PFC has paused a port, if a class has credits and the program handles packets at ingress, or if the program asks to hear when packets leave their queues.
 
 The outcome is the same, and it is the same for a switch in 2 [parts](#parallel-execution). `Sequential` always takes the last way, so every test that runs on both executors compares them. `tests/port_by_port.rs` does this for 400 ports under load and 600 random networks, half of them with a program that does at random everything that a program may do. It compares every loss, record, counter and queue.
 
@@ -115,7 +114,7 @@ A switch program handles events, as in [event-driven packet processing](https://
 | `dequeued`, `port_idle` | a packet has left its queue, a port has sent everything | the same as at ingress |
 | `link_changed` | a link has gone down or come up | the same as at ingress |
 
-A program names these in `EVENTS`, and a switch does not call the others. Messages, timers and inputs are events too, and every program can handle them. All switches run the same program with a state each, unless `Network::switch_program` gives one of them its own.
+What `egress` makes of a packet goes on the wire. The queue counts the packet as it came in, until its last bit has left. A program names these in `EVENTS`, and a switch does not call the others. Messages, timers and inputs are events too, and every program can handle them. All switches run the same program with a state each, unless `Network::switch_program` gives one of them its own.
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a switch or a host.
 
@@ -130,21 +129,28 @@ An optical circuit switch has no buffer and reads no headers. Its state is a mat
 | Decide on a matching | the controller's decision time in `DemandAware`. 0 for a schedule |
 | Send it to the switch | the way of a packet to the cable of `Network::management_link` |
 | Reconfigure | the reconfiguration delay of the switch |
-| Lock the receivers | the lock time of each fiber |
-| Bring the link up | `Network::detect_loss_of_signal` keeps a port down until its circuit works |
+| Lock the receivers, and bring the link up | the lock time of each fiber. With `Network::detect_loss_of_signal` a port sends nothing until then |
 | Drain and reroute | the drain time in `DemandAware`, or the guard time of a schedule |
 
 A host on a circuit switch has a circuit from NIC to NIC, as in [MixNet](https://arxiv.org/abs/2501.03905) and [Opus](https://arxiv.org/abs/2602.12521). No switch looks at its packets, and what comes to the wrong host is lost. Its application hears in `link_changed` when the circuit goes dark and when it is up, if loss of signal is detected. It can ask a controller for a circuit over another port and start its flow once that is there.
 
-Circuits follow a schedule or demand. With a schedule, `Network::routing_schedule` computes the routes of every time slice, and the program `ScheduledRouting` forwards by them, as in Opera and RotorNet. Bulk flows can instead wait at their hosts for a direct circuit: the transport `RotorLb` knows the schedule from `Network::circuit_schedule`, and fills what is left of a circuit with packets that the rack at its other end stores and delivers later. On demand, the program `DemandAware` keeps a virtual output queue per rack at each ToR, and a controller computes the matching from the queue lengths, as in Helios and c-Through. It tells every ToR its new circuit, and tells it again if the next report of that ToR shows that it has missed it. A ToR can also tell its hosts about circuits, with ECN echo as in reTCP or with a message as in TDTCP. In NegotiaToR no controller is needed. Every uplink has a tunable laser, and the ToRs request and grant their uplinks in short slots over the same circuits. There a host stands for a ToR with its servers, and the transport `Negotiator` decides when and to whom each uplink sends.
+Circuits follow a schedule or demand. With a schedule, `Network::routing_schedule` computes the routes of every time slice, and the program `ScheduledRouting` forwards by them, as in Opera and RotorNet. The program `Ucmp` also plans in time: a packet may wait at a ToR for a later circuit, and the more bytes its flow has sent, the longer it waits to save hops. Bulk flows can instead wait at their hosts for a direct circuit: the transport `RotorLb` knows the schedule from `Network::circuit_schedule`, and fills what is left of a circuit with packets that the rack at its other end stores and delivers later. On demand, the program `DemandAware` keeps a virtual output queue per rack at each ToR, and a controller computes the matching from the queue lengths, as in Helios and c-Through. It tells every ToR its new circuit, and tells it again if the next report of that ToR shows that it has missed it. A ToR can also tell its hosts about circuits, with ECN echo as in reTCP or with a message as in TDTCP. In NegotiaToR no controller is needed. Every uplink has a tunable laser, and the ToRs request and grant their uplinks in short slots over the same circuits. There a host stands for a ToR with its servers, and the transport `Negotiator` decides when and to whom each uplink sends.
 
-`tests/circuit.rs` and `tests/demand.rs` check these models against arithmetic. For example, a circuit that is lit for T and dark for d in turn passes T/(T + d) of the offered packets if both are whole numbers of packet times. In 20 random scenarios with 36 flows between racks each, every flow completes at the same picosecond as in a separate model of an input-queued switch.
+`tests/circuit.rs`, `tests/demand.rs` and `tests/ucmp.rs` check these models against arithmetic. For example, a circuit that is lit for T and dark for d in turn passes T/(T + d) of the offered packets if both are whole numbers of packet times. In 20 random scenarios with 36 flows between racks each, every flow completes at the same picosecond as in a separate model of an input-queued switch.
+
+### Clocks
+
+Every node reads the time of the run, so all clocks agree. `Clocked::new(clock, program)` gives a switch program, a transport or an application a clock of its own, which is ahead or behind and gains or loses time. What runs there reads that clock, and its timers go by it. The trace keeps the time of the run. Without `Clocked` this costs nothing.
+
+This matters where circuits change by a timetable. A ToR that is ahead sends before there is light, and one that is behind sends after it. `Network::clock_error` says how far the clocks can be off, and the schedules that margay computes then leave that time of every circuit unused at both ends. In `tests/clock.rs` a circuit has light for 90 µs and the clock of a ToR is off by 1 µs. It loses 9 or 10 packets of 899 per slot, and none with a schedule that allows for 1 µs, which has room for 879.
 
 ### Failures
 
 Failures are input events with a time. `Network::cable_down` cuts a cable. A packet gets through if the cable is whole from the moment its first bit leaves the port until its last bit has left. What waits at the 2 ends is lost, and so is what they are given to send before the repair. A switch passes a packet on long before its last bit leaves, so the end that receives it decides whether it was hit. It looks for a cut only until the last packet that can have been on the cable has arrived. At any other time this costs one comparison per visit. Cuts can overlap, as when a switch fails at the end of a cable that is already cut.
 
 `Network::link_down` disables a port, by command or after loss of signal, and holds or drops its packets. The packet on the wire is not affected. PFC pauses and credits get through in both cases, because a real port repeats them until they do. Links can also drop packets at random, with or without link layer retry.
+
+`Network::cable_speed` lets a cable go on at a lower speed, as a link does that has lost some of its lanes. A packet on the wire goes on as it began, and the next one leaves at the new speed. The lookahead of a run depends on the speed that a cable is made with, so a cable cannot become faster than that.
 
 ## Randomness and hashing
 

@@ -1,5 +1,4 @@
-# experiments, on this branch alone. each push runs try/now.sh on several machines of each kind:
-# the runners differ, so a time is compared with others of its own job only
+# experiments, on this branch alone. each push runs try/now.sh once for each job and machine
 name: try
 
 on:
@@ -15,16 +14,14 @@ defaults:
 
 jobs:
   try:
-    name: ${{ matrix.machine }} ${{ matrix.copy }}
+    name: ${{ matrix.machine }} ${{ matrix.job }}
     runs-on: ${{ matrix.machine }}
     strategy:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        copy: [1, 2, 3, 4]
-    timeout-minutes: 90
+        job: [debug, release, ucmp, swing]
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - run: try/now.sh
+      - run: try/now.sh ${{ matrix.job }}

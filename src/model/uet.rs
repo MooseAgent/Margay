@@ -21,7 +21,8 @@ use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, ports_to};
 use super::packet::{Address, Ecn, Packet, Trim};
-use super::peers::Peers;
+use super::peers::{Peer, Peers};
+use super::port::CLASSES;
 use super::psn::{PsnSet, nearest};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -38,7 +39,8 @@ pub struct Config {
     pub mss: u32,
     /// header bytes of a packet with data, and all of any other packet
     pub header: u32,
-    /// traffic class of data, and of data sent again. everything else goes in class 0
+    /// traffic class of data, and of data sent again. everything else goes in class 0. a flow with
+    /// a class of its own has all its data in that
     pub class: u8,
     pub rtx_class: u8,
     /// congestion control, and with neither a sender sends as fast as its ports do. with
@@ -65,6 +67,16 @@ pub struct Config {
     pub probe_interval: Duration,
 }
 
+impl Config {
+    /// the class of data that is sent again, of flows in a class
+    fn rtx_class_of(&self, class: u8) -> u8 {
+        match class == self.class {
+            true => self.rtx_class,
+            false => class,
+        }
+    }
+}
+
 /// how a loss is found before its RTO (3.5.15.4, which leaves the method open)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct EarlyLoss {
@@ -76,9 +88,9 @@ pub struct EarlyLoss {
     pub tail_loss_time: Duration,
 }
 
-/// header of a PDS packet. `src` is the host that sent it, and names the PDC with the host
-/// it is for. a PSN counts the packets of a PDC from `Config::start_psn` on, and goes on from 0
-/// after 2^32 - 1
+/// header of a PDS packet. `src` is the host that sent it. with the host it is for and `class`,
+/// the traffic class of the data, it names the PDC. a PSN counts the packets of a PDC from
+/// `Config::start_psn` on, and goes on from 0 after 2^32 - 1
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Header {
@@ -105,6 +117,7 @@ pub struct Path {
 #[non_exhaustive]
 pub struct Request {
     pub src: HostId,
+    pub class: u8,
     pub psn: u32,
     /// `Flow::id`, and how many packets that flow has
     pub flow: u32,
@@ -141,6 +154,7 @@ pub struct Trigger {
 #[non_exhaustive]
 pub struct Ack {
     pub src: HostId,
+    pub class: u8,
     pub trigger: Trigger,
     /// every PSN below has arrived
     pub cack_psn: u32,
@@ -158,6 +172,7 @@ pub struct Ack {
 #[non_exhaustive]
 pub struct Nack {
     pub src: HostId,
+    pub class: u8,
     pub trigger: Trigger,
     /// trimmed by the port that faces the receiver
     pub last_hop: bool,
@@ -168,6 +183,7 @@ pub struct Nack {
 #[non_exhaustive]
 pub struct Probe {
     pub src: HostId,
+    pub class: u8,
     pub number: u32,
     /// the SACK is to have this PSN
     pub psn: u32,
@@ -180,6 +196,7 @@ pub struct Probe {
 #[non_exhaustive]
 pub struct Credit {
     pub src: HostId,
+    pub class: u8,
     /// all that `src` has given the PDC so far, in units of 256 bytes
     pub given: u32,
 }
@@ -189,6 +206,7 @@ pub struct Credit {
 #[non_exhaustive]
 pub struct CreditRequest {
     pub src: HostId,
+    pub class: u8,
     /// as in a `Request`
     pub credit_target: u32,
     pub entropy: u32,
@@ -198,11 +216,11 @@ pub struct CreditRequest {
 #[non_exhaustive]
 pub enum Timer {
     /// of the PDC to a host: an RTO or `EarlyLoss::tail_loss_time` is over
-    Loss(HostId),
+    Loss { dst: HostId, class: u8 },
     /// of the PDC to a host: `Config::probe_interval` is over
-    Probe(HostId),
-    /// the next Credit CP may leave
-    Credit,
+    Probe { dst: HostId, class: u8 },
+    /// the next Credit CP of a class may leave
+    Credit { class: u8 },
 }
 
 /// written by a sender when every packet of a flow is acknowledged
@@ -229,27 +247,45 @@ pub struct Completion {
 pub struct Uet {
     config: Arc<Config>,
     random: Random,
-    /// the PDCs it sends on, by receiver
+    /// the PDCs it sends on, by receiver and class
     senders: Peers<Sender>,
-    /// the PDCs it receives on, by sender
+    /// the PDCs it receives on, by sender and class
     receivers: Peers<Receiver>,
-    /// the credit for them
-    pacer: Pacer,
-    /// a `Timer::Credit` is pending
-    pacing: bool,
-    /// receivers of the PDCs that may send, in the order of their turns
-    ready: VecDeque<HostId>,
-    /// the port whose turn it is
-    turn: u32,
-    /// a bit per port: it has a packet of ours and will say when it is idle
-    busy: u16,
+    /// the credit for them, by class
+    granting: Vec<Granting>,
+    /// by class, the first of the port first
+    serving: Vec<Serving>,
     /// a bit per port: its link is down
     down: u16,
 }
 
+/// how the PDCs of one class take turns
+#[derive(Clone)]
+struct Serving {
+    class: u8,
+    /// those that may send, in the order of their turns
+    ready: VecDeque<Peer>,
+    /// the port whose turn it is
+    turn: u32,
+    /// a bit per port: it has a packet of theirs, and will say when that has left
+    busy: u16,
+    /// a bit per port: that packet is in the class of what is sent again
+    again: u16,
+}
+
+/// the credit for the PDCs of one class
+#[derive(Clone)]
+struct Granting {
+    class: u8,
+    pacer: Pacer,
+    /// a `Timer::Credit` is pending
+    pacing: bool,
+}
+
 #[derive(Clone)]
 struct Sender {
-    dst: HostId,
+    /// the receiver
+    peer: Peer,
     /// flows not acknowledged in full, in the order of their ids
     flows: VecDeque<Sending>,
     /// so many of these have sent each packet once. the next is in progress
@@ -364,7 +400,8 @@ fn control(
 }
 
 impl Sender {
-    fn new<N: Nic<Uet>>(dst: HostId, config: &Config, random: &mut Random, nic: &N) -> Sender {
+    fn new<N: Nic<Uet>>(peer: Peer, config: &Config, random: &mut Random, nic: &N) -> Sender {
+        let dst = peer.host();
         let (directory, leads) = (nic.directory(), ports_to(nic, dst));
         let plane = |port| {
             let to = nic.remote_address(port, dst);
@@ -389,7 +426,7 @@ impl Sender {
             dst.0
         );
         Sender {
-            dst,
+            peer,
             flows: VecDeque::new(),
             begun: 0,
             acked: PsnSet::before(config.start_psn.into()),
@@ -482,13 +519,14 @@ impl Sender {
     }
 
     /// one packet on plane `port`: the lowest to send again, else the next of the flow
-    /// whose turn it is. `busy` PDCs have something to send
+    /// whose turn it is. `busy` PDCs have something to send. returns whether it was sent before
+    #[inline(always)]
     fn transmit<N: Nic<Uet>>(
         &mut self,
         (port, busy): (u32, usize),
         (config, random): (&Config, &mut Random),
         nic: &mut N,
-    ) {
+    ) -> bool {
         let now = nic.now();
         let Plane { to, paths, .. } = &mut self.planes[port as usize];
         let (dst, (ev, entropy)) = (*to, paths.next(random));
@@ -535,10 +573,12 @@ impl Sender {
             self.watch(config, nic);
         }
         let (ask, credit_target) = self.ccc.on_send(config, bytes.into(), busy);
+        let class = self.peer.class();
         let sending = self.sending(flow);
         sending.retransmits += u32::from(retx);
         let request = Request {
             src: nic.host(),
+            class,
             psn: psn as u32,
             flow,
             packets: sending.packets,
@@ -552,12 +592,16 @@ impl Sender {
         };
         let packet = Packet {
             entropy,
-            class: if retx { config.rtx_class } else { config.class },
+            class: match retx {
+                true => config.rtx_class_of(class),
+                false => class,
+            },
             ecn: Ecn::Ect,
             trim: Trim::Trimmable,
             ..Packet::new(dst, nic.address(port), bytes, Header::Request(request))
         };
         nic.send(port, packet);
+        retx
     }
 
     /// a flow one of whose packets is not acknowledged
@@ -566,7 +610,17 @@ impl Sender {
         &mut self.flows[place]
     }
 
+    /// its place in `flows`, which is most often the first
+    #[inline(always)]
     fn place(&self, flow: u32) -> usize {
+        match self.flows.front() {
+            Some(first) if first.flow.id == flow => 0,
+            _ => self.find(flow),
+        }
+    }
+
+    #[inline(never)]
+    fn find(&self, flow: u32) -> usize {
         let place = self
             .flows
             .binary_search_by_key(&flow, |sending| sending.flow.id);
@@ -689,7 +743,8 @@ impl Sender {
         let next = rto.min(tail).max(nic.now() + Duration::from_ps(1));
         if self.timer.is_none_or(|timer| next < timer) {
             self.timer = Some(next);
-            nic.timer(next - nic.now(), Timer::Loss(self.dst));
+            let (dst, class) = (self.peer.host(), self.peer.class());
+            nic.timer(next - nic.now(), Timer::Loss { dst, class });
         }
     }
 
@@ -722,6 +777,7 @@ impl Sender {
     ) {
         let probe = Probe {
             src: nic.host(),
+            class: self.peer.class(),
             number: self.asked.0,
             psn: psn as u32,
             path: Path {
@@ -732,7 +788,7 @@ impl Sender {
         };
         let ends = (nic.address(port), self.planes[port as usize].to);
         let packet = Packet {
-            class: config.class,
+            class: self.peer.class(),
             ..control(config, ends, entropy, Header::Probe(probe))
         };
         nic.send(port, packet);
@@ -778,6 +834,7 @@ impl Sender {
             let (_, entropy) = paths.next(random);
             let request = CreditRequest {
                 src: nic.host(),
+                class: self.peer.class(),
                 credit_target,
                 entropy,
             };
@@ -796,7 +853,8 @@ impl Sender {
     fn keep_probing<N: Nic<Uet>>(&mut self, config: &Config, nic: &mut N) {
         let given_up = self.peer_down != 0 || self.planes.iter().any(|plane| plane.paths.bad() > 0);
         if given_up && !self.flows.is_empty() && !std::mem::replace(&mut self.probing, true) {
-            nic.timer(config.probe_interval, Timer::Probe(self.dst));
+            let (dst, class) = (self.peer.host(), self.peer.class());
+            nic.timer(config.probe_interval, Timer::Probe { dst, class });
         }
     }
 }
@@ -810,78 +868,150 @@ impl Uet {
             random,
             senders: Peers::default(),
             receivers: Peers::default(),
-            pacer: Pacer::default(),
-            pacing: false,
-            ready: VecDeque::new(),
-            turn: 0,
-            busy: 0,
+            granting: Vec::new(),
+            serving: Vec::new(),
             down: 0,
         }
     }
 
-    /// cwnd of NSCC toward `dst` in bytes, once a flow has started there
+    /// cwnd of NSCC toward `dst` in bytes, once a flow has started there. this and what follows is
+    /// of the PDC in `Config::class`
     pub fn cwnd(&self, dst: HostId) -> Option<u64> {
-        self.senders.get(dst)?.ccc.cwnd()
+        self.senders
+            .get(Peer::new(dst, self.config.class))?
+            .ccc
+            .cwnd()
     }
 
     /// bytes of the packets that have arrived from `src`, headers included, none twice
     pub fn rcvd_bytes(&self, src: HostId) -> u64 {
         self.receivers
-            .get(src)
+            .get(Peer::new(src, self.config.class))
             .map_or(0, |receiver| receiver.rcvd_bytes)
     }
 
     /// per plane: EVs that lost a packet toward `dst` and are not used now.
     /// `Spraying::Retire` only
     pub fn given_up(&self, dst: HostId) -> impl Iterator<Item = usize> {
-        let planes = self.senders.get(dst).map(|sender| sender.planes.iter());
+        let planes = self.senders.get(Peer::new(dst, self.config.class));
+        let planes = planes.map(|sender| sender.planes.iter());
         planes.into_iter().flatten().map(|plane| plane.paths.bad())
     }
 
-    /// puts the PDC to `dst` in line for a port if it may send and is not in line, and
-    /// gives each idle port the next packet of the PDC whose turn it is
-    fn wake<N: Nic<Uet>>(&mut self, dst: HostId, nic: &mut N) {
-        if let Some(sender) = self.senders.get_mut(dst)
+    /// how many PDCs of a class have something to send, with one that is about to
+    fn busy(&self, class: u8) -> usize {
+        let mut serving = self.serving.iter().filter(|serving| serving.class == class);
+        serving.next().map_or(0, |serving| serving.ready.len()) + 1
+    }
+
+    /// puts a PDC in line for a port if it may send and is not in line, and gives each idle port
+    /// the next packet of the PDC whose turn it is
+    fn wake<N: Nic<Uet>>(&mut self, peer: Peer, nic: &mut N) {
+        if let Some(sender) = self.senders.get_mut(peer)
             && !sender.queued
         {
+            let mut serving = self.serving.iter_mut();
+            let ready = serving.find(|serving| serving.class == peer.class());
+            let ready = &mut ready.expect("it has a flow, or had one").ready;
             if sender.ccc.can_send(&self.config) {
                 sender.queued = true;
-                self.ready.push_back(dst);
+                ready.push_back(peer);
             }
-            let busy = self.ready.len() + 1;
+            let busy = ready.len() + 1;
             sender.seek_credit((&self.config, &mut self.random), (self.down, busy), nic);
         }
         self.pump(nic);
     }
 
+    #[inline(always)]
     fn pump<N: Nic<Uet>>(&mut self, nic: &mut N) {
+        match self.serving.len() {
+            1 => self.serve::<false, N>(0, nic),
+            _ => self.pump_all(nic),
+        }
+    }
+
+    /// each class has one packet at a port, which picks the class
+    #[inline(never)]
+    fn pump_all<N: Nic<Uet>>(&mut self, nic: &mut N) {
+        for at in 0..self.serving.len() {
+            self.serve::<true, N>(at, nic);
+        }
+    }
+
+    /// `MORE`: than one class
+    fn serve<const MORE: bool, N: Nic<Uet>>(&mut self, at: usize, nic: &mut N) {
         let ports = nic.ports();
-        for port in (self.turn..ports).chain(0..self.turn) {
-            if (self.busy | self.down) & bit(port) != 0 {
+        let turn = self.serving[at].turn;
+        for port in (turn..ports).chain(0..turn) {
+            let serving = &mut self.serving[at];
+            if (serving.busy | self.down) & bit(port) != 0 {
                 continue;
             }
-            for _ in 0..self.ready.len() {
+            for _ in 0..serving.ready.len() {
                 let Some(sender) =
-                    (self.ready.pop_front()).and_then(|dst| self.senders.get_mut(dst))
+                    (serving.ready.pop_front()).and_then(|peer| self.senders.get_mut(peer))
                 else {
                     break;
                 };
                 let sends = sender.ccc.can_send(&self.config) && sender.uses(port, self.down);
                 if sends {
-                    let busy = self.ready.len() + 1;
-                    sender.transmit((port, busy), (&self.config, &mut self.random), nic);
+                    let busy = serving.ready.len() + 1;
+                    let with = (&*self.config, &mut self.random);
+                    let again = sender.transmit((port, busy), with, nic);
+                    if MORE {
+                        serving.again &= !bit(port);
+                        serving.again |= if again { bit(port) } else { 0 };
+                    }
                 }
                 sender.queued = sender.ccc.can_send(&self.config);
                 if sender.queued {
-                    self.ready.push_back(sender.dst);
+                    serving.ready.push_back(sender.peer);
                 }
                 if sends {
-                    self.busy |= bit(port);
-                    nic.notify_idle(port);
-                    self.turn = (port + 1) % ports;
+                    serving.busy |= bit(port);
+                    serving.turn = (port + 1) % ports;
+                    match MORE {
+                        true => self.listen(port, nic),
+                        false => nic.notify_idle(port),
+                    }
                     break;
                 }
             }
+        }
+    }
+
+    /// the class in which `serving` has a packet at `port`
+    fn class_at(&self, serving: &Serving, port: u32) -> u8 {
+        match serving.again & bit(port) != 0 {
+            true => self.config.rtx_class_of(serving.class),
+            false => serving.class,
+        }
+    }
+
+    /// `port_idle` with several classes
+    #[inline(never)]
+    fn packet_left<N: Nic<Uet>>(&mut self, port: u32, nic: &mut N) {
+        for at in 0..self.serving.len() {
+            let class = self.class_at(&self.serving[at], port);
+            if nic.class_queue_length(port, class) == 0 {
+                self.serving[at].busy &= !bit(port);
+            }
+        }
+        self.pump_all(nic);
+        self.listen(port, nic);
+    }
+
+    /// has `port` say when the packet of one of the classes has left
+    #[inline(never)]
+    fn listen<N: Nic<Uet>>(&self, port: u32, nic: &mut N) {
+        let there = self.serving.iter();
+        let there = there.filter(|serving| serving.busy & bit(port) != 0);
+        let classes = there.fold(0, |classes, serving| {
+            classes | 1 << self.class_at(serving, port)
+        });
+        if classes != 0 {
+            nic.notify_empty(port, classes);
         }
     }
 
@@ -925,8 +1055,9 @@ impl Uet {
             retx: request.retx,
             p: false,
         };
-        let start = self.config.start_psn;
-        let receiver = (self.receivers).get_or_make(request.src, || Receiver::new(start));
+        let (start, class) = (self.config.start_psn, request.class);
+        let peer = Peer::new(request.src, class);
+        let receiver = (self.receivers).get_or_make(peer, || Receiver::new(start));
         let first = receiver.rcvd_bytes == 0;
         let psn = receiver.psn(request.psn);
         let duplicate = receiver.arrived.has(psn);
@@ -934,6 +1065,7 @@ impl Uet {
             let last_hop = packet.trim == Trim::TrimmedLastHop;
             let nack = Nack {
                 src,
+                class,
                 trigger,
                 last_hop,
             };
@@ -947,7 +1079,7 @@ impl Uet {
         if first || duplicate || trigger.m || request.ar || owed || due {
             receiver.ack_gen_count = 0;
             let word = receiver.next_word();
-            let ack = receiver.ack(word, trigger, (src, self.down));
+            let ack = receiver.ack(word, trigger, (src, class, self.down));
             self.reply(back, request.entropy, Header::Ack(ack), nic);
         }
         if complete {
@@ -957,7 +1089,8 @@ impl Uet {
 
     fn ack<N: Nic<Uet>>(&mut self, ack: Ack, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
-        let Some(sender) = self.senders.get_mut(ack.src) else {
+        let peer = Peer::new(ack.src, ack.class);
+        let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
         let Trigger { path, m, p, .. } = ack.trigger;
@@ -1000,12 +1133,13 @@ impl Uet {
             nic.record(|| done);
             nic.sent(sending.flow);
         }
-        self.wake(ack.src, nic);
+        self.wake(peer, nic);
     }
 
     fn nack<N: Nic<Uet>>(&mut self, nack: Nack, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
-        let Some(sender) = self.senders.get_mut(nack.src) else {
+        let peer = Peer::new(nack.src, nack.class);
+        let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
         // acknowledged meanwhile, or taken for lost already: nothing in flight to take back
@@ -1024,14 +1158,15 @@ impl Uet {
             (true, false) => Feedback::Good,
         };
         sender.feedback(now, path, feedback);
-        self.wake(nack.src, nic);
+        self.wake(peer, nic);
     }
 
     /// every packet that left an RTO ago and is still in flight is taken for lost. if the
     /// last one left a tail loss time ago, asks for what has arrived
-    fn overdue<N: Nic<Uet>>(&mut self, dst: HostId, nic: &mut N) {
+    fn overdue<N: Nic<Uet>>(&mut self, peer: Peer, nic: &mut N) {
+        let busy = self.busy(peer.class());
         let (config, now) = (&self.config, nic.now());
-        let Some(sender) = self.senders.get_mut(dst) else {
+        let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
         if sender.timer != Some(now) {
@@ -1055,57 +1190,75 @@ impl Uet {
         {
             sender.ask((config, &mut self.random), self.down, nic);
         }
-        let busy = self.ready.len() + 1;
         sender.seek_credit((config, &mut self.random), (self.down, busy), nic);
         sender.watch(config, nic);
         sender.keep_probing(config, nic);
-        self.wake(dst, nic);
+        self.wake(peer, nic);
     }
 
     /// `src` wants credit up to `target`, by a packet that came as `trim` says. what it was
     /// given, if that is no news
     fn wanted<N: Nic<Uet>>(
         &mut self,
-        (src, target): (HostId, u32),
+        (src, target): (Peer, u32),
         back: (u32, Address, u32),
         trim: Trim,
         nic: &mut N,
     ) -> Option<u32> {
         let config = self.config.rccc.as_ref()?;
-        let known = self.pacer.want(src, target, back, config);
+        let (src, class) = (src.host(), src.class());
+        let mut all = self.granting.iter();
+        let place = all.position(|granting| granting.class == class);
+        let place = place.unwrap_or_else(|| {
+            self.granting.push(Granting {
+                class,
+                pacer: Pacer::default(),
+                pacing: false,
+            });
+            self.granting.len() - 1
+        });
+        let Granting { pacer, pacing, .. } = &mut self.granting[place];
+        let known = pacer.want(src, target, back, config);
         if trim.is_trimmed() {
-            self.pacer.trimmed(src, config);
+            pacer.trimmed(src, config);
         }
-        if !self.pacing {
-            self.grant(nic);
+        if !*pacing {
+            self.grant(place, nic);
         }
         known
     }
 
-    /// the next Credit CP, if any is to be sent
-    fn grant<N: Nic<Uet>>(&mut self, nic: &mut N) {
-        let grant = (self.config.rccc.as_ref()).and_then(|config| self.pacer.grant(config));
-        self.pacing = grant.is_some();
+    /// the next Credit CP of a class, if any is to be sent
+    fn grant<N: Nic<Uet>>(&mut self, place: usize, nic: &mut N) {
+        let Granting {
+            class,
+            pacer,
+            pacing,
+        } = &mut self.granting[place];
+        let grant = (self.config.rccc.as_ref()).and_then(|config| pacer.grant(config));
+        *pacing = grant.is_some();
         if let Some(grant) = grant {
-            nic.timer(grant.pause, Timer::Credit);
-            self.give(grant.to, grant.back, grant.given, nic);
+            let class = *class;
+            nic.timer(grant.pause, Timer::Credit { class });
+            let to = Peer::new(grant.to, class);
+            self.give(to, grant.back, grant.given, nic);
         }
     }
 
     fn give<N: Nic<Uet>>(
         &self,
-        to: HostId,
+        to: Peer,
         (port, address, entropy): (u32, Address, u32),
         given: u32,
         nic: &mut N,
     ) {
-        let src = nic.host();
-        let credit = Header::Credit(Credit { src, given });
-        self.reply((to, port, address), entropy, credit, nic);
+        let (src, class) = (nic.host(), to.class());
+        let credit = Header::Credit(Credit { src, class, given });
+        self.reply((to.host(), port, address), entropy, credit, nic);
     }
 
-    fn retry<N: Nic<Uet>>(&mut self, dst: HostId, nic: &mut N) {
-        let Some(sender) = self.senders.get_mut(dst) else {
+    fn retry<N: Nic<Uet>>(&mut self, peer: Peer, nic: &mut N) {
+        let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
         sender.probing = false;
@@ -1123,10 +1276,11 @@ impl Uet {
             retx: false,
             p: true,
         };
-        let start = self.config.start_psn;
-        let receiver = (self.receivers).get_or_make(probe.src, || Receiver::new(start));
+        let (start, class) = (self.config.start_psn, probe.class);
+        let peer = Peer::new(probe.src, class);
+        let receiver = (self.receivers).get_or_make(peer, || Receiver::new(start));
         let word = receiver.psn(probe.psn) / 64;
-        let ack = receiver.ack(word, trigger, (nic.host(), self.down));
+        let ack = receiver.ack(word, trigger, (nic.host(), class, self.down));
         self.reply(
             (probe.src, port, from),
             probe.entropy,
@@ -1175,9 +1329,10 @@ impl Receiver {
     }
 
     /// with this word of `arrived` for its SACK
-    fn ack(&self, word: u64, trigger: Trigger, (src, down): (HostId, u16)) -> Ack {
+    fn ack(&self, word: u64, trigger: Trigger, (src, class, down): (HostId, u8, u16)) -> Ack {
         Ack {
             src,
+            class,
             trigger,
             cack_psn: self.arrived.next() as u32,
             sack_psn: (word * 64) as u32,
@@ -1206,6 +1361,7 @@ impl Transport for Uet {
     type Timer = Timer;
     type Record = Completion;
 
+    const FLOW_CLASSES: bool = true;
     const USES_ALL_PORTS: bool = true;
 
     fn share(&mut self, other: &Uet) {
@@ -1216,8 +1372,28 @@ impl Transport for Uet {
 
     fn start<N: Nic<Uet>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);
-        let make = || Sender::new(flow.dst, &self.config, &mut self.random, nic);
-        let sender = self.senders.get_or_make(flow.dst, make);
+        let class = flow.class.unwrap_or(self.config.class);
+        assert!(
+            usize::from(class) < CLASSES,
+            "flow {} is in class {class}, and a port has {CLASSES} at most",
+            flow.id
+        );
+        let place = self
+            .serving
+            .partition_point(|serving| serving.class < class);
+        if (self.serving.get(place)).is_none_or(|serving| serving.class != class) {
+            let serving = Serving {
+                class,
+                ready: VecDeque::new(),
+                turn: 0,
+                busy: 0,
+                again: 0,
+            };
+            self.serving.insert(place, serving);
+        }
+        let peer = Peer::new(flow.dst, class);
+        let make = || Sender::new(peer, &self.config, &mut self.random, nic);
+        let sender = self.senders.get_or_make(peer, make);
         if sender.flows.is_empty() {
             sender.ccc.restart();
         }
@@ -1235,7 +1411,7 @@ impl Transport for Uet {
         };
         sender.flows.push_back(sending);
         sender.keep_probing(&self.config, nic);
-        self.wake(flow.dst, nic);
+        self.wake(peer, nic);
     }
 
     fn receive<N: Nic<Uet>>(&mut self, port: u32, packet: Packet<Header>, nic: &mut N) {
@@ -1243,23 +1419,25 @@ impl Transport for Uet {
             Header::Request(request) => {
                 self.request(port, &packet, &request, nic);
                 let back = (port, packet.src, request.entropy);
-                self.wanted((request.src, request.credit_target), back, packet.trim, nic);
+                let peer = Peer::new(request.src, request.class);
+                self.wanted((peer, request.credit_target), back, packet.trim, nic);
             }
             Header::Ack(ack) => self.ack(ack, nic),
             Header::Nack(nack) => self.nack(nack, nic),
             Header::Probe(probe) => self.probed((port, packet.src), probe, nic),
             Header::Credit(credit) => {
-                if let Some(sender) = self.senders.get_mut(credit.src) {
+                let peer = Peer::new(credit.src, credit.class);
+                if let Some(sender) = self.senders.get_mut(peer) {
                     sender.ccc.on_credit(credit.given);
-                    self.wake(credit.src, nic);
+                    self.wake(peer, nic);
                 }
             }
             Header::CreditRequest(request) => {
                 let back = (port, packet.src, request.entropy);
-                let wants = (request.src, request.credit_target);
-                let known = self.wanted(wants, back, packet.trim, nic);
+                let peer = Peer::new(request.src, request.class);
+                let known = self.wanted((peer, request.credit_target), back, packet.trim, nic);
                 if let Some(given) = known {
-                    self.give(request.src, back, given, nic);
+                    self.give(peer, back, given, nic);
                 }
             }
         }
@@ -1267,18 +1445,28 @@ impl Transport for Uet {
 
     fn timer<N: Nic<Uet>>(&mut self, timer: Timer, nic: &mut N) {
         match timer {
-            Timer::Loss(dst) => self.overdue(dst, nic),
-            Timer::Probe(dst) => self.retry(dst, nic),
-            Timer::Credit => self.grant(nic),
+            Timer::Loss { dst, class } => self.overdue(Peer::new(dst, class), nic),
+            Timer::Probe { dst, class } => self.retry(Peer::new(dst, class), nic),
+            Timer::Credit { class } => {
+                let mut all = self.granting.iter();
+                if let Some(place) = all.position(|granting| granting.class == class) {
+                    self.grant(place, nic);
+                }
+            }
         }
     }
 
     fn port_idle<N: Nic<Uet>>(&mut self, port: u32, nic: &mut N) {
-        self.busy &= !bit(port);
         if nic.is_up(port) {
             self.down &= !bit(port);
         }
-        self.pump(nic);
+        match &mut self.serving[..] {
+            [serving] => {
+                serving.busy &= !bit(port);
+                self.serve::<false, N>(0, nic);
+            }
+            _ => self.packet_left(port, nic),
+        }
     }
 
     fn link_changed<N: Nic<Uet>>(&mut self, port: u32, nic: &mut N) {
@@ -1286,7 +1474,6 @@ impl Transport for Uet {
         if !nic.is_up(port) {
             // `port_idle` says when it is up again
             self.down |= bit(port);
-            self.busy |= bit(port);
             nic.notify_idle(port);
         }
         self.pump(nic);

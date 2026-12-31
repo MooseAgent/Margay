@@ -2,7 +2,9 @@
 //! packet stays where it came in, and goes to a queue only if it is still here when the visit
 //! ends
 
-use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Transmitter};
+use super::{
+    Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, SLOW_PATH, SlowPath, Transmitter,
+};
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Place, Slot, SortedGroup, Time};
 use crate::model::Wire;
@@ -11,7 +13,7 @@ use crate::model::program::EgressMetadata;
 
 /// how long a packet takes to the far end of a link. times are in ps
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Serialization {
+pub(in crate::model) struct Serialization {
     eight_bytes: u64,
     /// in bytes
     preamble: u64,
@@ -36,14 +38,19 @@ impl Serialization {
     }
 
     #[inline(always)]
-    pub(super) fn time(&self, bytes: u64) -> u64 {
+    pub(in crate::model) fn time(&self, bytes: u64) -> u64 {
         bytes * self.eight_bytes / 8
+    }
+
+    #[inline(always)]
+    pub(in crate::model) fn with_preamble(&self, bytes: u32) -> u64 {
+        self.time(self.preamble + u64::from(bytes))
     }
 
     /// until the next packet may begin
     #[inline(always)]
     pub(super) fn takes(&self, bytes: u32) -> u64 {
-        self.time(self.preamble + u64::from(bytes)) + self.ifg
+        self.with_preamble(bytes) + self.ifg
     }
 
     /// how long a packet takes until the next may begin, and until the far end hears of it
@@ -123,10 +130,21 @@ fn packet_at<G: Copy>(arrivals: &mut SortedGroup<Frame<G>>, place: Place) -> (Fi
 }
 
 impl<G: Copy> Port<G> {
-    /// `run_uncongested` and `run_batch` are for such a port alone
+    /// it goes by strict priority, and nothing else is to be looked at
     #[inline(always)]
     pub(in crate::model) fn is_plain(&self) -> bool {
-        self.tx.profile.is_plain && !self.tx.is_slow
+        self.tx.profile.is_plain && self.tx.slow == 0
+    }
+
+    /// the same, but classes take turns
+    #[inline(always)]
+    pub(in crate::model) fn takes_turns(&self) -> bool {
+        let turns = |slow_path: &SlowPath| {
+            slow_path.down.is_none() && slow_path.scheduler.is_some() && !slow_path.has_shapers()
+        };
+        self.tx.profile.is_plain
+            && self.tx.slow == SLOW_PATH
+            && self.slow_path.as_deref().is_some_and(turns)
     }
 
     /// does what `admit` and `tx_done` do, for `arrivals` from number `next` on and up to `until`.
@@ -265,6 +283,7 @@ impl<G: Copy> Port<G> {
                 next += 1;
             }
             // `Transmitter::transmit`
+            noted_last = noted;
             if W::EGRESS {
                 let metadata = EgressMetadata {
                     now: Time::from_ps(now),
@@ -281,7 +300,6 @@ impl<G: Copy> Port<G> {
             let times = (Time::from_ps(now), delay);
             let edge = OutEdge((*number).into());
             out.send(times, edge, &Frame::Packet(packet), Some(headers));
-            noted_last = noted;
             sent += u64::from(noted & 0xffff);
             left += 1;
         }

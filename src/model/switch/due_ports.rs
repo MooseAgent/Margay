@@ -40,11 +40,6 @@ impl DuePorts {
         self.waiting.insert(port);
     }
 
-    /// the ports that may have something to send, by number
-    pub fn iter(&self) -> impl Iterator<Item = u32> {
-        self.waiting.iter()
-    }
-
     /// all of them are still to be run
     #[inline(always)]
     pub fn leave_all(&mut self) {

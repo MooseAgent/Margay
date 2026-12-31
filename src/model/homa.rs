@@ -398,7 +398,7 @@ impl Homa {
                 src: data.src,
                 flow: data.flow,
                 size: message.size,
-                fct: nic.now() - message.began,
+                fct: nic.now().since(message.began),
             };
             self.receiving.remove(&key);
             nic.record(|| done);

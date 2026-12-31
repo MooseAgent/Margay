@@ -342,9 +342,12 @@ impl Node for Line {
                 size: 1,
             });
             if let Some((_, messages)) = inbox.next_group() {
-                out.send_line(edge, &messages, messages.keys(0), |came, (nth, takes)| {
-                    Some((self.left(*nth, came), *takes))
-                });
+                out.send_line(
+                    edge,
+                    &messages,
+                    messages.keys(0),
+                    |(came, _), (nth, takes)| Some((self.left(*nth, came), *takes)),
+                );
             }
             return Time::MAX;
         }

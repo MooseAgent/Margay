@@ -47,20 +47,23 @@ impl<T> PerPort<T> {
             let back = there.and_then(|there| nic.directory().remote_address(there, nic.host()));
             back == Some(nic.address(*port))
         };
-        let mut ports = match flow.port {
-            Some(port) => vec![port],
-            None => ports_to(nic, flow.dst),
+        let port = match flow.port {
+            Some(port) => Some(port).filter(is_pair),
+            None => {
+                let mut ports = ports_to(nic, flow.dst);
+                ports.retain(is_pair);
+                let place = (flow.id as usize).checked_rem(ports.len());
+                place.map(|place| ports[place])
+            }
         };
-        ports.retain(is_pair);
-        match (flow.id as usize).checked_rem(ports.len()) {
-            Some(place) => ports[place],
-            None => panic!(
+        port.unwrap_or_else(|| {
+            panic!(
                 "flow {} from host {} to host {}, which has no port for it",
                 flow.id,
                 nic.host().0,
                 flow.dst.0
-            ),
-        }
+            )
+        })
     }
 
     fn parts<'a, N>(&'a mut self, port: u32, nic: &'a mut N) -> (&'a mut T, OnePort<'a, N>) {

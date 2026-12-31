@@ -1,6 +1,6 @@
 # ConWeave
 
-[ConWeave](https://doi.org/10.1145/3603269.3604849) (Song et al., SIGCOMM 2023) balances the load of RDMA, whose NICs take packets that arrive out of order for lost ones. The ToR switch of the sender moves a flow to another path when a probe of its RTT is late, and the ToR switch of the receiver holds the packets of the new path until the last one of the old path has arrived. We run it beside ECMP, LetFlow, CONGA and DRILL in margay and in the authors' ns-3, on the same flows. Under IRN the mean FCT slowdown agrees within 1.4% for each set of flows with ECMP and ConWeave and within 2.6% with LetFlow, once margay's links have the speed that ns-3 gives them by rounding time to whole nanoseconds. As in the paper, ConWeave has the lowest tail, but for 1 run in which PFC pauses spread.
+[ConWeave](https://doi.org/10.1145/3603269.3604849) (Song et al., SIGCOMM 2023) balances the load of RDMA, whose NICs take packets that arrive out of order for lost ones. The ToR switch of the sender moves a flow to another path when a probe of its RTT is late, and the ToR switch of the receiver holds the packets of the new path until the last one of the old path has arrived. We run it beside ECMP, LetFlow, CONGA and DRILL in margay and in the authors' ns-3, on the same flows. Under IRN the mean FCT slowdown agrees within 1.4% for each set of flows with ECMP and ConWeave and within 2.6% with LetFlow, once margay's links have the speed that ns-3 gives them by rounding time to whole nanoseconds. As in the paper, ConWeave has the lowest tail.
 
 ## Comparison with the authors' ns-3
 
@@ -24,14 +24,14 @@ Both simulate the authors' fabric: 128 hosts at 100 Gb/s, 8 leaves, 8 spines, 2:
 | | LetFlow | 1.79 to 1.87 | 1.80 to 1.88 | 9.5 to 10.4 | 9.4 to 11.2 |
 | | CONGA | 1.62 to 1.64 | 1.61 to 1.70 | 7.41 to 7.96 | 7.24 to 8.33 |
 | | DRILL | 12.7 to 14.5 | 20.4 to 20.8 | 120 to 134 | 170 to 177 |
-| | ConWeave | 1.44 to 1.48 | 1.44 to 1.48 | 5.14 to 5.46 | 5.13 to 5.56 |
+| | ConWeave | 1.44 to 1.48 | 1.44 to 1.48 | 5.14 to 5.46 | 5.13 to 5.58 |
 | Go-back-N with PFC, 80% | ECMP | 4.60 to 4.93 | 4.46 to 5.22 | 26.3 to 27.6 | 25.1 to 31.2 |
 | | LetFlow | 4.56 to 4.88 | 4.36 to 5.16 | 24.8 to 28.4 | 23.2 to 33.1 |
 | | CONGA | 2.91 to 3.58 | 3.46 to 4.17 | 15.3 to 23.7 | 22.3 to 29.6 |
 | | DRILL | 36.2 to 37.0 | 39.4 to 39.7 | 255 to 275 | 264 to 280 |
-| | ConWeave | 2.22 to 2.42 | 2.31 to 3.63 | 9.1 to 10.1 | 9.6 to 32.2 |
+| | ConWeave | 2.22 to 2.42 | 2.24 to 2.50 | 9.1 to 10.1 | 9.4 to 11.5 |
 
-With PFC at 80% load a few episodes of pausing decide the slowdown, and they differ from run to run in both simulators. In one of margay's runs with ConWeave they raise the mean to 3.63 and the 99th percentile to 32.2. With 9 other seeds the same flows have means of 2.44 to 2.60 and 99th percentiles of 10.5 to 13.3.
+With PFC at 80% load a few episodes of pausing decide the slowdown, and they differ from run to run in both simulators. ConWeave has few of them: over 10 seeds for each set of flows its mean in margay is 2.21 to 2.54, and its 99th percentile 9.1 to 12.5.
 
 ## Causes of the differences
 
@@ -50,13 +50,13 @@ The authors' script runs each case for 100 ms. The table shows how much lower Co
 | Transport, load | Mean, paper | margay | 99th percentile, paper | margay |
 | --- | --- | --- | --- | --- |
 | Go-back-N with PFC, 50% | at least 23.3% | 13.5% | at least 45.8% | 33.5% |
-| Go-back-N with PFC, 80% | at least 17.6% | 52.1% | at least 35.8% | 49.6% |
+| Go-back-N with PFC, 80% | at least 17.6% | 54.6% | at least 35.8% | 57.1% |
 | IRN, 50% | at least 12.7% | -1.5%, or 9.9% without DRILL | at least 46.2% | 33.6% |
 | IRN, 80% | at least 42.3% | 32.6% | at least 66.8% | 53.5% |
 
 ConWeave wins in margay as in the paper, except for the mean under IRN at 50% load. It wins by less, except with PFC at 80% load. The runs of 5 ms in the authors' ns-3 have the same gap: there it is 10% to 12% at 50% load with PFC. Under IRN at 50% load DRILL's mean is 1.5% lower than ConWeave's, because the sender does not retransmit what is only late.
 
-A ToR switch needs few queues to hold packets. In the paper a port has at most 15 flows held at a time, and in margay at most 9. With PFC at 80% load the packets held at a switch take up to 2.4 MB in the paper, 1.5 MB at the 99.9th percentile, and up to 3.4 MB in margay, 2.1 MB at that percentile.
+A ToR switch needs few queues to hold packets. In the paper a port has at most 15 flows held at a time, and in margay at most 8. With PFC at 80% load the packets held at a switch take up to 2.4 MB in the paper, 1.5 MB at the 99.9th percentile, and up to 4.4 MB in margay, 2.1 MB at that percentile.
 
 ## Differences
 

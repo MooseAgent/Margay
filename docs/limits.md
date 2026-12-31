@@ -10,6 +10,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.
 - `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
 - Homa and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
+- RotorLB and NegotiaToR count the bytes of a flow that arrive, and the open-loop transport forgets a flow that is complete. So if a program copies packets on the way, copies count as other packets with the first 2, and with the third a copy of every packet of a flow completes it again.
 
 ## Switches
 
@@ -22,12 +23,15 @@ This page lists what margay leaves out, within each section by how much we expec
 - ABM manages the buffer of classes without PFC only. The buffer model of SONiC and Reverie have both.
 - CONGA, LetFlow, DRILL, BFC and CSIG cannot be used in a network whose applications send messages to each other. `Forwarding` can.
 - BFC and the buffer model of SONiC and Reverie need FIFO queues.
+- Credit-based flow control: the 8 bytes of a CF_Update take their time from a packet that the port sends 1 to 4 RTTs of the link later, and not from the packet that they go through. The throughput is right, but a packet can leave up to 2% of an RTT of its link early. If the link is idle in between, they take nothing.
+- With credits a program cannot change the class of a packet at egress. If it makes a packet longer there, the port may send it with fewer credits than it takes, and makes up for them before the next one.
 - InfiniFlow: hosts take no part, so each needs a NIC, which is a switch with 2 ports. The credits of a packet that a link loses do not come back.
 - BFC, InfiniFlow, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
 
 ## Links
 
-- Link speeds do not change during a run.
+- A cable can go on at a lower speed during a run, and at its first speed again, but not at a higher one. A fiber to a circuit switch keeps its speed. Transports are not told of it and keep the rates that they are configured with, and so does what a link takes to return credits.
+- A switch that cuts through waits for the whole packet from a cable that has become slower, even where the packet leaves on a cable that is slower still.
 - A cut hits packets at the port that sends them. A packet whose last bit has left arrives, wherever on the way the cable is cut.
 - With cut-through, a packet is out of danger once its head has reached the next switch. If the cable is cut after that, a real switch passes on a truncated packet, which the receiver discards.
 - Random loss hits packets with equal probability, whatever their length. Bit errors hit long packets more often.
@@ -41,18 +45,24 @@ This page lists what margay leaves out, within each section by how much we expec
 - A circuit joins 2 fibers of the same speed. Ports that agree on a lower speed when a circuit changes are not modeled. A schedule that joins 2 speeds is refused, and a circuit that a program sets up between them never locks.
 - Link layer retry across a circuit recovers only what the sender's fiber loses.
 
+## Clocks
+
+- A clock in `Clocked` has an offset and a drift that stay as they are, and nothing synchronizes it. Optical circuit switches always have the time of the run.
+- dcPIM needs clocks that agree to within the slack of a round. Hosts whose rounds are further apart may find no match, and a flow may never end.
+
 ## Transports
 
-- Only RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class, and only RoCEv2, the open-loop transport and `PerPort` its port. The others refuse such a flow.
+- Only Ultra Ethernet, RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class, and only RoCEv2, the open-loop transport and `PerPort` its port. The others refuse such a flow.
 - With `PerPort` a transport tells the ports of another host apart only by its own port. So where 2 hosts have several ports in one network, the first of one talks to the first of the other, and so on.
-- Ultra Ethernet: all flows from one host to another share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
+- Ultra Ethernet: all flows from one host to another in one traffic class share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ (RFC 9406) is not implemented. The CUBIC of Linux has HyStart.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.
 - MPTCP: a flow has all its subflows from the start, and each stays on its path. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
 - ExpressPass: credits have to return along the path of the data. With several paths that needs `Multipath::SourceRouting` in a Clos network whose switches are wired alike. Other networks are refused.
 - pHost, Fastpass and dcPIM: a lost RTS, request, allocation or ACK is not sent again, as in the simulators of their authors. The arbiter of Fastpass takes no time to compute and picks no paths.
 - PIAS: each class has the whole buffer of a port, where the classes would share it.
-- RotorLB: hosts have the clock of the rotor switches and know their schedule, and nothing is sent again.
+- RotorLB: hosts know the schedule of the rotor switches, and nothing is sent again.
+- UCMP needs rotor switches that turn at the same times. Another choice of path at a ToR takes no time there, and nothing limits how often a packet gets one. The paper recirculates a packet at most 5 times at a ToR.
 - NegotiaToR: a host stands for a ToR with all its servers, so the way from a server to its ToR is not modeled. All ToRs have one clock, failed links are not noticed, and nothing is sent again.
 - pFabric: a queue tells flows apart by addresses and entropy value, so it is refused together with source routing, which uses up the entropy value on the way.
 
@@ -60,5 +70,5 @@ This page lists what margay leaves out, within each section by how much we expec
 
 - A network has at most 65,535 switches with 65,535 ports each, or 32,768 ports with credit-based flow control. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes.
 - The largest network we have run is a fat tree with 101,306 hosts and 6,845 switches, with Ultra Ethernet and 1 flow per host. The other transports have run with up to 1,024 hosts.
-- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, the open-loop transport 93, and the others nothing.
+- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, and the others nothing.
 - If switches share a buffer, use PFC, get new routes or run a program with more than `egress`, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

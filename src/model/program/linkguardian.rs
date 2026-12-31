@@ -174,10 +174,7 @@ impl Loopback {
     /// the time until it is back
     fn send(&mut self, now: Time, port: &Link, number: u64, packet: Protected) -> Duration {
         let leaves = self.free_at.max(now);
-        self.free_at = leaves
-            + port
-                .speed
-                .time((port.preamble + packet.bytes() + port.ifg).into());
+        self.free_at = leaves + port.interval(packet.bytes());
         self.bytes += u64::from(packet.bytes());
         let round = leaves - now + round(port, packet.bytes());
         self.packets.push_back((leaves, number, packet));
@@ -204,7 +201,7 @@ impl Loopback {
 
 /// a packet of `bytes` through an empty `port`
 fn round(port: &Link, bytes: u32) -> Duration {
-    port.speed.time((port.preamble + bytes).into()) + port.delay
+    port.serialization(bytes) + port.delay
 }
 
 impl LinkGuardian {

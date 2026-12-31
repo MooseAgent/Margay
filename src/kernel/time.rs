@@ -32,6 +32,11 @@ impl Time {
             None => None,
         }
     }
+
+    /// how long after `earlier` it is. 0 if that is later, as the time of a node whose clock is ahead
+    pub const fn since(self, earlier: Time) -> Duration {
+        Duration(self.0.saturating_sub(earlier.0))
+    }
 }
 
 impl Duration {

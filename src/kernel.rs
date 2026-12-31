@@ -24,7 +24,7 @@ mod wheel;
 pub use checksum::Checksum;
 pub use error::{InputError, Rule, Violation};
 pub use handler::{Effects, EffectsOf, Handler, HandlerNode, handle};
-pub use inbox::{Bucket, Delivery, Group, Groups, Inbox, Key, Origin, Place, SortedGroup};
+pub use inbox::{Bucket, Delivery, Group, Inbox, Key, Origin, Place, SortedGroup};
 pub use inputs::Inputs;
 pub use node::{InEdge, InboxOf, Node, NodeId, OutEdge, Outbox, OutboxOf, Part};
 pub use parallel::Parallel;

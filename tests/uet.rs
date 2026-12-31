@@ -9,7 +9,7 @@ use margay::model::presets::{csg_htsim_841d9e7, ue_1_1, uet_htsim_65ea315};
 use margay::model::uet::{self, Completion, EarlyLoss, Spraying, rccc};
 use margay::model::{
     Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
-    Speed, Trimming, Uet,
+    RoundRobin, Speed, Trimming, Uet,
 };
 use std::num::NonZeroU64;
 
@@ -259,7 +259,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "21f22efbdc9e4d90");
+    assert_eq!(checksum(), "6d34a1046a3a7de3");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -639,4 +639,280 @@ fn a_sender_asks_again_for_credit_that_is_lost() {
     };
     // totals make up for the credit lost
     assert!(at < 2 * 1_000 * PACED * 11 / 10, "{at} {done:?}");
+}
+
+/// flows from hosts 1 and on to host 0, over one switch: from which host, when, and which. a port
+/// serves classes in order, and 0 has ACKs, NACKs and what was trimmed
+fn classes(
+    config: uet::Config,
+    data: Queue,
+    flows: &[(u32, Time, Flow)],
+) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let queues = [ROOMY[0], data, data, data];
+    let hosts = flows.iter().map(|(from, ..)| *from).max().unwrap();
+    for host in 0..=hosts {
+        let transport = uet(config, host);
+        (network.host(switch, LINK, (&queues, &[ROOMY[0]; 4]), transport, ())).unwrap();
+    }
+    for (from, at, flow) in flows {
+        network.start(*at, HostId(*from), *flow).unwrap();
+    }
+    run(network)
+}
+
+fn flow(id: u32, class: Option<u8>, packets: u64) -> Flow {
+    Flow {
+        class,
+        ..Flow::new(HostId(0), id, packets * MSS)
+    }
+}
+
+/// 8 packets for a host that 400 others are on their way to. in a class before theirs they wait
+/// for the one on the wire at their host, and in the same class they are behind them all
+#[test]
+fn a_flow_passes_those_of_a_later_class() {
+    let config = config(true);
+    let at = half_past(100);
+    let fct = |bulk, class| {
+        let flows = [
+            (1, Time::ZERO, flow(0, bulk, 400)),
+            (1, at, flow(1, class, 8)),
+        ];
+        let (run, hosts, trace) = classes(config, ROOMY[0], &flows);
+        let done = done(&trace);
+        assert_eq!(done.len(), 2);
+        assert!(done.iter().all(|(_, done)| done.retransmits == 0));
+        // `Config::class` has a connection of its own
+        let own: u64 = [(bulk, 400), (class, 8)]
+            .iter()
+            .filter(|(class, _)| class.is_none())
+            .map(|(_, packets)| packets * PACKET)
+            .sum();
+        assert_eq!(host(&run, hosts[0]).transport().rcvd_bytes(HostId(1)), own);
+        done.iter()
+            .find(|(_, done)| done.flow == 1)
+            .unwrap()
+            .1
+            .fct
+            .as_ps()
+    };
+    let alone = 7 * SLOT + BASE_RTT.as_ps();
+    for (bulk, class) in [(Some(2), None), (Some(3), Some(2)), (None, None)] {
+        let fct = fct(bulk, class);
+        match bulk == class {
+            true => assert!(fct > alone + 290 * SLOT, "{fct}"),
+            false => assert!((alone..=alone + SLOT).contains(&fct), "{fct} {alone}"),
+        }
+    }
+}
+
+/// a flow that names a class fares there as one in `Config::class` fares in that, through losses,
+/// probes, trimming, and credit
+#[test]
+fn a_class_of_its_own_changes_nothing_else() {
+    let early = uet::Config {
+        early_loss: Some(EARLY),
+        ..config(true)
+    };
+    let lossy = Link {
+        loss: LossModel::Bernoulli(u32::MAX / 50),
+        ..LINK
+    };
+    let [_, trims] = trimming(false);
+    let again_first = uet::Config {
+        class: 3,
+        rtx_class: 3,
+        ..config(true)
+    };
+    let cases = [
+        (config(true), trims, LINK),
+        (config(false), Queue::new(20 * PACKET), LINK),
+        (early, ROOMY[0], lossy),
+        (half_rate(), ROOMY[0], lossy),
+        (again_first, trims, lossy),
+    ];
+    for (at, (config, data, link)) in cases.into_iter().enumerate() {
+        let ends = |class| {
+            let mut network = Network::new(1);
+            let switch = network.switch(Duration::ZERO);
+            let queues = [ROOMY[0], data, data, data];
+            for host in 0..=4 {
+                let transport = uet(config, host);
+                (network.host(switch, link, (&queues, &[ROOMY[0]; 4]), transport, ())).unwrap();
+            }
+            for id in 1..=8 {
+                let host = HostId((id - 1) % 4 + 1);
+                (network.start(Time::ZERO, host, flow(id, class, 60 * u64::from(id)))).unwrap();
+            }
+            done(&run(network).2)
+        };
+        let own = ends(None);
+        assert_eq!(own.len(), 8);
+        assert_eq!(own, ends(Some(2)), "case {at}");
+    }
+}
+
+/// what is sent again has a class of its own, and is there
+#[test]
+fn what_is_sent_again_goes_in_its_class() {
+    let config = uet::Config {
+        class: 2,
+        rtx_class: 3,
+        ..config(true)
+    };
+    let [_, data] = trimming(false);
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let queues = [ROOMY[0], data, data, data];
+    for host in 0..=4 {
+        let transport = uet(config, host);
+        (network.host(switch, LINK, (&queues, &[ROOMY[0]; 4]), transport, ())).unwrap();
+    }
+    for host in 1..=4 {
+        for (id, class) in [(2 * host, None), (2 * host + 1, Some(1))] {
+            (network.start(Time::ZERO, HostId(host), flow(id, class, 300))).unwrap();
+        }
+    }
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
+    let mut most = [0; 4];
+    for slot in 1..=1_500 {
+        run.run(half_past(slot), &mut Vec::new()).unwrap();
+        for node in &nodes.hosts[1..] {
+            let port = host(&run, *node).port(0);
+            for (class, most) in (0..).zip(&mut most) {
+                *most = port.class_queue_length(class).max(*most);
+            }
+        }
+    }
+    // the next packet of each, and nothing but control in class 0
+    assert_eq!(most[1..], [PACKET; 3]);
+}
+
+/// a host leaves the order of its classes to its port, which has no more than the next packet of
+/// each. so 2 classes that take turns, 3 packets for 1, get that of it
+#[test]
+fn a_port_has_the_next_packet_of_each_class() {
+    let mut network = Network::new(1);
+    let switch = network.switch(Duration::ZERO);
+    let turns = |packets| Queue {
+        round_robin: Some(RoundRobin::Deficit(packets * PACKET as u32)),
+        ..ROOMY[0]
+    };
+    let queues = [ROOMY[0], turns(3), turns(1)];
+    let hosts = [0, 1].map(|host| {
+        let transport = uet(config(true), host);
+        (network.host(switch, LINK, (&[ROOMY[0]; 3], &queues), transport, ())).unwrap()
+    });
+    for (id, class) in [(0, 1), (1, 2)] {
+        let flow = flow(id, Some(class), 1_000);
+        network.start(Time::ZERO, hosts[1], flow).unwrap();
+    }
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::with_checksum(inputs);
+    for slot in 1..=400 {
+        run.run(half_past(slot), &mut Vec::new()).unwrap();
+        let queue = host(&run, nodes.hosts[1]).port(0).queue_length();
+        assert!(queue <= 2 * PACKET, "{queue}");
+    }
+    let mut trace = Vec::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let ends: Vec<_> = done(&trace).iter().map(|(at, _)| at / SLOT).collect();
+    // 3 of 4 packets until the first is done
+    assert!((1_333..1_350).contains(&ends[0]), "{ends:?}");
+    assert!((2_000..2_020).contains(&ends[1]), "{ends:?}");
+}
+
+/// 8 hosts with a flow in each of 2 classes. both are trimmed and sent again, and all of the first
+/// class is there before any of the second is done, whose packets wait for longer than an RTO.
+/// what is sent again of the first has a class before both, or that of its flow
+#[test]
+fn an_incast_in_two_classes_ends_in_their_order() {
+    let [_, data] = trimming(false);
+    for rtx_class in [1, 2] {
+        let config = uet::Config {
+            class: 2,
+            rtx_class,
+            ..config(true)
+        };
+        let flows: Vec<_> = (1..=8)
+            .flat_map(|host| {
+                let first = (host, Time::ZERO, flow(2 * host, None, 200));
+                [first, (host, Time::ZERO, flow(2 * host + 1, Some(3), 200))]
+            })
+            .collect();
+        let (_, _, trace) = classes(config, data, &flows);
+        let done = done(&trace);
+        assert_eq!(done.len(), 16);
+        let (first, second) = done.split_at(8);
+        assert!(first.iter().all(|(_, done)| done.flow % 2 == 0));
+        for done in [first, second] {
+            assert!(done.iter().map(|(_, done)| done.trimmed).sum::<u32>() > 0);
+        }
+        assert!(first.iter().all(|(_, done)| done.timeouts == 0));
+    }
+}
+
+/// a receiver gives credit for each class by itself, half of its link for each. so 2 flows of one
+/// host take the time of one
+#[test]
+fn a_receiver_has_credit_for_each_class() {
+    let of = |id, class| Flow {
+        class,
+        ..Flow::new(HostId(0), id, 200 * (4_096 - 64))
+    };
+    let fct = |flows: &[_]| {
+        let flows: Vec<_> = flows.iter().map(|flow| (1, Time::ZERO, *flow)).collect();
+        let (_, _, trace) = classes(half_rate(), ROOMY[0], &flows);
+        let done = done(&trace);
+        assert_eq!(done.len(), flows.len());
+        done.iter().map(|(at, _)| *at).max().unwrap()
+    };
+    let alone = fct(&[of(0, None)]);
+    let both = fct(&[of(0, None), of(1, Some(2))]);
+    assert!(alone > 390 * PACED, "{alone}");
+    assert!(both < alone + 16 * PACED, "{both} {alone}");
+}
+
+/// flows of 2 classes over 2 planes, one of which is down for a while at the sender
+#[test]
+fn every_class_goes_on_after_an_outage() {
+    let down = half_past(50);
+    let up = down + Duration::from_ps(100 * SLOT);
+    let (run, nodes, _, done) = {
+        let speed = Speed::gbps(200);
+        let bdp = ue_1_1::bdp(speed, BASE_RTT);
+        let config = uet::Config {
+            early_loss: Some(EARLY),
+            ..uet_htsim_65ea315::uet(speed, BASE_RTT, bdp, true)
+        };
+        let mut network = Network::new(1);
+        let queues = [ROOMY[0]; 3];
+        let fabric = LeafSpine {
+            leaves: 1,
+            spines: 0,
+            hosts_per_leaf: 2,
+            planes: 2,
+            switch_queues: &queues,
+            host_queues: &queues,
+            ..FABRIC
+        };
+        let hosts = |number| (uet(config, number), ());
+        let hosts = fabric.build(&mut network, hosts).unwrap().hosts;
+        for (id, class) in [(0, None), (1, Some(2))] {
+            let flow = Flow {
+                class,
+                ..Flow::new(hosts[1], id, 200 * MSS)
+            };
+            network.start(Time::ZERO, hosts[0], flow).unwrap();
+        }
+        network.cable_down(down, (hosts[0], 1), up).unwrap();
+        let (run, nodes, trace) = run(network);
+        (run, nodes, hosts, done(&trace))
+    };
+    assert_eq!(done.len(), 2);
+    let sent = [0, 1].map(|port| host(&run, nodes[0]).port(port).counters().packets);
+    assert!(sent[0] > sent[1] + 80 && sent[1] > 100, "{sent:?}");
 }

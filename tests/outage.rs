@@ -7,8 +7,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Loss, LossModel, Network, OpenLoop,
-    Pfc, Queue, Random, Record, SwitchId, Xoff, open_loop,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Loss, LossModel, Network, NetworkError,
+    OpenLoop, Pfc, PortId, Queue, Random, Record, Speed, SwitchId, Xoff, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -36,22 +36,38 @@ fn host(network: &mut Network<OpenLoop>, at: SwitchId) -> HostId {
 
 /// two hosts, each on a switch of its own. cables and switches fail at random and together, half
 /// of them as a packet goes by. every packet is alone, and arrives if each cable is whole from
-/// its first bit there to its last
+/// its first bit there to its last. in every second case the cables go on at lower speeds
 #[test]
 fn a_packet_needs_its_cables_whole() {
     let us = |time| Duration::from_us(time).as_ps();
-    let (hop, mut hit) = (WIRE + CABLE + LATENCY, 0);
-    for seed in 0..100 {
+    let mut hit = 0;
+    for seed in 0..200 {
         let mut dice = Random::new(seed, 0, 7);
         let mut network = Network::new(seed);
         let switches = [(); 2].map(|()| network.switch(LATENCY));
         (network.link(switches[0], switches[1], LINK, &QUEUES)).unwrap();
         let hosts = switches.map(|switch| host(&mut network, switch));
+        let ports = [
+            PortId::from((hosts[0], 0)),
+            (switches[1], 0).into(),
+            (switches[1], 1).into(),
+        ];
+        let speeds = &mut Random::new(seed, 0, 8);
+        let slower = ports.map(|_| 1 << (speeds.below(3) * (seed % 2)));
+        for (port, slower) in ports.into_iter().zip(slower) {
+            let speed = Speed::per_byte(LINK.speed.time(1) * slower);
+            network.cable_speed(Time::ZERO, port, speed).unwrap();
+        }
+        let wires = slower.map(|slower| WIRE * slower);
+        // when a packet begins at each cable
+        let hops = wires.map(|wire| wire + CABLE + LATENCY);
+        let begins = [Duration::ZERO, hops[0], hops[0] + hops[1]];
         // cable, from, until. cable 1 is the one between the switches
         let mut cuts: Vec<(usize, u64, u64)> = Vec::new();
         for nth in 0..12 {
-            let (wire, any) = (WIRE.as_ps(), dice.below(us(300)));
-            let first = any / us(1) * us(1) + hop.as_ps() * dice.below(3);
+            let (any, cable) = (dice.below(us(300)), dice.below(3) as usize);
+            let wire = wires[cable].as_ps();
+            let first = any / us(1) * us(1) + begins[cable].as_ps();
             let before = first.saturating_sub(dice.below(wire));
             let mut bit = || {
                 let within = dice.below(wire);
@@ -61,9 +77,15 @@ fn a_packet_needs_its_cables_whole() {
                 0 if nth == 11 => (us(200) + bit() % us(100), u64::MAX),
                 0 => (any, any + bit() % us(30)),
                 1 => (before, bit()),
-                _ => (bit(), bit()),
+                _ => {
+                    let from = bit();
+                    (from, from + dice.below(wire))
+                }
             };
-            let which = dice.below(5) as usize;
+            let which = match dice.below(5) as usize {
+                0..3 => cable,
+                switch => switch,
+            };
             // the second one changes nothing
             for from in [from, from + 1] {
                 let (from, until) = (Time::from_ps(from), Time::from_ps(until));
@@ -80,7 +102,7 @@ fn a_packet_needs_its_cables_whole() {
             cuts.extend(cables.iter().map(|cable| (*cable, from, until)));
         }
         let whole = |cable: usize, first: Time| {
-            let (first, last) = (first.as_ps(), (first + WIRE).as_ps());
+            let (first, last) = (first.as_ps(), (first + wires[cable]).as_ps());
             let cut = |(at, from, until): &(usize, u64, u64)| {
                 *at == cable && from < until && *from < last && first < *until
             };
@@ -91,7 +113,7 @@ fn a_packet_needs_its_cables_whole() {
             let at = Time::ZERO + Duration::from_us(id.into());
             let flow = Flow::new(hosts[1], id, PAYLOAD);
             network.start(at, hosts[0], flow).unwrap();
-            if (0..3).all(|cable| whole(cable, at + hop * cable as u64)) {
+            if (0..3).all(|cable| whole(cable, at + begins[cable])) {
                 want.insert(id);
             }
         }
@@ -112,7 +134,7 @@ fn a_packet_needs_its_cables_whole() {
         let mut arrived = BTreeSet::new();
         for (_, _, record) in trace {
             if let Record::Transport(done) = record {
-                assert_eq!(done.fct, hop * 3 - LATENCY);
+                assert_eq!(done.fct, begins[2] + hops[2] - LATENCY);
                 arrived.insert(done.flow);
             }
         }
@@ -241,4 +263,137 @@ fn a_lossless_class_goes_on_after_a_cut() {
         }
     }
     assert!((40..80).contains(&hit), "{hit}");
+}
+
+/// three cables from host to host at 800 Gb/s, which go on at a half, a quarter or an eighth of that
+/// at random, and at all of it again. a packet leaves at the speed that its cable has as it begins.
+/// a switch that cuts through hears of it after 64 bytes, but at a lower speed after all of it
+#[test]
+fn a_cable_goes_on_at_another_speed() {
+    let mut arrivals = [0; 2];
+    for (seed, cuts_through) in (0..60).map(|seed| (seed, seed % 2 == 1)) {
+        let mut dice = Random::new(seed, 0, 8);
+        let mut network = Network::new(seed);
+        if cuts_through {
+            network.cut_through(64);
+        }
+        let switches = [(); 2].map(|()| network.switch(LATENCY));
+        (network.link(switches[0], switches[1], LINK, &QUEUES)).unwrap();
+        let hosts = switches.map(|switch| host(&mut network, switch));
+        let ports = [
+            PortId::from((hosts[0], 0)),
+            (switches[0], 0).into(),
+            (switches[1], 1).into(),
+        ];
+        // a port of a link that may corrupt packets sends in a way of its own
+        for port in ports.iter().filter(|_| seed % 4 > 1) {
+            network.link_from(*port).unwrap().loss = LossModel::Bernoulli(0);
+        }
+        // from when on, and how many times slower than it was made
+        let mut speeds = ports.map(|_| vec![(Time::ZERO, 1)]);
+        for _ in 0..8 {
+            let (cable, slower) = (dice.below(3) as usize, 1 << dice.below(4));
+            let latest = speeds[cable].last().unwrap().0;
+            let time = latest + Duration::from_ps(1 + dice.below(3_000_000));
+            speeds[cable].push((time, slower));
+            let speed = Speed::per_byte(LINK.speed.time(1) * slower);
+            network.cable_speed(time, ports[cable], speed).unwrap();
+        }
+        let (mut free, mut want) = ([Time::ZERO; 3], Vec::new());
+        for id in 0..600 {
+            let mut at = Time::ZERO + SLOT * id;
+            (network.start(at, hosts[0], Flow::new(hosts[1], id as u32, PAYLOAD))).unwrap();
+            let began = at;
+            for (cable, (free, speeds)) in free.iter_mut().zip(&speeds).enumerate() {
+                let begins = at.max(*free);
+                let now = speeds.iter().rev().find(|(from, _)| *from <= begins);
+                let slower = now.unwrap().1;
+                let time = |bytes: u64| LINK.speed.time(bytes) * slower;
+                *free = begins + time(1_020);
+                let heard = match cuts_through && cable < 2 && slower == 1 {
+                    true => time(8 + 64),
+                    false => time(1_008),
+                };
+                at = begins + heard + CABLE + if cable < 2 { LATENCY } else { Duration::ZERO };
+            }
+            want.push((at, at - began));
+        }
+        let mut trace = Vec::new();
+        let mut run = Both::with_checksum(network.build().unwrap().0);
+        run.run(Time::MAX, &mut trace).unwrap();
+        let done = trace.iter().map(|(time, _, record)| match record {
+            Record::Transport(done) => (*time, done.fct),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(done.collect::<Vec<_>>(), want, "seed {seed}: {speeds:?}");
+        arrivals[usize::from(cuts_through)] += want.len();
+    }
+    assert_eq!(arrivals, [18_000; 2]);
+}
+
+/// margay computes bounds for a run from the speeds that its cables are made with
+#[test]
+fn a_cable_gets_no_faster_than_it_was_made() {
+    let mut network = Network::new(1);
+    let switch = network.switch(LATENCY);
+    let port = PortId::from((host(&mut network, switch), 0));
+    let faster = Speed::gbps(1_600);
+    network.cable_speed(Time::ZERO, port, faster).unwrap();
+    assert_eq!(network.build().err(), Some(NetworkError::CableSpeed(port)));
+    let mut network = Network::<OpenLoop>::new(1);
+    let (switch, ocs) = (network.switch(LATENCY), network.ocs(Duration::ZERO));
+    (network.fiber(switch, ocs, LINK, &QUEUES, Duration::ZERO)).unwrap();
+    let refused = network.cable_speed(Time::ZERO, (switch, 0), LINK.speed);
+    assert_eq!(refused, Err(NetworkError::CableSpeed((switch, 0).into())));
+}
+
+/// one packet from 100 ns on, over a cable that goes on at another speed and is cut for 1 ns. the
+/// packet is lost if the cut comes before its last bit has left, by the speed at which it began
+#[test]
+fn a_packet_goes_on_as_it_began_when_its_cable_is_cut() {
+    let mut lost = [0; 2];
+    let begins = 100_000;
+    for (before, after) in [(1, 8), (8, 1), (2, 4)] {
+        for change in [
+            50_000, 99_000, 101_000, 103_000, 107_000, 120_000, 150_000, 200_000,
+        ] {
+            for cut in (60_000..200_000).step_by(3_700) {
+                // a port that is down holds what it has
+                if (cut..cut + 1_000).contains(&begins) {
+                    continue;
+                }
+                let mut network = Network::new(1);
+                let switch = network.switch(LATENCY);
+                let hosts = [(); 2].map(|()| host(&mut network, switch));
+                let port = PortId::from((hosts[0], 0));
+                for (time, slower) in [(0, before), (change, after)] {
+                    let speed = Speed::per_byte(LINK.speed.time(1) * slower);
+                    (network.cable_speed(Time::from_ps(time), port, speed)).unwrap();
+                }
+                let [from, until] = [cut, cut + 1_000].map(Time::from_ps);
+                network.cable_down(from, port, until).unwrap();
+                let flow = Flow::new(hosts[1], 0, PAYLOAD);
+                (network.start(Time::from_ps(begins), hosts[0], flow)).unwrap();
+                let slower = if change <= begins { after } else { before };
+                let is_lost = begins <= cut && cut < begins + WIRE.as_ps() * slower;
+                let (inputs, nodes) = network.build().unwrap();
+                let mut run = Both::with_checksum(inputs);
+                let mut trace = Vec::new();
+                run.run(Time::MAX, &mut trace).unwrap();
+                let [(.., record)] = &trace[..] else {
+                    panic!("{trace:?}");
+                };
+                let corrupted = run.node(nodes.hosts[0]).port(0).counters().corrupted;
+                let is_there = matches!(record, Record::Transport(_));
+                let case = (before, after, change, cut);
+                assert_eq!(
+                    (is_there, corrupted),
+                    (!is_lost, is_lost.into()),
+                    "{case:?}"
+                );
+                lost[usize::from(is_lost)] += 1;
+            }
+        }
+    }
+    assert!(lost.iter().all(|count| *count > 100), "{lost:?}");
 }

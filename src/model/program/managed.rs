@@ -7,7 +7,7 @@ use crate::kernel::{Duration, Time};
 use crate::model::directory::{Destination, Source};
 use crate::model::either::Either;
 use crate::model::packet::{Address, Connections, Packet, SwitchId};
-use crate::model::port::{Admission, Port};
+use crate::model::port::{Admission, PortView};
 use crate::model::random::Random;
 use crate::model::routes::Routes;
 use std::hash::Hash;
@@ -52,7 +52,7 @@ pub trait Queues<H, M: TrafficManager<H>> {
 
     fn now(&self) -> Time;
     fn ports(&self) -> u32;
-    fn port(&mut self, port: u32) -> &Port<Self::Shim>;
+    fn port(&mut self, port: u32) -> PortView<'_, Self::Shim>;
     fn registers(&mut self, port: u32) -> &M::Registers;
     fn header(&mut self, packet: &Descriptor<Self::Shim>) -> Option<&mut H>;
     /// the program may have set a lower `threshold`
@@ -261,7 +261,7 @@ where
     }
 
     #[inline(always)]
-    fn port(&mut self, port: u32) -> &Port<P::Shim> {
+    fn port(&mut self, port: u32) -> PortView<'_, P::Shim> {
         self.asic.port(port)
     }
 
@@ -376,7 +376,7 @@ where
     }
 
     #[inline(always)]
-    fn port(&mut self, port: u32) -> &Port<P::Shim> {
+    fn port(&mut self, port: u32) -> PortView<'_, P::Shim> {
         self.asic.port(port)
     }
 

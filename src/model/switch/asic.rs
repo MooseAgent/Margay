@@ -7,7 +7,7 @@ use crate::model::directory::Destination;
 use crate::model::packet::{
     Address, Connections, Control, Descriptor, Headers, NOWHERE, Packet, SwitchId,
 };
-use crate::model::port::{Admission, HeldBy, Port};
+use crate::model::port::{Admission, HeldBy, PortView};
 use crate::model::program::{Asic, HeadersOf, Program};
 use crate::model::random::Random;
 use crate::model::routes::Routes;
@@ -106,9 +106,9 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
     }
 
     #[inline(always)]
-    fn port(&mut self, port: u32) -> &Port<S::Shim> {
+    fn port(&mut self, port: u32) -> PortView<'_, S::Shim> {
         self.out.catch_up(self.hardware, port);
-        &self.hardware.ports[port as usize]
+        PortView::new(&self.hardware.ports[port as usize], self.now)
     }
 
     #[inline(always)]

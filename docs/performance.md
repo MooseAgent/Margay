@@ -1,6 +1,6 @@
 # Performance
 
-margay is 1.4x to 36x faster than htsim and 30x to 199x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 24 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 48 ns with 100,000 hosts on 1 thread. On 2 threads it takes 14 and 34 ns. A program written by hand for this one fabric takes 14 to 22 ns. A switch program adds 4 to 25 ns, and a shared buffer 1 to 6 ns. A permutation of 101,306 hosts that send 500 kB each with Ultra Ethernet takes 11.7 s on 1 thread.
+margay is 1.4x to 36x faster than htsim and 42x to 199x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 24 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 48 ns with 100,000 hosts on 1 thread. On 2 threads it takes 14 and 34 ns. A program written by hand for this one fabric takes 14 to 22 ns. A switch program adds 4 to 25 ns, and a shared buffer 1 to 6 ns. A permutation of 101,306 hosts that send 500 kB each with Ultra Ethernet takes 11.7 s on 1 thread.
 
 ## Method
 
@@ -31,7 +31,7 @@ The table shows the largest scenario of each reproduction. Both simulators run t
 | [ConWeave](../reproductions/conweave-2023/README.md) | 128 hosts at 80% load for 5 ms | ns-3 | 182 s | 3.4 s | 53x | 42x to 113x |
 | [Reverie](../reproductions/reverie-2024/README.md) | 256 hosts at 60% load for 50 ms | ns-3 | 307 s | 5.2 s | 59x | 59x |
 | [BFC](../reproductions/bfc-2022/README.md) | 128 hosts at 60% load for 4 ms | ns-3 | 116 s | 1.4 s | 83x | 55x to 83x |
-| [InfiniFlow](../reproductions/infiniflow-2026/README.md) | 1,024 hosts, 36,317 flows in 1 ms | ns-3 | 235 s | 7.9 s | 30x | 30x |
+| [InfiniFlow](../reproductions/infiniflow-2026/README.md) | 1,024 hosts, 36,317 flows in 1 ms | ns-3 | 235 s | 5.5 s | 43x | 43x |
 | [ABM](../reproductions/abm-2022/README.md) | 64 hosts at 40% load for 300 ms | ns-3 | 142 s | 1.0 s | 137x | 137x to 156x |
 | [CONGA](../reproductions/conga-2014/README.md) | 32 hosts at 70% load for 300 ms | ns-3 | 122 s | 1.6 s | 75x | 61x to 75x |
 | [DCTCP](../reproductions/dctcp-2010/README.md) | 40 flows for 1 s at 10 Gb/s | ns-3.49 | 13.8 s | 0.13 s | 103x | 103x |
@@ -74,7 +74,24 @@ The table shows `examples/ue_1_1.rs` with NSCC on a three-tier fat tree at 100 G
 | 65,536 | 5,120 | 7.4 s | 4.8 s | 1.3 GiB |
 | 101,306 | 6,845 | 11.7 s | 7.4 s | 2.3 GiB |
 
-uet-htsim takes 2.1 s and 113 MiB for the first row, and 32.6 s and 1.8 GiB for the second. We have measured up to 2 threads.
+uet-htsim takes 2.1 s and 113 MiB for the first row, and 32.6 s and 1.8 GiB for the second.
+
+Faster links cost less, because a port has more packets per pass. The traffic of the second row takes half the time at 800 Gb/s.
+
+### Threads
+
+Our VM has 2 cores, so these times are from runners of GitHub with 4 cores (Arm Neoverse-N2, 1 MiB of L2 per core). They are the medians of 3 runners, each with the least of 7 runs. Leaf-spine is `benches/clos.rs`, in ns per packet-hop, and Ultra Ethernet is `examples/ue_1_1.rs` at 400 Gb/s, in seconds for the whole program.
+
+| Network and traffic | 1 thread | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| leaf-spine, 256 hosts | 29 ns | 17 ns | 14 ns | 10 ns |
+| leaf-spine, 2,048 hosts | 34 ns | 18 ns | 13 ns | 9.8 ns |
+| leaf-spine, 8,192 hosts | 35 ns | 23 ns | 16 ns | 12 ns |
+| Ultra Ethernet, 1,024 hosts, 8 MB each | 0.86 s | 0.49 s | 0.37 s | 0.25 s |
+| Ultra Ethernet, 8,192 hosts, 2 MB each | 1.67 s | 1.00 s | 0.76 s | 0.59 s |
+| the same network, 4 MB from each of the first 2,048 hosts to another of them | 0.91 s | 0.53 s | 0.45 s | 0.31 s |
+
+4 threads are 2.8x to 3.5x as fast as 1. The rest goes to headers that are copied between threads, and in small networks to waiting for the last thread. The last row has all its traffic in one corner of the network, as with a job on neighboring racks. We have no measurements with more than 4 threads.
 
 ## The floor
 
@@ -105,13 +122,13 @@ margay takes 1.5x to 1.9x the time. Of its instructions the kernel executes 40%,
 | hear of every packet that leaves its queue | 43 | 46 |
 | share a buffer by dynamic thresholds | 24 | 25 |
 | the same with PFC | 29 | 29 |
-| credit-based flow control | 159 | 252 |
+| credit-based flow control | 115 | 155 |
 
 A program handles its events in order of time, and each port does its own work by itself, up to the time at which the program reads it. So a program pays for the ports that it reads. If it hears of every packet that leaves its queue, as BFC does, the switch does everything in one order.
 
 A shared buffer costs little while none of its thresholds can be reached in a visit. The switch makes sure of that with a bound on the bytes that come, and goes through the visit in one order if it cannot.
 
-With credits each packet-hop brings a CF_Update back, and a pass is as long as 2 of them take on a cable of 2 m, there and back: 120 ns if each end takes 50 ns to count credits. If that takes no time, a pass is 20 ns long with 1 or 2 events for each node, the switch goes through it in one order, and a packet-hop takes 244 ns with 256 hosts.
+With credits each packet-hop brings a CF_Update back, and a pass is as long as 2 of them take on a cable of 2 m, there and back: 120 ns if each end takes 50 ns to count credits. If that takes no time, a pass is 20 ns long with 1 or 2 events for each node, and a packet-hop takes 220 ns with 256 hosts.
 
 ## Short cycles
 

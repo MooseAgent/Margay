@@ -131,34 +131,6 @@ impl Kinds {
             self.by_kind[kind].keys.clear();
         }
     }
-
-    /// puts each kind in order. returns the last key
-    #[inline(always)]
-    fn sort(&mut self) -> u64 {
-        let last = ones(self.kinds).map(|kind| {
-            let keys = &mut self.by_kind[kind].keys;
-            if keys.len() > 1 {
-                keys.sort_unstable();
-            }
-            keys.last().map_or(0, |key| key.0)
-        });
-        last.max().unwrap_or(0)
-    }
-
-    /// puts all kinds together in order, as the first of them
-    #[inline(never)]
-    fn merge(&mut self) {
-        let first = self.kinds.trailing_zeros() as usize % KINDS;
-        let (before, others) = self.by_kind.split_at_mut(first + 1);
-        let KeyList { keys, size } = &mut before[first];
-        for kind in ones(self.kinds & self.kinds.wrapping_sub(1)) {
-            let other = &mut others[kind - first - 1];
-            keys.append(&mut other.keys);
-            *size += std::mem::take(&mut other.size);
-        }
-        keys.sort_unstable();
-        self.kinds = 1 << first;
-    }
 }
 
 impl Order {
@@ -219,6 +191,21 @@ pub struct Place(u32);
 impl Key {
     /// later than any message
     pub const NEVER: Key = Key(u64::MAX);
+
+    /// messages with lesser keys come less than so many ps after `Group::base`
+    #[inline(always)]
+    pub(crate) fn at(after: u64) -> Key {
+        match after >> 32 {
+            0 => Key(after << 32),
+            _ => Key::NEVER,
+        }
+    }
+
+    /// no message has a key between the two
+    #[inline(always)]
+    pub(crate) fn next(self) -> Key {
+        Key(self.0.saturating_add(1))
+    }
 
     #[inline(always)]
     pub fn place(self) -> Place {
@@ -337,92 +324,6 @@ impl<M: Copy> Group<'_, M> {
         }
         all.sort_unstable();
         self.kinds = 1 << first;
-    }
-}
-
-/// the messages of all groups that a node has made with `Inbox::group_by`
-pub struct Groups<'a, M> {
-    groups: &'a mut [Kinds],
-    nonempty: &'a mut [u64],
-    items: &'a mut [Item<M>],
-    base: u64,
-    codes: Codes,
-}
-
-impl<M: Copy> Groups<'_, M> {
-    /// the groups that have messages, by number
-    pub fn nonempty(&self) -> impl Iterator<Item = u32> {
-        let words = (0..).zip(self.nonempty.iter());
-        words.flat_map(|(word, bits)| ones(*bits).map(move |bit| (word * 64 + bit) as u32))
-    }
-
-    /// `Group::kinds`
-    #[inline(always)]
-    pub fn kinds(&self, group: u32) -> u64 {
-        self.groups[group as usize].kinds
-    }
-
-    /// what `Bucket::size` adds up to for one kind
-    #[inline(always)]
-    pub fn size(&self, group: u32, kind: usize) -> u64 {
-        self.groups[group as usize].by_kind[kind].size
-    }
-
-    /// `Group::keys`
-    #[inline(always)]
-    pub fn keys(&self, group: u32, kind: usize) -> &[Key] {
-        &self.groups[group as usize].by_kind[kind].keys
-    }
-
-    /// `Group::time`
-    #[inline(always)]
-    pub fn time(&self, key: Key) -> Time {
-        Time::from_ps(self.base + key.after())
-    }
-
-    /// `Group::message`
-    #[inline(always)]
-    pub fn message(&self, place: Place) -> (&M, Option<Slot>) {
-        let item = &self.items[place.index()];
-        (&item.message, item.body)
-    }
-
-    /// `Group::from`
-    #[inline(always)]
-    pub fn from(&self, place: Place) -> InEdge {
-        self.codes.edge(self.items[place.index()].code)
-    }
-
-    /// puts all kinds of a group together, for `rest`
-    pub fn merge(&mut self, group: u32) {
-        self.groups[group as usize].merge();
-    }
-
-    /// the messages of such a group from number `first` on
-    #[inline(always)]
-    pub fn rest(&mut self, group: u32, first: usize) -> SortedGroup<'_, M> {
-        let Kinds { kinds, by_kind } = &self.groups[group as usize];
-        let keys = &by_kind[kinds.trailing_zeros() as usize % KINDS].keys;
-        SortedGroup {
-            keys: keys.get(first..).unwrap_or_default(),
-            items: self.items,
-            base: self.base,
-            codes: self.codes,
-        }
-    }
-
-    /// all are dealt with
-    pub fn clear(self) {
-        for (word, bits) in (0..).zip(self.nonempty.iter_mut()) {
-            for group in ones(std::mem::take(bits)).map(|bit| word * 64 + bit) {
-                let group = &mut self.groups[group];
-                for kind in ones(std::mem::take(&mut group.kinds)) {
-                    let KeyList { keys, size } = &mut group.by_kind[kind];
-                    keys.clear();
-                    *size = 0;
-                }
-            }
-        }
     }
 }
 
@@ -728,33 +629,6 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     pub fn assign(&mut self, key: Key, bucket: Bucket) {
         self.order.assign(key, bucket);
         self.order.grouped += 1;
-    }
-
-    /// all groups at once, each kind in order, after `group_by`. for a node that goes through them
-    /// several times in a visit
-    #[inline(always)]
-    pub fn groups(&mut self) -> Groups<'_, M> {
-        self.order.clear();
-        let Order {
-            groups,
-            nonempty,
-            last,
-            grouped,
-            ..
-        } = &mut *self.order;
-        *grouped = 0;
-        for (word, bits) in (0..).zip(nonempty.iter()) {
-            for group in ones(*bits).map(|bit| word * 64 + bit) {
-                *last = groups[group].sort().max(*last);
-            }
-        }
-        Groups {
-            groups,
-            nonempty,
-            items: self.items,
-            base: self.base,
-            codes: self.codes,
-        }
     }
 
     /// what is in a group by now, and is no longer after that

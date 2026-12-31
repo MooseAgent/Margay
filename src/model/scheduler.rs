@@ -17,7 +17,7 @@ pub struct Shaper {
 #[derive(Clone)]
 pub(super) struct Scheduler {
     drr: Option<Drr>,
-    /// by class
+    /// by class. empty if there are none
     buckets: Box<[Option<Bucket>]>,
     /// bit `c`: someone holds class `c` (`HeldBy`)
     pub(super) paused: u32,
@@ -50,20 +50,32 @@ impl Scheduler {
     /// `None` if strict priority is all there is
     pub(super) fn new(queues: &[Queue]) -> Option<Scheduler> {
         let drr = Drr::new(queues);
-        if drr.is_none() && queues.iter().all(|queue| queue.shaper.is_none()) {
-            return None;
-        }
         let bucket = |queue: &Queue| {
             queue.shaper.map(|shaper| Bucket {
                 shaper,
                 full_at: Time::ZERO,
             })
         };
+        let buckets = match queues.iter().all(|queue| queue.shaper.is_none()) {
+            true if drr.is_none() => return None,
+            true => Box::default(),
+            false => queues.iter().map(bucket).collect(),
+        };
         Some(Scheduler {
             drr,
-            buckets: queues.iter().map(bucket).collect(),
+            buckets,
             paused: 0,
         })
+    }
+
+    #[inline(always)]
+    pub(super) fn has_shapers(&self) -> bool {
+        !self.buckets.is_empty()
+    }
+
+    /// if no class has a shaper
+    pub(super) fn turns(&mut self) -> Option<&mut Drr> {
+        self.drr.as_mut().filter(|_| self.buckets.is_empty())
     }
 
     /// classes with a bucket, one bit each
@@ -83,7 +95,10 @@ impl Scheduler {
         first: impl Fn(usize) -> u32,
     ) -> Option<usize> {
         let mut ready = waiting & !held;
-        let mut behind = waiting & held & !self.paused;
+        let mut behind = match self.has_shapers() {
+            true => waiting & held & !self.paused,
+            false => 0,
+        };
         while behind != 0 {
             let class = behind.trailing_zeros();
             behind &= behind - 1;
@@ -98,7 +113,7 @@ impl Scheduler {
             Some(drr) => drr.pick(ready, &first),
             None => ready.trailing_zeros() as usize,
         };
-        if let Some(bucket) = &mut self.buckets[class] {
+        if let Some(Some(bucket)) = self.buckets.get_mut(class) {
             bucket.take(now, first(class));
         }
         Some(class)
@@ -106,7 +121,7 @@ impl Scheduler {
 
     /// whether a packet goes at once that finds the port idle and its class empty
     pub(super) fn passes(&mut self, now: Time, class: usize, bytes: u32) -> bool {
-        let Some(bucket) = &mut self.buckets[class] else {
+        let Some(Some(bucket)) = self.buckets.get_mut(class) else {
             return false;
         };
         let passes = self.paused >> class & 1 == 0 && bucket.holds(bytes) <= now;
@@ -117,8 +132,16 @@ impl Scheduler {
     }
 
     /// when the first of the packets that wait for their buckets may go. `first` as in `pick`
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn next(&self, first: impl Fn(usize) -> Option<u32>) -> Option<Time> {
+        match self.has_shapers() {
+            true => self.next_shaped(first),
+            false => None,
+        }
+    }
+
+    #[inline(never)]
+    fn next_shaped(&self, first: impl Fn(usize) -> Option<u32>) -> Option<Time> {
         let holds = |(class, bucket): (usize, &Option<Bucket>)| {
             let bucket = (bucket.as_ref()).filter(|_| self.paused >> class & 1 == 0)?;
             first(class).map(|bytes| bucket.holds(bytes))

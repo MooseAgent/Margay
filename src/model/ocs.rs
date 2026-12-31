@@ -8,6 +8,7 @@ use super::{Input, Loss, Wire};
 use crate::kernel::{
     Delivery, Duration, Effects, Handler, Inbox, OutEdge, Outbox, Slot, Time, Timers, handle,
 };
+use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::marker::PhantomData;
 
@@ -95,6 +96,54 @@ pub struct RotorSchedule {
 }
 
 impl RotorSchedule {
+    /// matchings of `ports` ports that join each pair of them once, in random order. there are as
+    /// many as ports, and in one of them a port has no peer. for `RotorSchedule::matchings`, a part
+    /// for each rotor switch
+    pub fn disjoint_matchings(ports: u32, random: &mut Random) -> Vec<Vec<Option<u32>>> {
+        // a port that would be its own peer has none
+        let mut matchings: Vec<Vec<u32>> = (0..ports)
+            .map(|sum| {
+                (0..ports)
+                    .map(|port| (sum + ports - port) % ports)
+                    .collect()
+            })
+            .collect();
+        // the pairs of two matchings form cycles. each cycle can change its pairs over
+        let mut below = |n: u32| random.below(n.into()) as u32;
+        for _ in 0..u64::from(ports) * u64::from(ports) {
+            let (a, b) = (below(ports) as usize, below(ports) as usize);
+            let start = below(ports);
+            if a == b {
+                continue;
+            }
+            let mut cycle = BTreeSet::from([start]);
+            let mut ends = vec![start];
+            while let Some(port) = ends.pop() {
+                for matching in [a, b] {
+                    let peer = matchings[matching][port as usize];
+                    if cycle.insert(peer) {
+                        ends.push(peer);
+                    }
+                }
+            }
+            for port in cycle {
+                let port = port as usize;
+                let (one, other) = (matchings[a][port], matchings[b][port]);
+                (matchings[a][port], matchings[b][port]) = (other, one);
+            }
+        }
+        for left in (1..ports).rev() {
+            matchings.swap(left as usize, below(left + 1) as usize);
+        }
+        let peers = |matching: Vec<u32>| {
+            let peers = (0..).zip(matching);
+            peers
+                .map(|(port, peer)| (peer != port).then_some(peer))
+                .collect()
+        };
+        matchings.into_iter().map(peers).collect()
+    }
+
     /// which matching holds at `time`, and since when, or `first` less one slot
     pub(super) fn at(&self, time: Time) -> (usize, Duration) {
         let (time, first, slot) = (time.as_ps(), self.first.as_ps(), self.slot.as_ps());
@@ -121,8 +170,10 @@ pub(super) struct Uplink {
     /// as in `RotorSchedule`
     pub first: Time,
     pub slot: Duration,
-    /// how long after the start of a slot its circuit is there
+    /// how long after the start of a slot its circuit is there, and how long before the end of it
+    /// it is not used any more
     pub dark: Duration,
+    pub early: Duration,
     /// by matching: the switch at the far end
     pub peers: Vec<Option<SwitchId>>,
 }
@@ -159,8 +210,18 @@ impl CircuitSchedule {
                 0 => Time::ZERO,
                 _ => uplink.first + uplink.slot * (slot - 1) + uplink.dark,
             },
-            until: uplink.first + uplink.slot * slot,
+            until: Time::from_ps(
+                (uplink.first + uplink.slot * slot)
+                    .as_ps()
+                    .saturating_sub(uplink.early.as_ps()),
+            ),
         }
+    }
+
+    /// the one after it
+    pub fn next(&self, switch: SwitchId, uplink: u32, now: Time) -> Circuit {
+        let slot = self.uplinks[switch.0 as usize][uplink as usize].slot;
+        self.circuit(switch, uplink, now + slot)
     }
 }
 

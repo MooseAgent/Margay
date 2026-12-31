@@ -124,8 +124,8 @@ impl Ran {
         self.trace.iter().filter_map(received).collect()
     }
 
-    /// what host 1 has of the flow from host 0
-    fn arrived(&self) -> open_loop::Received {
+    /// what host 1 has of the flow from host 0, if that is not complete
+    fn arrived(&self) -> Option<open_loop::Received> {
         let host = self.run.node(self.hosts[1]).host().unwrap();
         host.transport().received(HostId(0), 0)
     }
@@ -164,11 +164,11 @@ fn whole(took: Duration) -> Vec<(Time, HostId, u32, Duration)> {
 }
 
 /// `packets` of a flow, the latest of them after `took`
-fn arrived(packets: u64, took: Duration) -> open_loop::Received {
+fn arrived(packets: u64, took: Duration) -> Option<open_loop::Received> {
     let mut arrived = open_loop::Received::default();
     (arrived.bytes, arrived.packets) = (packets * PAYLOAD, packets);
     arrived.latest = Time::ZERO + took;
-    arrived
+    Some(arrived)
 }
 
 /// two switches connected by a circuit that is made again every `period` packet times from the
@@ -239,10 +239,7 @@ fn a_port_that_holds_while_dark_loses_nothing() {
     fabric.send(0, 1, 9_000);
     let ran = fabric.run();
     let took = SLOT * 9_999 + FIRST + ONWARD;
-    assert_eq!(
-        (ran.arrived(), ran.received()),
-        (arrived(9_000, took), whole(took))
-    );
+    assert_eq!((ran.arrived(), ran.received()), (None, whole(took)));
     assert_eq!(ran.counters().1, 0);
     ran.conserves();
 }
@@ -463,7 +460,7 @@ fn a_packet_can_be_lost_on_both_fibers_of_its_circuit() {
         assert_eq!(ran.counters(), (12 - sent, 0, 6 - sent));
         let host = ran.run.node(ran.hosts[to]).host().unwrap();
         let received = host.transport().received(HostId(from as u32), 0);
-        assert_eq!(received.packets, 6);
+        assert_eq!(received.unwrap().packets, 6);
     }
 }
 

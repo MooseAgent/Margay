@@ -12,10 +12,12 @@ pub fn nearest(carried: u32, known: u64) -> u64 {
 /// after it
 #[derive(Clone, Default, Debug)]
 pub struct PsnSet {
-    next: u64,
-    /// bit `b`: PSN `64 * (next / 64) + b`. the others go to the heap, and a set seldom has any
-    first: u64,
-    /// the words after it. the last is not zero
+    /// a multiple of 64, up to `next` and less than 64 below it
+    base: u64,
+    /// bit `b` of word `w`: PSN `base + 64 * w + b`. packets that several paths reorder fall into
+    /// these two. the others go to the heap, and a set seldom has any
+    near: [u64; 2],
+    /// the words after them. the last is not zero
     others: VecDeque<u64>,
 }
 
@@ -23,23 +25,29 @@ impl PsnSet {
     /// all before `next`
     pub fn before(next: u64) -> PsnSet {
         PsnSet {
-            next,
-            first: (1 << (next % 64)) - 1,
+            base: next / 64 * 64,
+            near: [(1 << (next % 64)) - 1, 0],
             others: VecDeque::new(),
         }
     }
 
     /// the lowest PSN not in the set
+    #[inline(always)]
     pub fn next(&self) -> u64 {
-        self.next
+        self.base + u64::from(self.near[0].trailing_ones())
+    }
+
+    pub fn len(&self) -> u64 {
+        let words = self.near.iter().chain(&self.others);
+        self.base + words.map(|word| u64::from(word.count_ones())).sum::<u64>()
     }
 
     /// PSNs `64 * at` to `64 * at + 63`, lowest bit first
     pub fn word(&self, at: u64) -> u64 {
-        match at.checked_sub(self.next / 64) {
+        match at.checked_sub(self.base / 64) {
             None => u64::MAX,
-            Some(0) => self.first,
-            Some(above) => (self.others.get(above as usize - 1)).map_or(0, |word| *word),
+            Some(near @ 0..2) => self.near[near as usize],
+            Some(above) => (self.others.get(above as usize - 2)).map_or(0, |word| *word),
         }
     }
 
@@ -48,52 +56,70 @@ impl PsnSet {
     }
 
     /// false if it was in the set
+    #[inline(always)]
     pub fn insert(&mut self, psn: impl Into<u64>) -> bool {
         let psn = psn.into();
+        let above = psn.wrapping_sub(self.base);
+        let Some(word) = self.near.get_mut((above / 64) as usize) else {
+            return self.insert_far(psn);
+        };
+        let (before, bit) = (*word, 1 << (above % 64));
+        *word = before | bit;
+        if self.near[0] == u64::MAX {
+            self.advance();
+        }
+        before & bit == 0
+    }
+
+    #[cold]
+    fn insert_far(&mut self, psn: u64) -> bool {
         if self.has(psn) {
             return false;
         }
-        let above = (psn / 64 - self.next / 64) as usize;
-        if above == 0 {
-            self.first |= 1 << (psn % 64);
-        } else {
-            if self.others.len() < above {
-                self.others.resize(above, 0);
-            }
-            self.others[above - 1] |= 1 << (psn % 64);
+        let above = (psn - self.base) as usize / 64 - 2;
+        if self.others.len() <= above {
+            self.others.resize(above + 1, 0);
         }
-        if psn == self.next {
-            while self.first == u64::MAX {
-                self.first = self.others.pop_front().unwrap_or(0);
-                self.next = (self.next / 64 + 1) * 64;
-            }
-            self.next = self.next / 64 * 64 + u64::from(self.first.trailing_ones());
-        }
+        self.others[above] |= 1 << (psn % 64);
         true
+    }
+
+    /// over the words that are full
+    #[inline(never)]
+    fn advance(&mut self) {
+        while self.near[0] == u64::MAX {
+            self.near = [self.near[1], self.others.pop_front().unwrap_or(0)];
+            self.base += 64;
+        }
     }
 
     /// of the packets of a flow: the first from `from` on that is not in the set, or, with none
     /// below `end`, the lowest
     pub fn missing(&self, from: u32, end: u32) -> u32 {
-        let from = u64::from(from).max(self.next);
+        let from = u64::from(from).max(self.next());
         let missing = (from..end.into()).find(|psn| !self.has(*psn));
-        missing.unwrap_or(self.next) as u32
+        missing.unwrap_or(self.next()) as u32
     }
 
     /// one past the highest PSN in the set
     pub fn end(&self) -> u64 {
-        let last = self.others.back().unwrap_or(&self.first);
-        self.last_word() * 64 + u64::from(u64::BITS - last.leading_zeros())
+        let last = self.last_word();
+        last * 64 + u64::from(u64::BITS - self.word(last).leading_zeros())
     }
 
     /// the word with the highest PSN in the set
     pub fn last_word(&self) -> u64 {
-        self.next / 64 + self.others.len() as u64
+        let above = match self.others.len() as u64 {
+            0 => u64::from(self.near[1] != 0),
+            others => 1 + others,
+        };
+        self.base / 64 + above
     }
 
     /// a PSN is missing below the highest
     pub fn has_gaps(&self) -> bool {
-        !self.others.is_empty() || self.first & (self.first + 1) != 0
+        let [first, second] = self.near;
+        !self.others.is_empty() || second != 0 || first & (first + 1) != 0
     }
 }
 
@@ -125,6 +151,7 @@ mod tests {
                 assert_eq!(set.next(), next);
                 assert_eq!(set.has_gaps(), highest > next);
                 assert_eq!(set.end(), highest + 1);
+                assert_eq!(set.len(), start + plain.len() as u64);
                 assert_eq!(set.last_word(), highest.max(next) / 64);
                 assert!((start..start + 400).all(|psn| set.has(psn) == plain.contains(&psn)));
                 if start == 0 {

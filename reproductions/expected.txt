@@ -329,14 +329,14 @@ up to 3 kB     303 flows: slowdown   1.06 on average, 95%   1.03, 99%   1.04
  to 300 kB      77 flows: slowdown   2.01 on average, 95%   1.84, 99%   2.20
    to 3 MB      36 flows: slowdown   1.62 on average, 95%   2.68, 99%   2.75
      above       5 flows: slowdown   1.45 on average, 95%   1.91, 99%   1.91
-    incast     100 flows: slowdown  55.06 on average, 95%  66.27, 99%  66.44
+    incast     100 flows: slowdown  55.13 on average, 95%  66.30, 99%  66.44
 0 packets lost, 1.9 MB at most in a switch
-up to 3 kB     303 flows: slowdown   1.05 on average, 95%   1.03, 99%   1.05
+up to 3 kB     303 flows: slowdown   1.05 on average, 95%   1.04, 99%   1.05
   to 30 kB       8 flows: slowdown   1.03 on average, 95%   1.07, 99%   1.07
- to 300 kB      77 flows: slowdown   1.52 on average, 95%   1.85, 99%   2.06
-   to 3 MB      36 flows: slowdown   1.63 on average, 95%   2.88, 99%   2.92
+ to 300 kB      77 flows: slowdown   1.52 on average, 95%   1.85, 99%   2.01
+   to 3 MB      36 flows: slowdown   1.63 on average, 95%   2.75, 99%   2.83
      above       5 flows: slowdown   1.46 on average, 95%   1.91, 99%   1.91
-    incast     100 flows: slowdown  54.93 on average, 95%  66.17, 99%  66.51
+    incast     100 flows: slowdown  54.97 on average, 95%  66.19, 99%  66.44
 0 packets lost, 6.3 MB at most in a switch
 up to 3 kB     303 flows: slowdown   7.18 on average, 95%  39.30, 99%  65.86
   to 30 kB       8 flows: slowdown   1.27 on average, 95%   1.84, 99%   1.84
@@ -351,11 +351,11 @@ $ infiniflow_2026 victim fc=pfc
 0 3 10001 5000000 1681898
 1 2 10000 45000000 5031088
 $ infiniflow_2026 victim lanes=2
-7 3 10003 5000000 1692917
-6 3 10002 5000000 1693171
-8 3 10004 5000000 1693255
-0 3 10001 5000000 1694682
-1 2 10000 45000000 4230151
+7 3 10003 5000000 1692891
+6 3 10002 5000000 1693143
+8 3 10004 5000000 1693226
+0 3 10001 5000000 1694650
+1 2 10000 45000000 4230141
 $ infiniflow_2026 victim fc=infiniflow lanes=2
 6 3 10002 5000000 1728176
 7 3 10003 5000000 1728263
@@ -377,7 +377,7 @@ to 1 MB: 227 2.28 4.8
 size flows mean p99
 all: 300 1.69 3.4
 to 10 kB: 8 1.04 1.2
-to 100 kB: 65 1.48 3.4
+to 100 kB: 65 1.49 3.4
 to 1 MB: 227 1.77 3.2
 size flows mean p99
 all: 300 1.56 3.2
@@ -484,6 +484,22 @@ $ negotiator_2024 ms=1
 FCT 15.9 us at the 99th percentile, 6.0 us on average: 4.3 and 1.6 epochs. goodput 65.0%, 63.3% of grants accepted, 48025 flows
 $ negotiator_2024 fabric=thin-clos ms=1 pb=0 pq=0
 FCT 125.3 us at the 99th percentile, 17.4 us on average: 34.2 and 4.8 epochs. goodput 50.7%, 70.2% of grants accepted, 48025 flows
+$ ucmp_2024 scheme=paths
+opera: 1.00 paths of 3.11 hops in a group, 0.0% have more than 1 and 0.0% more than 5. a byte takes 3.11 hops, and 3.11 with aging
+ksp: 1.00 paths of 2.80 hops in a group, 0.0% have more than 1 and 0.0% more than 5. a byte takes 2.81 hops, and 2.81 with aging
+ucmp: 4.01 paths of 2.38 hops in a group, 94.4% have more than 1 and 18.5% more than 5. a byte takes 1.56 hops, and 1.95 with aging
+$ ucmp_2024 ms=1 drain=10
+from 0 kB: 1033 of 1033 flows, FCT median 10.3 us, mean 12.7, 99th percentile 45.3
+from 100 kB: 279 of 279 flows, FCT median 66.3 us, mean 86.1, 99th percentile 263.4
+from 1000 kB: 515 of 515 flows, FCT median 917.0 us, mean 1358.0, 99th percentile 6019.6
+from 15000 kB: 12 of 34 flows, FCT median 8068.6 us, mean 7756.2, 99th percentile 9480.4
+bandwidth efficiency 0.479, 2.38% of packets diverted, 3.09% rerouted, 87089 trimmed, 0 dropped, 29399150 events
+$ ucmp_2024 ms=1 drain=10 transport=dctcp sizes=known
+from 0 kB: 1033 of 1033 flows, FCT median 13.0 us, mean 24.3, 99th percentile 119.9
+from 100 kB: 279 of 279 flows, FCT median 78.4 us, mean 124.3, 99th percentile 595.0
+from 1000 kB: 513 of 515 flows, FCT median 1425.1 us, mean 1970.3, 99th percentile 7827.3
+from 15000 kB: 1 of 34 flows, FCT median 8988.1 us, mean 8988.1, 99th percentile 8988.1
+bandwidth efficiency 0.597, 5.67% of packets diverted, 2.80% rerouted, 0 trimmed, 2546 dropped, 23287228 events
 $ reverie_2024 tcp=60 ms=2 write=flows.txt
 179 pauses, 716 packets dropped, 3 timeouts of TCP
 99th percentile in the buffer of a leaf: 1597 kB of RDMA, 316 kB of TCP
@@ -507,3 +523,18 @@ TCP, from 1 MB              34    1.48    1.82    5.45
 $ printf 'num_ranks 2\nrank 0 {\nl1: calc 1000\nl2: send 8b to 1 tag 0\nl2 requires l1\n}\nrank 1 {\nl1: recv 8b from 0 tag 0\nl2: calc 500\nl2 requires l1\n}\n' >two.goal; atlahs_2025 two.goal
 Host 0: 2500
 Host 1: 7000
+$ swing_2024 8x8 swing bytes=32,32768 variant=latency
+32 bytes: 7.113 us, 0.04 Gb/s
+32768 bytes: 8.065 us, 32.50 Gb/s
+$ swing_2024 8x8 swing bytes=524288,8388608
+524288 bytes: 19.325 us, 217.04 Gb/s
+8388608 bytes: 102.250 us, 656.32 Gb/s
+$ swing_2024 8x8 swing bytes=8388608 channels=1
+8388608 bytes: 101.363 us, 662.07 Gb/s
+$ for algorithm in doubling mirrored bucket rings; do swing_2024 8x8 $algorithm bytes=524288; done
+524288 bytes: 39.368 us, 106.54 Gb/s
+524288 bytes: 22.812 us, 183.87 Gb/s
+524288 bytes: 30.648 us, 136.86 Gb/s
+524288 bytes: 119.851 us, 35.00 Gb/s
+$ swing_2024 4x4x4 bucket bytes=524288
+524288 bytes: 19.886 us, 210.91 Gb/s

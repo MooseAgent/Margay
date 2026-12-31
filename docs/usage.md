@@ -4,7 +4,7 @@ This page shows how to build a network, give it traffic, run it, and add a proto
 
 ## Networks
 
-A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
+A `Network` is a list of switches, hosts and links. `LeafSpine`, `FatTree` and `Torus` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. On a torus the program `DimensionOrder` takes a packet around the rings of one dimension after the other, with 2 virtual channels against deadlock. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
 
 ```rust
 let tor = network.switch(Duration::from_ns(250));
@@ -18,7 +18,19 @@ A host can have more ports, in the same network or in another, and a fiber to an
 ```rust
 let nic = network.unattached_host(transport, ());
 network.attach(nic, tor, ethernet(800, cable(2)), (&queues, &queues))?;
-network.fiber(nic, ocs, ethernet(800, cable(50)), &queues, lock)?;
+let ocs = network.ocs(opus_2026::RECONFIGURATION);
+network.fiber(nic, ocs, ethernet(800, cable(50)), &queues, opus_2026::LINK_UP)?;
+```
+
+Clocks agree unless you say otherwise. Here each ToR has one that is off by up to 10 ns, and the schedule of the circuits allows for that:
+
+```rust
+network.clock_error(Duration::from_ns(10));
+let schedule = Arc::new(network.routing_schedule(guard)?);
+for tor in tors {
+    let clock = Clock::within(Duration::from_ns(10), &mut random);
+    network.switch_program(tor, Clocked::new(clock, ScheduledRouting(schedule.clone())))?;
+}
 ```
 
 A `Queue` has a size and optionally ECN marking, trimming, a rank order, a place in a round robin or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
@@ -46,7 +58,7 @@ Name the presets in a paper, and every field you changed.
 
 ### Typical hardware
 
-The table shows what was in production or newly standardized at the end of 2026, as read on 25 December 2026.
+The table shows what was in production or newly standardized at the end of 2026, as read in the last week of December 2026.
 
 | Component | Value | Source |
 | --- | --- | --- |
@@ -57,6 +69,8 @@ The table shows what was in production or newly standardized at the end of 2026,
 | Switch capacity | 51.2 Tb/s (Tomahawk 5 and Ultra) to 102.4 Tb/s (Tomahawk 6), as 64 ports of 800 Gb/s or 1.6 Tb/s | [Broadcom](https://www.broadcom.com/company/news/product-releases/63146) |
 | Switch latency | 250 ns first bit to first bit (Tomahawk Ultra). Broadcom calls 600 to 1,000 ns typical for cloud switches | [Broadcom](https://www.broadcom.com/blog/tomahawk-ultra-ethernet-to-the-rescue-for-hpc-and-ai-scale-up) |
 | Shared buffer | 165.2 MB (Tomahawk 5) | [a third party](https://port-buffers.forwardingplane.net/concepts/broadcom-tomahawk5/) |
+| Circuit switch, new circuit | 10 to 20 ms with mirrors (MEMS), and up to 200 ms with its software. Under 300 µs in silicon photonics | [Google](https://arxiv.org/abs/2208.10041), [Opus](https://arxiv.org/html/2602.12521v2), [iPronics](https://manilatimes.net/2025/03/31/tmt-newswire/globenewswire/ipronics-unveils-worlds-first-silicon-photonics-optical-circuit-switch-for-ai-driven-data-centers-optical-network-transformation/2083411) |
+| Link-up of a NIC on a new circuit | 3 to 6 s at 100 Gb/s | [Opus](https://arxiv.org/html/2602.12521v2), [MixNet](https://arxiv.org/abs/2501.03905) |
 
 `cable(meters)` is 5 ns per meter, so a cable in a rack has 5 to 45 ns and a fiber between racks 250 ns to 10 µs. The latency of a host is not a property of the link, but it is modeled as part of the delay toward the host. Hosts that respond later also make a run faster, because the lookahead grows.
 
@@ -82,6 +96,14 @@ let flows = connection_matrix(&std::fs::read_to_string("perm.cm")?)?;
 
 `FlowSizeCdf::new` takes a distribution of your own. Sizes between 2 points of a CDF are interpolated linearly, as in HPCC's generator.
 
+A flow can name its traffic class, so what an application waits for passes the rest:
+
+```rust
+let urgent = Flow { class: Some(1), ..Flow::new(dst, id, 1_000_000) };
+```
+
+With Ultra Ethernet the flows between 2 hosts share a connection, and each class has its own.
+
 `Both` runs 2 transports at a host, and a function says which of them sends a flow. Their packets take turns at the port of the host:
 
 ```rust
@@ -101,6 +123,8 @@ let sent = graph.send(next, 1_000_000, tag);
 graph.requires(sent, computed);
 let received = graph.receive(previous, tag);
 ```
+
+Where several messages from one host have the same tag, the first that is sent goes to the receive that starts first, as in MPI.
 
 `OperationGraph::read_goal` reads such graphs from [GOAL](https://doi.org/10.1109/ICPP.2009.70), the format in which ATLAHS and LogGOPSim have collectives, AI training and MPI programs.
 
@@ -135,6 +159,8 @@ burst.run(end, &mut with)?;
 network.cable_down(at, (tor, 0), until)?;
 network.switch_down(at, spine, until)?;
 network.link_down(at, (host, 0), until, WhileDown::Hold)?;
+// a cable that goes on at half its speed, as with half of its lanes
+network.cable_speed(at, (tor, 0), Speed::gbps(400))?;
 // 1 packet in 1,000 lost at random
 network.link_from((tor, 0))?.loss = LossModel::Bernoulli(u32::MAX / 1_000);
 ```
@@ -189,7 +215,7 @@ Simulators differ in what they count. margay uses these definitions.
 | Queue size | bytes, including the packet on the wire until its last bit has left |
 | ECN marking | never up to Kmin, always above Kmax, and in between with a probability that rises to Pmax. By the queue at enqueue as in DCTCP, or at dequeue as in Ultra Ethernet |
 | Entropy value (EV) | the packet field that ECMP hashes together with the addresses. With source routing it is the number of a path |
-| TTL | 64 at the sending host. Each switch takes 1 off and drops the packet if that leaves 0, so a forwarding loop ends |
+| TTL | 64 at the sending host, and 127 with the open-loop transport. Each switch takes 1 off and drops the packet if that leaves 0, so a forwarding loop ends |
 | Plane | one of several parallel fabrics that share only the hosts |
 
 ## Compatibility

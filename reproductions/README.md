@@ -24,7 +24,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | the paper, 54 hosts | IRN beats RoCEv2 with PFC by 2.7x to 3.7x at 70% load, and by 2.8x to 3.7x in the paper |
 | [Bolt](bolt-2023/README.md), NSDI 2023 | the paper, 5,000:1 incast | 99th percentile queueing delay 51% below that of HPCC, and 41% in the paper |
 | | the paper, 2 flows | after a flow ends the other fills the link in 8 µs under Bolt and 16 µs under HPCC, and in 1 and 20 µs in the paper |
-| [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap or are less than 2% apart |
+| [BFC](bfc-2022/README.md), NSDI 2022 | the authors' ns-3, 128 hosts | mean FCT slowdown within 1% for flows up to 300 kB without incast. With incast the ranges over 3 sets of flows overlap |
 | | the paper | 99th percentile FCT of short flows under HPCC 6x to 9x that under BFC with incast, and 5x to 30x in the paper |
 | [InfiniFlow](infiniflow-2026/README.md), SIGCOMM 2026, with credit-based flow control and PFC | the authors' ns-3, 1,024 hosts | mean FCT slowdown within 2% for each |
 | | the paper, 1,024 hosts | mean FCT slowdown within 3% in the 6 cases of Table 1 |
@@ -69,6 +69,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [Opera](opera-2020/README.md), NSDI 2020 | the authors' simulator, 648 hosts | median FCT within 2%, mean within 3% at 1%, 5% and 10% load |
 | | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
+| [UCMP](ucmp-2024/README.md), SIGCOMM 2024 | the paper, 108 ToRs | the same share of ToR pairs with more than 1 path, paths with 2.38 hops and 2.32 in the paper, bandwidth efficiency of the paths 0.64 and 0.63. In runs 0.57 to 0.58 |
 | [NegotiaToR](negotiator-2024/README.md), SIGCOMM 2024 | the paper, 128 ToRs | 99th percentile FCT of short flows within 6% at 10% to 75% load, and 9% to 11% lower at 100%. Goodput within 1.2 points |
 | [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 22% more throughput than CUBIC, and 24% on the testbed |
 | [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.92x the circuit utilization of CUBIC, and 1.91x on the testbed |
@@ -79,6 +80,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [GOAL schedules](atlahs-2025/README.md), as in ATLAHS, SC 2025 | LogGOPSim, 17 collectives and 2,000 random schedules | every rank ends at the same ns |
+| [Swing](swing-2024/README.md), NSDI 2024 | the authors' published output of SST, tori of 64 to 4,096 hosts | goodput of all-reduces of 32 B to 512 MiB within 2% to 3% on average. Swing gains up to 3.2x over other algorithms on 128x8, and 3.1x in SST |
 
 ## TCP
 

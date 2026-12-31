@@ -195,8 +195,7 @@ impl InfiniFlow {
         if at.busy {
             return;
         }
-        let now = asic.now();
-        if !asic.port(port).is_idle(now) {
+        if !asic.port(port).is_idle() {
             at.busy = true;
             return asic.notify_idle(port);
         }

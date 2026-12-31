@@ -1,14 +1,14 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
 use super::app::{Application, Host, ReceivedFlow};
-use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf, after};
+use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
 use super::packet::{Address, CONTROL, Connections, Control, Fields, Frame, Headers, Packet};
 use super::port::{Admission, HeldBy, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::{Device, Input, InputOf, Loss, Record, RecordOf, Wire};
-use crate::kernel::{Delivery, Duration, Effects, InboxOf, OutboxOf, Time, Timers};
+use crate::kernel::{Delivery, Duration, Effects, InboxOf, Outbox, OutboxOf, Time, Timers};
 use std::convert::Infallible;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -59,7 +59,7 @@ impl Flow {
         );
     }
 
-    /// packets it takes at `mss` payload bytes each
+    /// packets it takes at `mss` payload bytes each. panics if they are too many to count
     pub(super) fn packets(&self, mss: u32) -> u32 {
         let packets = self.size.div_ceil(mss.into());
         u32::try_from(packets).unwrap_or_else(|_| {
@@ -220,7 +220,7 @@ struct LinkLayer<G> {
     id: HostId,
     ports: Ports<G>,
     credits: Option<Box<Credits>>,
-    /// nothing comes after this before the credits have caught up, or the visit has ended
+    /// nothing comes after this before a CC_Update has left, or the visit has ended
     limit: Time,
     directory: Arc<Directory>,
     /// what the transport told the application in the call being handled
@@ -427,7 +427,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
         let HostNode { stack, timers } = self;
         out.bodies.fetch(inbox);
         inbox.sort();
-        stack.link.limit = inbox.until().min(stack.link.credits_due());
+        stack.link.limit = inbox.until().min(stack.link.cc_update());
         // as `kernel::handle`, with the ports ahead of the timers
         loop {
             let (port, due) = stack.link.ports.due();
@@ -435,14 +435,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
             let now = input.min(message).min(due).min(timer);
             if now > stack.link.limit || out.has_violation() {
                 let until = inbox.until();
-                // what was due may be so later
-                if stack
-                    .link
-                    .catch_up(now, until, &mut Effects::new(now, timers, out))
-                {
+                let cc_update = stack.link.cc_update();
+                if cc_update < now && cc_update <= until {
+                    let effects = &mut Effects::new(cc_update, timers, out);
+                    stack.link.synchronize(cc_update, until, effects);
+                    // what was due may be so later
                     continue;
                 }
-                return due.min(timer).min(stack.link.credits_due());
+                return due.min(timer).min(stack.link.tell(until, out));
             }
             if now == input {
                 if let Some((_, input)) = inbox.input() {
@@ -465,32 +465,26 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
 }
 
 impl<G: Copy> LinkLayer<G> {
-    /// when the credits have something to do
+    /// when a CC_Update leaves
     #[inline(always)]
-    fn credits_due(&self) -> Time {
+    fn cc_update(&self) -> Time {
         let credits = self.credits.as_ref();
-        credits.map_or(Time::MAX, |credits| credits.next())
+        credits.map_or(Time::MAX, |credits| credits.cc_update())
     }
 
-    /// what they do has changed
-    #[inline(always)]
-    fn limit(&mut self) {
-        self.limit = self.limit.min(self.credits_due());
-    }
-
-    /// does what they had to before `now`, in a visit up to `until`. false if that was nothing
-    #[inline(always)]
-    fn catch_up(&mut self, now: Time, until: Time, out: &mut impl Wire<Shim = G>) -> bool {
-        let Some(credits) = &mut self.credits else {
-            return false;
-        };
-        let now = now.min(after(until));
-        let is_behind = credits.next() < now;
-        if is_behind {
-            credits.catch_up_all(now, &mut self.ports, out);
+    #[cold]
+    fn synchronize(&mut self, now: Time, until: Time, out: &mut impl Wire<Shim = G>) {
+        if let Some(credits) = &mut self.credits {
+            credits.synchronize(now, &mut self.ports, out);
+            self.limit = until.min(credits.cc_update());
         }
-        self.limit = until.min(credits.next());
-        is_behind
+    }
+
+    /// `Credits::tell`
+    #[inline(always)]
+    fn tell<B, R>(&mut self, until: Time, out: &mut Outbox<Frame<G>, B, R>) -> Time {
+        let credits = self.credits.as_mut();
+        credits.map_or(Time::MAX, |credits| credits.tell(until, out))
     }
 }
 
@@ -499,6 +493,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         match input {
             Input::App(input) => self.start(now, input, out),
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
+            Input::LinkSpeed { port, speed } if port < self.link.ports.all().len() as u32 => {
+                self.link.ports[port].port.set_speed(now, speed, out);
+            }
             _ => {}
         }
     }
@@ -601,6 +598,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             let until = until.into();
             return self.link_down(now, port, Outage::Disabled { until, packets }, out);
         }
+        if let Frame::Control(Control::LinkSpeed { eight_bytes }) = delivery.message {
+            let LinkLayer { cuts, ports, .. } = &mut self.link;
+            let at = &mut ports[port].port;
+            at.set_inbound_speed(eight_bytes);
+            if let Some(cuts) = cuts {
+                cuts.at_speed(now, at, port);
+            }
+            return;
+        }
         let (_, mut host) = self.parts(now, out);
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
@@ -616,7 +622,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             Frame::Control(Control::Credits(update, counts)) => {
                 host.nic.credits(port, update, counts, host.transport);
             }
-            Frame::Control(Control::Connect(_) | Control::LossOfSignal { .. })
+            Frame::Control(
+                Control::Connect(_) | Control::LossOfSignal { .. } | Control::LinkSpeed { .. },
+            )
             | Frame::Packet(_) => {}
         }
         if let Some(headers) = delivery.body {
@@ -691,12 +699,20 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
         port: u32,
         next: impl FnOnce(&mut Port<S::Shim>, &mut EffectsOf<'b, T, A, S>) -> R,
     ) -> R {
-        let LinkLayer { ports, credits, .. } = &mut *self.link;
-        let at = &mut ports[port].port;
+        let LinkLayer {
+            ports,
+            credits,
+            limit,
+            ..
+        } = &mut *self.link;
+        let (at, mut credits) = (&mut ports[port].port, credits.as_mut());
+        let own = credits
+            .as_mut()
+            .map(|credits| credits.before(self.now, port, at));
         let done = next(at, self.out);
-        if let Some(credits) = credits {
-            credits.sent(self.now, port, at);
-            self.link.limit();
+        if let Some((credits, own)) = credits.zip(own) {
+            credits.after(self.now, port, at, own);
+            *limit = credits.cc_update().min(*limit);
         }
         done
     }
@@ -740,25 +756,33 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
         let headers = self.out.bodies().put(headers);
         let class = packet.class();
         let packet = (&mut packet, headers);
-        let LinkLayer { ports, credits, .. } = &mut *self.link;
-        let (at, limit) = (&mut ports[port].port, |_, _| u64::MAX);
-        match credits {
-            None => at.admit(self.now, at.queue_of(class), packet, limit, self.out),
-            Some(credits) => {
-                let admission = credits.admit(self.now, port, at, packet, limit, self.out);
-                self.link.limit();
-                admission
-            }
+        let LinkLayer {
+            ports,
+            credits,
+            limit,
+            ..
+        } = &mut *self.link;
+        let (at, mut credits) = (&mut ports[port].port, credits.as_mut());
+        let own = credits
+            .as_mut()
+            .map(|credits| credits.before_packet(self.now, port, at, packet.0));
+        let queue = match own {
+            None => at.queue_of(class),
+            Some(_) => class,
+        };
+        let admission = at.admit(self.now, queue, packet, |_, _| u64::MAX, self.out);
+        if let Some((credits, own)) = credits.zip(own) {
+            credits.after(self.now, port, at, own);
+            *limit = credits.cc_update().min(*limit);
         }
+        admission
     }
 
     /// a packet has come in at `port`. a host has room for the next at once
     #[inline(always)]
     fn arrives(&mut self, port: u32, class: u8, bytes: u32) {
         if let Some(credits) = &mut self.link.credits {
-            credits.arrives(port, class, bytes);
-            credits.passes(self.now);
-            self.link.limit();
+            credits.takes(self.now, port, (class, bytes));
         }
     }
 
@@ -786,7 +810,6 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
             }
             CreditUpdate::Consumed => {
                 credits.synchronized(self.now, from, counts);
-                self.link.limit();
             }
         }
     }

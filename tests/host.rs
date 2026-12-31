@@ -121,10 +121,8 @@ fn a_host_sends_on_every_plane_at_once() {
         let [done] = done(&trace)[..] else {
             panic!("one flow, done once");
         };
-        assert_eq!((done.src, done.flow), (hosts[0], 0));
-        let receiver = run.node(nodes[2]).host().unwrap().transport();
-        let arrived = receiver.received(hosts[0], 0);
-        assert_eq!((arrived.packets, arrived.bytes), (8, 8 * PAYLOAD));
+        let flow = (done.src, done.flow, done.size);
+        assert_eq!(flow, (hosts[0], 0, 8 * PAYLOAD));
         assert_eq!(done.fct, SLOT * slots + across, "{planes} planes");
         let sender = run.node(nodes[0]).host().unwrap();
         let sent: Vec<u64> = (0..planes)
@@ -685,7 +683,7 @@ fn a_ring_waits_for_ever_for_a_lost_packet() {
     assert_eq!((ring_done(&trace), done(&trace)), (vec![], vec![]));
     for (host, from) in hosts.iter().zip([1, 0]) {
         let host = run.node(*host).host().unwrap();
-        let arrived = host.transport().received(HostId(from), 0);
+        let arrived = host.transport().received(HostId(from), 0).unwrap();
         assert_eq!((host.app().step(), arrived.packets), (0, 2));
     }
 }

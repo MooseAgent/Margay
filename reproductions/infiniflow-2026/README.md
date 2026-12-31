@@ -31,8 +31,8 @@ With CBFC every packet brings a credit update for the other direction. In ns-3 t
 | CBFC | 8 | 2.74 / 2.69 | 3.75 / 3.71 | 5.10 / 5.10 | 7.07 / 7.07 | 9.73 / 9.75 | 11.17 / 11.17 |
 | | 16 | 2.02 / 2.00 | 2.34 / 2.33 | 2.81 / 2.78 | 3.52 / 3.50 | 4.88 / 4.89 | 5.95 / 5.96 |
 | | 32 | 1.88 / 1.85 | 1.89 / 1.87 | 2.03 / 2.01 | 2.27 / 2.26 | 2.83 / 2.82 | 3.42 / 3.42 |
-| PFC | 8 | loses packets | 4.65 / 4.67 | 6.28 / 6.32 | 9.01 / 9.04 | 13.96 / 14.09 | 17.17 / 17.35 |
-| | 16 | loses packets | 2.80 / 2.83 | 3.29 / 3.32 | 4.14 / 4.19 | 6.11 / 6.17 | 8.09 / 8.20 |
+| PFC | 8 | loses packets | 4.65 / 4.67 | 6.28 / 6.31 | 9.01 / 9.04 | 13.96 / 14.09 | 17.17 / 17.35 |
+| | 16 | loses packets | 2.80 / 2.83 | 3.29 / 3.32 | 4.14 / 4.20 | 6.11 / 6.17 | 8.09 / 8.20 |
 | | 32 | loses packets | loses packets | 2.30 / 2.32 | 2.58 / 2.59 | 3.23 / 3.26 | 4.08 / 4.11 |
 
 The 99th percentile is within 4% in every case. Figure 3 of the paper has the same means as far as we can read it.

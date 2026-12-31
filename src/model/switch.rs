@@ -3,12 +3,12 @@
 //! is enqueued the instant it arrives here
 
 mod asic;
+mod credited;
 mod data_plane;
 mod due_ports;
 mod hardware;
 mod in_order;
 mod independent;
-mod windows;
 
 use super::cuts::Cuts;
 use super::packet::{Fields, Frame};
@@ -157,22 +157,22 @@ impl<H, S: Program<H>> Switch<H, S> {
                 && self.timers.next() <= inbox.until()
             || (is_possible::<S::Message>() || hardware.hears_of_circuits())
                 && hardware.has_news(inbox);
-        let latency = hardware.credit_latency();
+        let has_credits = hardware.credits.is_some();
         let shares = hardware.buffer.is_some();
         if !has_work {
             hardware.group(inbox);
-            return match latency {
-                Some(latency) => self.run_windows(latency, inbox, out),
-                None if shares => self.run_ports::<true, I, R, A>(inbox, out),
-                None => self.run_ports::<false, I, R, A>(inbox, out),
+            return match shares {
+                _ if has_credits => self.run_credited(inbox, out),
+                true => self.run_ports::<true, I, R, A>(inbox, out),
+                false => self.run_ports::<false, I, R, A>(inbox, out),
             };
         }
         let are_few = inbox.count() < independent::MANY * hardware.ports.len();
-        match (latency, shares) {
-            (Some(_), _) => self.run_in_order(inbox, out),
-            (None, true) => self.run_program::<true, false, I, R, A>(inbox, out),
-            (None, false) if are_few => self.run_program::<false, true, I, R, A>(inbox, out),
-            (None, false) => self.run_program::<false, false, I, R, A>(inbox, out),
+        match shares {
+            _ if has_credits => self.run_in_order(inbox, out),
+            true => self.run_program::<true, false, I, R, A>(inbox, out),
+            false if are_few => self.run_program::<false, true, I, R, A>(inbox, out),
+            false => self.run_program::<false, false, I, R, A>(inbox, out),
         }
     }
 }

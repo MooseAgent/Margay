@@ -236,6 +236,12 @@ pub(super) struct Mail<M, B> {
 
 const MANY: usize = 8;
 
+impl<M, B> Mail<M, B> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.lists.is_empty() && self.single.is_empty()
+    }
+}
+
 impl<M, B> Default for Mail<M, B> {
     fn default() -> Mail<M, B> {
         Mail {

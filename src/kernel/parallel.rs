@@ -456,13 +456,13 @@ where
 fn domains(threads: usize, nodes: usize, edges: usize) -> usize {
     // with 4 there is enough to share out if a quarter of the network has all the traffic
     const EACH: usize = 4;
-    // in each phase a domain hands something to every other, and a pair is to have some edges
-    // for it. a debug build has more domains, since the networks of tests are small
+    // in each phase a thread hands something to every domain, which is to have so many edges for
+    // it. a debug build has more domains, since the networks of tests are small
     const EDGES: usize = if cfg!(debug_assertions) { 1 } else { 16 };
     match threads {
         1 => 1,
         _ => (EACH * threads)
-            .min((edges / EDGES).isqrt())
+            .min(edges / (EDGES * threads))
             .clamp(threads, nodes),
     }
 }
@@ -491,12 +491,17 @@ impl<N: Node> Domain<N> {
         }
     }
 
-    /// hands over what other domains need for a phase of `pass`
-    fn post(&mut self, (pass, phase): (u64, u32), turn: &mut Turn<N>) {
-        let shared = turn.shared;
+    /// adds what others need for a phase of `pass` to `mail`, which has a place for each
+    /// domain. before the first phase it reports the passes before
+    fn prepare(
+        &mut self,
+        (pass, phase): (u64, u32),
+        mail: &mut [MailOf<N>],
+        report: &mut Report<N>,
+    ) {
         if phase == 0 {
             self.out.mailboxes.begin_pass(pass);
-            self.report(pass, &mut lock(&shared.report));
+            self.report(pass, report);
         }
         let mut from = 0;
         let Outbox {
@@ -505,22 +510,7 @@ impl<N: Node> Domain<N> {
         while let Some(place) = mailboxes.next_remote(phase, from) {
             from = place + 1;
             let (to, there) = self.remote[place as usize - self.states.len()];
-            mailboxes.hand_over((place, there), &mut turn.mail[to as usize], bodies);
-        }
-        for (to, mail) in turn.mail.iter_mut().enumerate() {
-            // what is there has been read, and leaves its memory
-            std::mem::swap(mail, &mut lock(shared.mail(turn.round, (turn.domain, to))));
-        }
-    }
-
-    /// takes in what the others have posted for this one in the round before
-    fn collect(&mut self, turn: &Turn<N>) {
-        let Outbox {
-            mailboxes, bodies, ..
-        } = &mut self.out;
-        for from in 0..turn.shared.domains.len() {
-            let mail = turn.shared.mail(turn.round - 1, (from, turn.domain));
-            mailboxes.take_over(&mut lock(mail), bodies);
+            mailboxes.hand_over((place, there), &mut mail[to as usize], bodies);
         }
     }
 
@@ -615,6 +605,14 @@ impl<N: Node> Report<N> {
         }
     }
 
+    /// what others found
+    fn add(&mut self, other: &mut Report<N>) {
+        let passes = [self.next_pass, other.next_pass.take()];
+        self.next_pass = passes.into_iter().flatten().min();
+        self.violation = earlier(self.violation, other.violation);
+        self.records.append(&mut other.records);
+    }
+
     /// hands the records to `sink` in the order of `Sequential`, those before the violation
     fn write(&mut self, sink: &mut impl Sink<N::Record>) {
         // stable: the records of a part are from one domain, those of a lane in order
@@ -642,8 +640,8 @@ struct Shared<'a, N: Node> {
     phases: u32,
     bounds: Bounds,
     barrier: Barrier,
-    /// from each domain to each, for rounds with an even number and the others: one may post for
-    /// the next while another collects
+    /// from each thread to each domain, for rounds with an even number and the others: one may
+    /// post for the next while another collects
     mail: [Vec<Mutex<MailOf<N>>>; 2],
     /// `Progress`, with `u64::MAX` for none
     pass: AtomicU64,
@@ -653,18 +651,9 @@ struct Shared<'a, N: Node> {
     report: Mutex<Report<N>>,
 }
 
-/// a domain does its part of a round
-struct Turn<'a, 'b, N: Node> {
-    shared: &'b Shared<'a, N>,
-    domain: usize,
-    round: usize,
-    /// empty, one for each domain
-    mail: &'b mut [MailOf<N>],
-}
-
 impl<N: Node> Shared<'_, N> {
-    fn mail(&self, round: usize, (from, to): (usize, usize)) -> &Mutex<MailOf<N>> {
-        &self.mail[round % 2][to * self.domains.len() + from]
+    fn mail(&self, round: usize, thread: usize, domain: usize) -> &Mutex<MailOf<N>> {
+        &self.mail[round % 2][domain * self.barrier.threads + thread]
     }
 
     fn progress(&self) -> Progress {
@@ -690,72 +679,103 @@ impl<N: Node> Shared<'_, N> {
 /// one of the threads
 struct Executor<'a, 'b, N: Node> {
     shared: &'b Shared<'a, N>,
+    thread: usize,
     /// the domains that it did last, whose state is in its cache
     own: Vec<usize>,
     round: usize,
+    /// what these are to hand over, by domain, and to report
     mail: Vec<MailOf<N>>,
+    report: Report<N>,
 }
 
 impl<'a, 'b, N: Node> Executor<'a, 'b, N> {
-    fn new(shared: &'b Shared<'a, N>, own: impl Iterator<Item = usize>) -> Self {
+    fn new(shared: &'b Shared<'a, N>, thread: usize) -> Self {
+        let domains = 0..shared.domains.len();
         Executor {
             shared,
-            own: own.collect(),
+            thread,
+            mail: domains.clone().map(|_| Mail::default()).collect(),
+            own: domains
+                .skip(thread)
+                .step_by(shared.barrier.threads)
+                .collect(),
             round: 0,
-            mail: shared.domains.iter().map(|_| Mail::default()).collect(),
+            report: Report::new(),
         }
     }
 
-    /// `work` for every domain, each on the thread that comes first
-    fn round(&mut self, work: impl Fn(&mut Domain<N>, &mut Turn<N>)) {
+    /// every domain takes in what there is for it, does what is `due`, which is a phase up to
+    /// some time, and prepares the `next` phase of a pass. each is done by the thread that comes
+    /// first
+    fn round(&mut self, due: Option<(u32, u64)>, next: Option<(u64, u32)>) {
         self.round += 1;
         let (shared, round) = (self.shared, self.round);
-        let mail = &mut self.mail;
-        let mut is_first = |domain: usize| {
-            if shared.rounds[domain].swap(round, Ordering::Relaxed) == round {
-                return false;
-            }
-            let mut turn = Turn {
-                shared,
-                domain,
-                round,
-                mail: &mut mail[..],
-            };
-            let here = &mut **lock(&shared.domains[domain]);
-            work(here, &mut turn);
-            shared.events[domain].store(here.out.events, Ordering::Relaxed);
-            true
-        };
-        self.own.retain(|domain| is_first(*domain));
+        let mut own = std::mem::take(&mut self.own);
+        own.retain(|domain| self.is_first(*domain, due, next));
         let is_left = |domain: &usize| shared.rounds[*domain].load(Ordering::Relaxed) < round;
         let mut left: Vec<usize> = (0..shared.domains.len()).filter(is_left).collect();
         left.sort_by_cached_key(|domain| Reverse(shared.events[*domain].load(Ordering::Relaxed)));
-        left.retain(|domain| is_first(*domain));
-        self.own.append(&mut left);
+        left.retain(|domain| self.is_first(*domain, due, next));
+        own.append(&mut left);
+        self.own = own;
+        for (domain, mail) in self.mail.iter_mut().enumerate() {
+            if !mail.is_empty() {
+                // what is there has been read, and leaves its memory
+                std::mem::swap(mail, &mut lock(shared.mail(round, self.thread, domain)));
+            }
+        }
+        if next.is_some_and(|(_, phase)| phase == 0) {
+            lock(&shared.report).add(&mut self.report);
+        }
+    }
+
+    /// does the part of a domain, unless another thread has begun it
+    fn is_first(
+        &mut self,
+        domain: usize,
+        due: Option<(u32, u64)>,
+        next: Option<(u64, u32)>,
+    ) -> bool {
+        let (shared, round) = (self.shared, self.round);
+        if shared.rounds[domain].swap(round, Ordering::Relaxed) == round {
+            return false;
+        }
+        let here = &mut **lock(&shared.domains[domain]);
+        for thread in 0..shared.barrier.threads {
+            let Outbox {
+                mailboxes, bodies, ..
+            } = &mut here.out;
+            mailboxes.take_over(&mut lock(shared.mail(round - 1, thread, domain)), bodies);
+        }
+        if let Some((phase, until)) = due {
+            here.visit_all(phase, until);
+        }
+        if let Some(next) = next {
+            here.prepare(next, &mut self.mail, &mut self.report);
+        }
+        shared.events[domain].store(here.out.events, Ordering::Relaxed);
+        true
     }
 
     /// `ready`: called when all have done a pass
-    fn run(&mut self, mut ready: impl FnMut(&mut Report<N>)) {
+    fn run(&mut self, mut ready: impl FnMut(&Shared<N>)) {
         let shared = self.shared;
         let _guard = PanicGuard(&shared.barrier);
         let mut pass = shared.progress().pass.unwrap_or(0);
-        self.round(|domain, turn| domain.post((pass, 0), turn));
-        loop {
-            if !shared.barrier.wait(|| shared.decide()) {
-                return;
-            }
-            ready(&mut lock(&shared.ready));
+        self.round(None, Some((pass, 0)));
+        while shared.barrier.wait(|| shared.decide()) {
+            ready(shared);
             let progress = shared.progress();
             match progress.pass {
                 Some(next) if next == pass => (),
-                // nothing is due before, and nobody has posted anything
+                // nothing is due before, and there was nothing to hand over
                 Some(next) => {
                     pass = next;
-                    self.round(|domain, turn| domain.post((pass, 0), turn));
+                    self.round(None, Some((pass, 0)));
                     continue;
                 }
-                // what was posted is for a later run
-                None => return self.round(|domain, turn| domain.collect(turn)),
+                // what there is, is for a later run
+                None => return self.round(None, None),
             }
             for phase in 0..shared.phases {
                 if phase > 0 && !shared.barrier.wait(|| ()) {
@@ -765,11 +785,7 @@ impl<'a, 'b, N: Node> Executor<'a, 'b, N> {
                     true => (pass, phase + 1),
                     false => (pass + 1, 0),
                 };
-                self.round(|domain, turn| {
-                    domain.collect(turn);
-                    domain.visit_all(phase, progress.until);
-                    domain.post(next, turn);
-                });
+                self.round(Some((phase, progress.until)), Some(next));
             }
             pass += 1;
         }
@@ -799,21 +815,18 @@ fn run_threads<N>(
         bounds: domains[0].out.mailboxes.calendar.bounds,
         domains: domains.iter_mut().map(Mutex::new).collect(),
         barrier: Barrier::new(threads),
-        mail: std::array::from_fn(|_| (0..count * count).map(mail).collect()),
+        mail: std::array::from_fn(|_| (0..threads * count).map(mail).collect()),
         pass: AtomicU64::new(progress.pass.unwrap_or(u64::MAX)),
         until: AtomicU64::new(progress.until),
         ready: Mutex::new(Report::new()),
         report: Mutex::new(Report::new()),
     };
-    let executor = |thread: usize| {
-        let own = (thread..count).step_by(threads);
-        Executor::new(&shared, own)
-    };
     thread::scope(|scope| {
         for thread in 1..threads {
-            scope.spawn(move || executor(thread).run(|_| ()));
+            let shared = &shared;
+            scope.spawn(move || Executor::new(shared, thread).run(|_| ()));
         }
-        executor(0).run(|ready| ready.write(sink));
+        Executor::new(&shared, 0).run(|shared| lock(&shared.ready).write(sink));
     });
     let ready = shared.ready.into_inner();
     *report = ready.unwrap_or_else(PoisonError::into_inner);

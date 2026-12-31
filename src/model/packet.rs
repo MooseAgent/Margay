@@ -1,5 +1,6 @@
 //! what crosses a link: a packet's description, not its bytes
 
+use super::NO_PORT;
 use super::cbfc::{CreditCounts, CreditUpdate};
 use super::port::WhileDown;
 use crate::kernel::{Slot, Time};
@@ -22,8 +23,17 @@ pub struct Address(u32);
 const OWN: u32 = 0xffff;
 
 impl Address {
-    /// what is at the far end of the link, as the link-local addresses of IEEE 802.1 name it
-    pub(super) const LINK: Address = Address(u32::MAX);
+    /// what is at the far end of a link, as the link-local addresses of IEEE 802.1 name it
+    pub(super) const LINK: Address = Address::link_local(OWN);
+
+    /// that of the link at `port` of the sender
+    pub(super) const fn link_local(port: u32) -> Address {
+        Address(OWN << 16 | port)
+    }
+
+    pub(super) const fn is_link_local(self) -> bool {
+        self.switch().0 == OWN
+    }
 
     /// panics for a switch or a port above 65,534. a `Network` has none
     pub const fn new(switch: SwitchId, port: u32) -> Address {
@@ -130,7 +140,7 @@ pub struct Fields<Shim = ()> {
     pub shim: Shim,
 }
 
-/// a packet in a queue or at the program of a switch: its `Fields`, and where its headers are. a
+/// a packet at the program of a switch: its `Fields`, where its headers are, and where it came in. a
 /// program sends, drops or consumes each once. a clone is for the copy of a run, and
 /// `Asic::replicate` makes another packet
 #[must_use]
@@ -138,6 +148,39 @@ pub struct Fields<Shim = ()> {
 pub struct Descriptor<Shim = ()> {
     pub(super) fields: Fields<Shim>,
     pub(super) headers: Slot,
+    /// a port, and the class it had there. `NOWHERE` for a packet of the switch's own
+    pub(super) from: (u32, u8),
+}
+
+pub(super) const NOWHERE: (u32, u8) = (NO_PORT, 0);
+
+impl<G> Descriptor<G> {
+    /// the port that it came in at. none for a packet that the switch made
+    #[inline(always)]
+    pub fn ingress_port(&self) -> Option<u32> {
+        self.ingress().map(|(port, _)| port)
+    }
+
+    #[inline(always)]
+    pub(super) fn ingress(&self) -> Option<(u32, u8)> {
+        Some(self.from).filter(|from| *from != NOWHERE)
+    }
+}
+
+/// a packet in a queue
+#[derive(Clone, Debug)]
+pub(super) struct Queued<Shim> {
+    pub fields: Fields<Shim>,
+    pub headers: Slot,
+}
+
+impl<G> Deref for Queued<G> {
+    type Target = Fields<G>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Fields<G> {
+        &self.fields
+    }
 }
 
 impl<G> Deref for Descriptor<G> {
@@ -320,17 +363,6 @@ impl<G> Fields<G> {
 }
 
 impl Fields {
-    /// of what is not of a transport
-    pub(super) fn of_message((dst, src): (Address, Address), (class, bytes): (u8, u32)) -> Fields {
-        let packet = Packet {
-            class,
-            ..Packet::new(dst, src, bytes, ())
-        };
-        let (mut fields, ()) = packet.split();
-        fields.state = fields.state.with(3 << ECN, MESSAGE << ECN);
-        fields
-    }
-
     #[inline(always)]
     pub(super) fn with_shim<G>(self, shim: G) -> Fields<G> {
         let Fields {
@@ -450,6 +482,17 @@ impl<H> Packet<H> {
             ttl,
             header: change(header),
         }
+    }
+}
+
+impl<H, M> Packet<Headers<H, M>> {
+    /// `split`, where what is not of a transport is a message
+    pub(super) fn describe(self) -> (Fields, Headers<H, M>) {
+        let (mut fields, headers) = self.split();
+        if !matches!(headers, Headers::Transport(_)) {
+            fields.state = fields.state.with(3 << ECN, MESSAGE << ECN);
+        }
+        (fields, headers)
     }
 }
 

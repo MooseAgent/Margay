@@ -67,7 +67,9 @@ pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
     QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
-pub use program::{Asic, Events, Forwarding, Hop, Program, Signal};
+pub use program::{
+    Asic, Events, Forwarding, Hop, Managed, Program, Queues, Signal, TrafficManager,
+};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;

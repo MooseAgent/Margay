@@ -568,7 +568,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         host.nic.arrives(port, packet.class(), packet.bytes());
         let dst = packet.dst();
         match headers {
-            _ if host.nic.link.ports[port].address != dst && dst != Address::LINK => {
+            _ if host.nic.link.ports[port].address != dst && !dst.is_link_local() => {
                 return host.nic.out.lost(now, || Loss::Unroutable { dst });
             }
             Headers::Message(message) => {
@@ -716,7 +716,11 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
         headers: HeadersOf<T::Header, S>,
     ) {
         let src = self.link.ports[port].address;
-        let fields = Fields::of_message((dst, src), (class, bytes));
+        let packet = Packet {
+            class,
+            ..Packet::new(dst, src, bytes, headers)
+        };
+        let (fields, headers) = packet.describe();
         self.enqueue(port, fields.with_shim(S::Shim::default()), headers);
     }
 

@@ -2,7 +2,7 @@
 
 use super::asic::{AsicContext, Execution};
 use super::hardware::Hardware;
-use super::{FrameOf, NOWHERE, Timer, undeliverable};
+use super::{FrameOf, Timer, undeliverable};
 use crate::kernel::{Delivery, Time};
 use crate::model::cbfc::{CreditCounts, CreditUpdate};
 use crate::model::directory::Source;
@@ -23,15 +23,20 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         let (Frame::Packet(packet), Some(headers)) = (&delivery.message, delivery.body) else {
             return self.receive_control(delivery, out);
         };
-        let from = (from, packet.class());
         let has_credits = self.hardware.credits.is_some();
         if has_credits {
             self.hardware
-                .arrives(from.0, (packet.class(), packet.bytes()));
+                .arrives(from, (packet.class(), packet.bytes()));
         }
         let mut fields = *packet;
         if fields.goes_on() {
-            self.handle(now, from, Descriptor { fields, headers }, out);
+            let from = (from, fields.class());
+            let packet = Descriptor {
+                fields,
+                headers,
+                from,
+            };
+            self.handle(now, packet, out);
         } else {
             out.free(headers);
             out.lost(now, || undeliverable(&fields));
@@ -42,31 +47,28 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         self.report_dequeued(now, out);
     }
 
-    /// a packet that has come in at a port, with a class, is for the switch itself or goes on
+    /// a packet that has come in is for the switch itself or goes on
     #[inline(always)]
     pub fn handle(
         &mut self,
         now: Time,
-        from: (u32, u8),
         packet: Descriptor<S::Shim>,
         out: &mut impl Execution<H, S>,
     ) {
         let DataPlane { program, hardware } = self;
+        let (port, _) = packet.from;
         if packet.is_message() && hardware.is_local(packet.dst()) {
             let device = hardware.directory.device(packet.src());
-            let source = Source {
-                port: from.0,
-                device,
-            };
+            let source = Source { port, device };
             if let Headers::Message(message) = out.headers().take(packet.headers) {
-                let asic = &mut AsicContext::new(now, NOWHERE, hardware, out);
+                let asic = &mut AsicContext::new(now, hardware, out);
                 program.message(source, message, asic);
             }
             return;
         }
-        let asic = &mut AsicContext::new(now, from, hardware, out);
+        let asic = &mut AsicContext::new(now, hardware, out);
         match S::EVENTS.has_ingress() {
-            true => program.ingress(from.0, packet, asic),
+            true => program.ingress(port, packet, asic),
             false => asic.forward(packet),
         }
     }
@@ -128,11 +130,11 @@ impl<H, S: Program<H>> DataPlane<H, S> {
     pub fn timer(&mut self, now: Time, timer: Timer<S::Timer>, out: &mut impl Execution<H, S>) {
         match timer {
             Timer::Program(timer) => {
-                let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+                let asic = &mut AsicContext::new(now, &mut self.hardware, out);
                 self.program.timer(timer, asic);
             }
             Timer::LinkUp(port) if self.hardware.ports[port as usize].up_at() == now => {
-                let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+                let asic = &mut AsicContext::new(now, &mut self.hardware, out);
                 self.program.link_changed(port, asic);
             }
             Timer::LinkUp(_) => {}
@@ -141,7 +143,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
     }
 
     pub fn input(&mut self, now: Time, input: S::Input, out: &mut impl Execution<H, S>) {
-        let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+        let asic = &mut AsicContext::new(now, &mut self.hardware, out);
         self.program.input(input, asic);
         self.report_dequeued(now, out);
     }
@@ -161,7 +163,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
             if now < up_at && up_at < Time::MAX {
                 out.timer(up_at - now, Timer::LinkUp(port));
             }
-            let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+            let asic = &mut AsicContext::new(now, &mut self.hardware, out);
             self.program.link_changed(port, asic);
         }
         self.report_dequeued(now, out);
@@ -176,7 +178,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         let mut next = 0;
         while let Some(&(port, class)) = self.hardware.dequeued.get(next) {
             next += 1;
-            let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+            let asic = &mut AsicContext::new(now, &mut self.hardware, out);
             self.program.dequeued(port, class, asic);
         }
         self.hardware.dequeued.clear();
@@ -193,7 +195,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         // the last packet may have started just now
         if *notify && at.queue_length() == 0 && !at.call_back(now, out) {
             *notify = false;
-            let asic = &mut AsicContext::new(now, NOWHERE, &mut self.hardware, out);
+            let asic = &mut AsicContext::new(now, &mut self.hardware, out);
             self.program.port_idle(port, asic);
         }
     }

@@ -20,13 +20,13 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::abm_2022::{self, BASE_RTT, BUFFER_SIZE, FABRIC, LINK};
 use margay::model::presets::ns3_datacenter_4dd55d8::{self as ns3_datacenter, TCP};
 use margay::model::presets::{hpcc_2019::WEB_SEARCH, rfc_9438};
-use margay::model::program::abm::Abm;
-use margay::model::program::{Asic, Events, Program};
+use margay::model::program::abm::{self, Abm};
+use margay::model::program::{Events, Program};
 use margay::model::tcp::{self, Algorithm, Cause, CongestionControl, Header, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Address, Alpha, Application, Buffer, Descriptor, Flow, Host, LeafSpine, Network, Random,
-    ReceivedFlow, Record,
+    Address, Admission, Alpha, Application, Buffer, Descriptor, Flow, Host, LeafSpine, Managed,
+    Network, Queues, Random, ReceivedFlow, Record, TrafficManager,
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -76,30 +76,23 @@ struct Fab {
     flows: BTreeMap<(Address, u32), (u64, Time)>,
 }
 
-impl Program<Header> for Fab {
-    type Shim = ();
-    type Message = Infallible;
+impl TrafficManager<Header> for Fab {
     type Timer = Infallible;
-    type Input = Infallible;
-    type Record = Infallible;
     type Registers = ();
 
-    const EVENTS: Events = Events::NONE.ingress();
+    const EVENTS: Events = Events::NONE;
 
-    fn ingress<X>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X)
+    fn enqueue<Q>(&mut self, port: u32, packet: Descriptor<Q::Shim>, queues: &mut Q) -> Admission
     where
-        X: Asic<Header, Self>,
+        Q: Queues<Header, Self>,
     {
-        let Some(port) = asic.route(&mut packet) else {
-            return asic.unroutable(packet);
-        };
-        let flow = match asic.header(&packet) {
+        let flow = match queues.header(&packet) {
             Some(Header::Data { flow, .. }) => Some((packet.src(), *flow)),
             _ => None,
         };
         // an ACK is one of a short flow
         let bytes = flow.map_or(0, |flow| {
-            let now = asic.now();
+            let now = queues.now();
             let (bytes, last) = self.flows.entry(flow).or_insert((0, now));
             if now - *last > Duration::from_ms(5) {
                 *bytes = 0;
@@ -107,10 +100,15 @@ impl Program<Header> for Fab {
             (*bytes, *last) = (*bytes + u64::from(packet.bytes()), now);
             *bytes
         });
-        let free = asic.free_buffer().unwrap_or(0);
+        let free = queues.free_buffer().unwrap_or(0);
         let threshold = if bytes < 21_000 { free << 10 } else { free / 2 };
-        asic.enqueue(port, packet, threshold);
+        queues.enqueue(port, packet, threshold)
     }
+}
+
+/// switches that only forward, with ABM
+fn abm(config: abm::Config<Header>) -> Managed<(), Abm<Header>> {
+    Managed::new((), Abm::new(config))
 }
 
 /// web search flows and answers to queries, by their starts
@@ -235,11 +233,16 @@ fn with<C: CongestionControl + Send>(
     how: (u64, usize),
 ) -> Result<Vec<Duration>, Fail> {
     match buffer {
-        "abm" => simulate((Abm::new(abm_2022::abm()), None), control, flows, how),
-        "abm-ns3" => simulate((Abm::new(ns3_datacenter::abm()), None), control, flows, how),
+        "abm" => simulate((abm(abm_2022::abm()), None), control, flows, how),
+        "abm-ns3" => simulate((abm(ns3_datacenter::abm()), None), control, flows, how),
         "dt" => simulate(((), Some(Alpha(1, 2))), control, flows, how),
         "cs" => simulate(((), None), control, flows, how),
-        "fab" => simulate((Fab::default(), None), control, flows, how),
+        "fab" => simulate(
+            (Managed::new((), Fab::default()), None),
+            control,
+            flows,
+            how,
+        ),
         other => Err(format!("buffer={other}: abm, abm-ns3, dt, cs or fab").into()),
     }
 }

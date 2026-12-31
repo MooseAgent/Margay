@@ -6,7 +6,7 @@ use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Transmitter};
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Place, Slot, SortedGroup, Time};
 use crate::model::Wire;
-use crate::model::packet::{Descriptor, Fields, Frame};
+use crate::model::packet::{Fields, Frame, Queued};
 use crate::model::program::EgressMetadata;
 
 /// how long a packet takes to the far end of a link. times are in ps
@@ -300,7 +300,7 @@ impl<G: Copy> Port<G> {
             let mut place = line.first;
             for left in (0..line.others).rev() {
                 let (fields, headers) = packet_at(arrivals, place);
-                queue.packets.push_back(Descriptor { fields, headers });
+                queue.packets.push_back(Queued { fields, headers });
                 if left > 0 {
                     place = links[place.index()];
                 }

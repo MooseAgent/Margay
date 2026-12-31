@@ -8,8 +8,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::mmu::{Config, Mmu, Sharing};
 use margay::model::{
-    Alpha, Device, Flow, HostId, Link, Loss, Network, NodeMap, OpenLoop, Queue, QueueDiscipline,
-    Record, Transport, open_loop,
+    Alpha, Device, Flow, HostId, Link, Loss, Managed, Network, NodeMap, OpenLoop, Queue,
+    QueueDiscipline, Record, Transport, open_loop,
 };
 
 /// 800 Gb/s, 2 m
@@ -32,7 +32,7 @@ fn reverie(gamma: f64) -> Sharing {
 type Shared = Mmu<<OpenLoop as Transport>::Header>;
 
 struct Ran {
-    run: Both<Device<OpenLoop, (), Shared>>,
+    run: Both<Device<OpenLoop, (), Managed<(), Shared>>>,
     nodes: NodeMap,
     /// bytes in the pool, of the lossless class and of the lossy one: the mean of the second
     /// half of the run
@@ -43,7 +43,7 @@ struct Ran {
 impl Ran {
     fn mmu(&self) -> &Shared {
         let switch = self.run.node(self.nodes.switches[0]).switch();
-        switch.unwrap().program()
+        switch.unwrap().program().manager()
     }
 }
 
@@ -65,7 +65,7 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
         xon_offset: 2 * PACKET,
         xon: PACKET,
     });
-    let mut network = Network::with_program(1, mmu);
+    let mut network = Network::with_program(1, Managed::new((), mmu));
     let switch = network.switch(Duration::from_ns(250));
     let classes = senders.map(|(_, class, _)| class);
     for class in classes.into_iter().chain([LOSSY]) {
@@ -93,7 +93,8 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
         let step = (until - Time::ZERO).as_ps() / samples;
         run.run(Time::from_ps(step * sample), &mut trace).unwrap();
         if sample > samples / 2 {
-            let mmu = run.node(nodes.switches[0]).switch().unwrap().program();
+            let switch = run.node(nodes.switches[0]).switch();
+            let mmu = switch.unwrap().program().manager();
             let (used, headroom) = mmu.used();
             held[0] += (used - headroom - mmu.lossy()) as f64 / 100.0;
             held[1] += mmu.lossy() as f64 / 100.0;

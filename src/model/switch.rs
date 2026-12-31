@@ -63,9 +63,6 @@ type EffectsOf<'a, H, S, R, A> = Effects<
     Record<R, A, <S as Program<H>>::Record>,
 >;
 
-/// the port and class that a packet came in with which the switch itself sends
-const NOWHERE: (u32, u8) = (NO_PORT, 0);
-
 /// there can be a value of this type
 const fn is_possible<T>() -> bool {
     size_of::<Option<T>>() > 0

@@ -1,11 +1,11 @@
 //! the switch as its program sees it, and the ways in which its events are carried out
 
+use super::Timer;
 use super::hardware::Hardware;
-use super::{NOWHERE, Timer};
 use crate::kernel::{Duration, Store, Time};
 use crate::model::directory::Destination;
 use crate::model::packet::{
-    Address, CONTROL, Connections, Control, Descriptor, Fields, Headers, Packet, SwitchId,
+    Address, Connections, Control, Descriptor, Headers, NOWHERE, Packet, SwitchId,
 };
 use crate::model::port::{Admission, HeldBy, Port};
 use crate::model::program::{Asic, HeadersOf, Program};
@@ -45,8 +45,6 @@ pub(super) trait Execution<H, S: Program<H>>: Wire<Shim = S::Shim> {
 /// for one call
 pub(super) struct AsicContext<'a, H, S: Program<H>, E> {
     now: Time,
-    /// the port and class the packet being handled came in with
-    from: (u32, u8),
     hardware: &'a mut Hardware<H, S>,
     out: &'a mut E,
 }
@@ -55,63 +53,16 @@ impl<'a, H, S: Program<H>, E: Execution<H, S>> AsicContext<'a, H, S, E> {
     #[inline(always)]
     pub fn new(
         now: Time,
-        from: (u32, u8),
         hardware: &'a mut Hardware<H, S>,
         out: &'a mut E,
     ) -> AsicContext<'a, H, S, E> {
-        AsicContext {
-            now,
-            from,
-            hardware,
-            out,
-        }
+        AsicContext { now, hardware, out }
     }
 
     fn hold_queue(&mut self, port: u32, class: u8, held: bool) {
         self.out.prepare(self.hardware, port);
         let by = (port, HeldBy::Program);
         self.hardware.pause(self.now, by, (class, held), self.out);
-    }
-
-    fn own(&self) -> Address {
-        Address::of(SwitchId(self.hardware.number))
-    }
-
-    /// a packet of the switch's own
-    fn send_own(&mut self, port: Option<u32>, fields: Fields<S::Shim>, headers: HeadersOf<H, S>) {
-        let mut packet = Descriptor {
-            headers: self.out.headers().put(headers),
-            fields,
-        };
-        match port.or_else(|| self.route(&mut packet)) {
-            Some(port) => {
-                let from = std::mem::replace(&mut self.from, NOWHERE);
-                self.enqueue(port, packet, u64::MAX);
-                self.from = from;
-            }
-            None => self.unroutable(packet),
-        }
-    }
-
-    /// one that is not of a transport
-    fn send_control(
-        &mut self,
-        to: Destination,
-        (class, bytes): (u8, u32),
-        headers: HeadersOf<H, S>,
-    ) {
-        let own = self.own();
-        let (port, dst) = match to {
-            Destination::Port(port) => (Some(port), Address::LINK),
-            Destination::Device(device) => {
-                let dst = self.hardware.attachment(device);
-                let number = self.hardware.number;
-                let dst = dst.unwrap_or_else(|| panic!("switch {number} has no way to {device:?}"));
-                (None, dst)
-            }
-        };
-        let fields = Fields::of_message((dst, own), (class, bytes));
-        self.send_own(port, fields.with_shim(S::Shim::default()), headers);
     }
 }
 
@@ -172,17 +123,9 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
     }
 
     #[inline(always)]
-    fn forward(&mut self, mut packet: Descriptor<S::Shim>) {
-        match self.route(&mut packet) {
-            Some(port) => self.send(port, packet),
-            None => self.unroutable(packet),
-        }
-    }
-
-    #[inline(always)]
     fn route(&mut self, packet: &mut Descriptor<S::Shim>) -> Option<u32> {
         let ends = (packet.src(), packet.dst());
-        (self.hardware).route(self.from.0, ends, packet.entropy_mut())
+        (self.hardware).route(packet.from.0, ends, packet.entropy_mut())
     }
 
     fn consume(&mut self, packet: Descriptor<S::Shim>) {
@@ -213,8 +156,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
     #[inline(always)]
     fn enqueue(&mut self, port: u32, packet: Descriptor<S::Shim>, threshold: u64) -> Admission {
         self.out.prepare(self.hardware, port);
-        let way = (self.from, port, threshold);
-        self.hardware.enqueue(self.now, way, packet, self.out)
+        (self.hardware).enqueue(self.now, (port, threshold), packet, self.out)
     }
 
     fn replicate(&mut self, packet: &Descriptor<S::Shim>) -> Descriptor<S::Shim>
@@ -224,8 +166,25 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
         let store = self.out.headers();
         let headers = store.get_mut(packet.headers).clone();
         Descriptor {
-            fields: packet.fields,
             headers: store.put(headers),
+            ..*packet
+        }
+    }
+
+    fn create(&mut self, packet: Packet<HeadersOf<H, S>>) -> Descriptor<S::Shim> {
+        let (fields, headers) = packet.describe();
+        Descriptor {
+            fields: fields.with_shim(S::Shim::default()),
+            headers: self.out.headers().put(headers),
+            from: NOWHERE,
+        }
+    }
+
+    fn address(&self, to: impl Into<Destination>) -> Address {
+        match to.into() {
+            Destination::Port(port) => Address::link_local(port),
+            Destination::Device(device) => (self.hardware.attachment(device))
+                .unwrap_or_else(|| panic!("{:?} has no way to {device:?}", self.switch())),
         }
     }
 
@@ -252,34 +211,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
         Some(self.hardware.buffer.as_ref()?.free())
     }
 
-    fn originate(&mut self, packet: Packet<H>) {
-        let (fields, header) = packet.split();
-        let fields = fields.with_shim(S::Shim::default());
-        self.send_own(None, fields, Headers::Transport(header));
-    }
-
-    fn send_message(
-        &mut self,
-        to: impl Into<Destination>,
-        class: u8,
-        bytes: u32,
-        message: S::Message,
-    ) {
-        self.send_control(to.into(), (class, bytes), Headers::Message(message));
-    }
-
-    fn connect(&mut self, ocs: impl Into<Destination>, connections: Connections) {
-        let ocs = ocs.into();
-        let there = match ocs {
-            Destination::Port(port) => Some(port),
-            Destination::Device(device) => (self.hardware.attachment(device))
-                .filter(|at| at.switch().0 == self.hardware.number)
-                .map(Address::port),
-        };
-        let Some(port) = there else {
-            let bytes = CONTROL + 8 * connections.len() as u32;
-            return self.send_control(ocs, (0, bytes), Headers::Connect(connections));
-        };
+    fn connect_at(&mut self, port: u32, connections: Connections) {
         self.out.catch_up(self.hardware, port);
         let port = &mut self.hardware.ports[port as usize];
         if port.is_up(self.now) {

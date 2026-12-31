@@ -167,7 +167,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
     /// a packet to `dst` goes no further
     #[inline(always)]
     pub fn is_local(&self, dst: Address) -> bool {
-        dst == Address::LINK || dst == Address::of(SwitchId(self.number))
+        dst.is_link_local() || dst == Address::of(SwitchId(self.number))
     }
 
     /// reads something of all that the ports are going to need. in a large network that is out of
@@ -219,8 +219,18 @@ impl<H, S: Program<H>> Hardware<H, S> {
             &mut turns[(from as usize).min(own)]
         });
         match port.filter(|port| (*port as usize) < self.ports.len()) {
-            None => self.routes.to_switch(ends, *entropy, &self.directory),
+            None => self.to_other(ends, *entropy),
             port => port,
+        }
+    }
+
+    /// that of a packet to no host
+    #[cold]
+    fn to_other(&self, ends: (Address, Address), entropy: u32) -> Option<u32> {
+        let (_, dst) = ends;
+        match dst.is_link_local() {
+            true => Some(dst.port()).filter(|port| (*port as usize) < self.ports.len()),
+            false => self.routes.to_switch(ends, entropy, &self.directory),
         }
     }
 
@@ -242,16 +252,16 @@ impl<H, S: Program<H>> Hardware<H, S> {
         }
     }
 
-    /// queues at port `to` a packet that came in at `from`, if its queue then holds
-    /// `threshold` bytes at most
+    /// queues a packet at port `to`, if its queue then holds `threshold` bytes at most
     #[inline(always)]
     pub fn enqueue(
         &mut self,
         now: Time,
-        (from, to, threshold): ((u32, u8), u32, u64),
+        (to, threshold): (u32, u64),
         Descriptor {
             fields: mut packet,
             headers,
+            from,
         }: Descriptor<S::Shim>,
         out: &mut impl Execution<H, S>,
     ) -> Admission {

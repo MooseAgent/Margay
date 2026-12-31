@@ -8,7 +8,7 @@ use super::{InboxOf, OutboxOf, Switch, undeliverable};
 use crate::kernel::{Delivery, Duration, Groups, Key, SortedGroup, Time};
 use crate::model::buffer::Shared;
 use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortCredits, after};
-use crate::model::packet::{Control, Descriptor, Frame};
+use crate::model::packet::{Control, Frame, Queued};
 use crate::model::port::{Admission, HeldBy, Port};
 use crate::model::program::Program;
 use crate::model::{Record, Wire};
@@ -234,7 +234,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         for key in &line_of(groups, port, class)[turn.taken..] {
             if let (Frame::Packet(fields), Some(headers)) = groups.message(key.place()) {
                 let fields = *fields;
-                at.queue(class, Descriptor { fields, headers });
+                at.queue(class, Queued { fields, headers });
                 credits.arrives(groups.from(key.place()).0, class, fields.bytes());
                 credits.queues(port, class);
             }

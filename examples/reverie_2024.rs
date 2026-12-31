@@ -31,8 +31,8 @@ use margay::model::roce::{self, dcqcn::Dcqcn};
 use margay::model::tcp::{self, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Application, Both, Either, Flow, Host, Multipath, Network, Random, ReceivedFlow, Record, Roce,
-    Transport,
+    Application, Both, Either, Flow, Host, Managed, Multipath, Network, Random, ReceivedFlow,
+    Record, Roce, Transport,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -183,7 +183,7 @@ fn simulate(
     mmu: mmu::Config<Header>,
     (seed, threads): (u64, usize),
 ) -> Result<Vec<Duration>, Fail> {
-    let mut network = Network::with_program(seed, Mmu::new(mmu));
+    let mut network = Network::with_program(seed, Managed::new((), Mmu::new(mmu)));
     network.multipath(Multipath::SourceRouting);
     let largest = flows.iter().filter(|flow| flow.kind == 3);
     let segments = largest.map(|flow| flow.size / u64::from(TCP.mss) + 1).max();
@@ -246,7 +246,7 @@ fn simulate(
         if until < Time::MAX {
             for leaf in &fabric.leaves {
                 let leaf = nodes.switches[leaf.0 as usize];
-                let mmu = run.node(leaf).switch().expect("a leaf").program();
+                let mmu = run.node(leaf).switch().expect("a leaf").program().manager();
                 held[0].push(mmu.used().0 - mmu.lossy());
                 held[1].push(mmu.lossy());
             }

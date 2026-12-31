@@ -7,7 +7,7 @@ use super::batch::Serialization;
 use super::{CLASSES, ClassQueue, Port, Profile};
 use crate::bits::ones;
 use crate::kernel::{Group, Key, OutEdge, Outbox, Slot, Store, Time};
-use crate::model::packet::{Descriptor, Fields, Frame};
+use crate::model::packet::{Fields, Frame, Queued};
 use crate::model::program::EgressMetadata;
 use crate::model::random::Random;
 use std::cell::Cell;
@@ -285,9 +285,9 @@ impl<G: Copy> Visit<'_, G> {
 
     /// a packet that comes. all do that are here
     #[inline(always)]
-    fn packet(&self, key: Key) -> Descriptor<G> {
+    fn packet(&self, key: Key) -> Queued<G> {
         match self.arrivals.message(key.place()) {
-            (Frame::Packet(packet), Some(headers)) => Descriptor {
+            (Frame::Packet(packet), Some(headers)) => Queued {
                 fields: *packet,
                 headers,
             },
@@ -550,7 +550,7 @@ impl<G: Copy> Visit<'_, G> {
                         next
                     }
                 };
-                let Descriptor {
+                let Queued {
                     fields: mut packet,
                     headers,
                 } = next;

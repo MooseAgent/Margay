@@ -3,7 +3,7 @@
 //! simplified: every packet has the same preamble and IFG, where real ports align packets to
 //! 8 bytes and let the IFG vary around 12
 
-use super::packet::{Control, Descriptor, Ecn, Fields, Frame, Trim};
+use super::packet::{Control, Ecn, Fields, Frame, Queued, Trim};
 use super::program::EgressMetadata;
 use super::random::Random;
 use super::scheduler::{Scheduler, Shaper};
@@ -476,7 +476,7 @@ impl Profiles {
 /// the packets of one traffic class that wait
 #[derive(Clone)]
 struct ClassQueue<Shim> {
-    packets: VecDeque<Descriptor<Shim>>,
+    packets: VecDeque<Queued<Shim>>,
     bytes: u64,
 }
 
@@ -834,7 +834,7 @@ impl<G: Copy> Port<G> {
             return Admission::Accepted;
         }
         let fields = *packet;
-        self.admit_slow(now, class, Descriptor { fields, headers }, &limit, out)
+        self.admit_slow(now, class, Queued { fields, headers }, &limit, out)
     }
 
     /// the port is idle, and nothing holds a packet of `class` back
@@ -850,7 +850,7 @@ impl<G: Copy> Port<G> {
         &mut self,
         now: Time,
         mut class: u8,
-        mut arrival: Descriptor<G>,
+        mut arrival: Queued<G>,
         limit: &impl Fn(u8, u64) -> u64,
         out: &mut impl Wire<Shim = G>,
     ) -> Admission {
@@ -884,7 +884,7 @@ impl<G: Copy> Port<G> {
         let bytes = u64::from(packet.bytes());
         let queue = &mut self.queues[usize::from(class)];
         let fields = *packet;
-        queue.packets.push_back(Descriptor { fields, headers });
+        queue.packets.push_back(Queued { fields, headers });
         queue.bytes += bytes;
         self.queued += bytes;
         self.waiting |= 1 << class;
@@ -909,7 +909,7 @@ impl<G: Copy> Port<G> {
         &mut self,
         now: Time,
         of: &mut u8,
-        arrival: &mut Descriptor<G>,
+        arrival: &mut Queued<G>,
         limit: &impl Fn(u8, u64) -> u64,
         out: &mut impl Wire<Shim = G>,
     ) -> Admission {
@@ -940,7 +940,7 @@ impl<G: Copy> Port<G> {
         }
         let mut admission = Admission::Trimmed;
         let fits_in_place =
-            |newest: &Descriptor<G>| newest.trim() == Trim::Trimmable && newest.bytes() >= bytes;
+            |newest: &Queued<G>| newest.trim() == Trim::Trimmable && newest.bytes() >= bytes;
         if trimming.newest
             && self.tx.random.below(2) == 0
             && let queue = &mut self.queues[usize::from(class)]
@@ -972,7 +972,7 @@ impl<G: Copy> Port<G> {
 
     /// takes packet number `at` out of the queue of a class
     #[inline(always)]
-    fn remove(&mut self, class: u8, at: usize) -> Descriptor<G> {
+    fn remove(&mut self, class: u8, at: usize) -> Queued<G> {
         let queue = &mut self.queues[usize::from(class)];
         let queued = match at {
             0 => queue.packets.pop_front(),
@@ -1115,7 +1115,7 @@ impl<G: Copy> Port<G> {
 
     /// it queues a packet
     #[inline(always)]
-    pub(super) fn queue(&mut self, class: u8, packet: Descriptor<G>) {
+    pub(super) fn queue(&mut self, class: u8, packet: Queued<G>) {
         let bytes = u64::from(packet.bytes());
         let queue = &mut self.queues[usize::from(class)];
         queue.packets.push_back(packet);
@@ -1397,7 +1397,7 @@ impl<G: Copy> Port<G> {
 
     /// a packet of these classes, one bit each, leaves its queue at the head alone and enters
     /// as it came
-    pub(super) fn is_fifo(&self, classes: u32) -> bool {
+    pub fn is_fifo(&self, classes: u32) -> bool {
         let among = |class: u8| classes >> class & 1 != 0;
         (0..).zip(&self.tx.profile.classes).all(|(class, limits)| {
             let Queue {
@@ -1583,8 +1583,8 @@ impl<G: Copy> Port<G> {
 }
 
 /// place of the first packet of the flow whose packet has the least rank
-fn first_of_least_rank<G>(queue: &VecDeque<Descriptor<G>>) -> usize {
-    let flow = |queued: &Descriptor<G>| queued.flow();
+fn first_of_least_rank<G>(queue: &VecDeque<Queued<G>>) -> usize {
+    let flow = |queued: &Queued<G>| queued.flow();
     let least = queue.iter().min_by_key(|queued| queued.rank()).map(flow);
     let first = queue.iter().position(|queued| Some(flow(queued)) == least);
     first.unwrap_or(0)

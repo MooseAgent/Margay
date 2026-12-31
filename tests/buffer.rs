@@ -9,9 +9,9 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
-    PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed, Trimming,
-    WhileDown, Xoff, open_loop,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Managed, Network, NodeMap, OpenLoop,
+    Pfc, PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed,
+    Trimming, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -143,13 +143,14 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
 fn abm_gives_the_queues_of_a_class_what_one_would_have() {
     let (size, alpha) = (1_000_000, 0.5);
     let abm = |congested: fn(u64, u64) -> u64| {
-        Abm::new(abm::Config {
+        let abm = Abm::new(abm::Config {
             alphas: Arc::new([Alpha(1, 2); 2]),
             is_unscheduled: |_: &Header| false,
             unscheduled_alpha: Alpha(0, 1),
             interval: Duration::from_us(2),
             congested,
-        })
+        });
+        Managed::new((), abm)
     };
     let until = Time::ZERO + Duration::from_us(90);
     // of its link a queue fills 1,000 bytes in 1,020

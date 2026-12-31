@@ -18,8 +18,9 @@ use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
-    Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, MessageHandler, Network,
-    Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Speed, Transport, Trimming,
+    Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, Managed, MessageHandler,
+    Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Speed, Transport,
+    Trimming,
 };
 use margay::model::{dcpim, expresspass};
 use std::collections::BTreeMap;
@@ -347,7 +348,7 @@ fn both_end_every_flow_in_one_buffer() {
                 ..ns3::roce(48, 60, true)
             };
             let line = Rate::of(case.link.speed);
-            let program = program::mmu::Mmu::new(switch);
+            let program = Managed::new((), program::mmu::Mmu::new(switch));
             case.check("both", program, &[turns, turns, turns], |_| {
                 let roce = Roce::new(config, roce::control::FixedRate(line));
                 let tcp = tcp::Config {

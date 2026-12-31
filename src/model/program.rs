@@ -13,12 +13,15 @@ pub mod drill;
 pub mod flowlet;
 pub mod infiniflow;
 pub mod linkguardian;
+pub mod managed;
 pub mod mmu;
 pub mod scheduled;
 pub mod telemetry;
 
+pub use managed::{Managed, Queues, TrafficManager};
+
 use super::directory::{Destination, Source};
-use super::packet::{Address, Connections, Descriptor, Fields, Headers, Packet, SwitchId};
+use super::packet::{Address, CONTROL, Connections, Descriptor, Fields, Headers, Packet, SwitchId};
 use super::port::{Admission, Port, Speed};
 use super::random::Random;
 use super::routes::Routes;
@@ -71,6 +74,11 @@ impl Events {
         Events(self.0 | 16)
     }
 
+    /// those of both
+    pub const fn or(self, other: Events) -> Events {
+        Events(self.0 | other.0)
+    }
+
     pub(super) const fn has_ingress(self) -> bool {
         self.0 & 1 != 0
     }
@@ -110,7 +118,7 @@ pub trait Program<H>: Clone + Send {
     type Input: Hash + Clone + Send;
     type Record: Send;
     /// what `egress` keeps of each port from packet to packet, as the registers of P4
-    type Registers: Clone + Default + Send;
+    type Registers: Clone + Default + Send + 'static;
 
     const EVENTS: Events = Events::ALL;
     /// `false`: every packet takes the port of `Asic::forward`. a transport that has
@@ -257,17 +265,31 @@ pub trait Asic<H, S: Program<H>> {
     /// of the transport. none for a message
     fn header(&mut self, packet: &Descriptor<S::Shim>) -> Option<&mut H>;
     /// sends `packet` on as a switch without a program does
-    fn forward(&mut self, packet: Descriptor<S::Shim>);
+    #[inline(always)]
+    fn forward(&mut self, mut packet: Descriptor<S::Shim>) {
+        match self.route(&mut packet) {
+            Some(port) => self.send(port, packet),
+            None => self.unroutable(packet),
+        }
+    }
     /// the port that `forward` picks for `packet`. a source route loses a step by it
     fn route(&mut self, packet: &mut Descriptor<S::Shim>) -> Option<u32>;
-    fn send(&mut self, port: u32, packet: Descriptor<S::Shim>);
+    #[inline(always)]
+    fn send(&mut self, port: u32, packet: Descriptor<S::Shim>) {
+        self.enqueue(port, packet, u64::MAX);
+    }
     /// `send`, and says what has become of the packet. `threshold`: bytes that the queue of its
-    /// class may hold with it. beyond that it is trimmed or dropped, as where the queue is full
+    /// class may hold with it. beyond that it is trimmed or dropped, as where the queue is full.
+    /// all that a program sends goes this way
     fn enqueue(&mut self, port: u32, packet: Descriptor<S::Shim>, threshold: u64) -> Admission;
     /// another packet like this one, as for a multicast group
     fn replicate(&mut self, packet: &Descriptor<S::Shim>) -> Descriptor<S::Shim>
     where
         H: Clone;
+    /// a packet of the switch's own, to send as any other
+    fn create(&mut self, packet: Packet<HeadersOf<H, S>>) -> Descriptor<S::Shim>;
+    /// where packets for `to` go: `create` with this `dst`, and `forward`
+    fn address(&self, to: impl Into<Destination>) -> Address;
     /// pauses `class` at the far end of `port` until `resume_upstream`
     fn pause_upstream(&mut self, port: u32, class: u8);
     fn resume_upstream(&mut self, port: u32, class: u8);
@@ -284,7 +306,10 @@ pub trait Asic<H, S: Program<H>> {
     fn drop(&mut self, packet: Descriptor<S::Shim>);
     fn unroutable(&mut self, packet: Descriptor<S::Shim>);
     /// a packet of the switch's own, to the transport of host `packet.dst`
-    fn originate(&mut self, packet: Packet<H>);
+    fn originate(&mut self, packet: Packet<H>) {
+        let packet = self.create(packet.map(Headers::Transport));
+        self.forward(packet);
+    }
     /// a packet of `bytes` with `message`. it can be lost, and nothing sends it again
     fn send_message(
         &mut self,
@@ -292,10 +317,27 @@ pub trait Asic<H, S: Program<H>> {
         class: u8,
         bytes: u32,
         message: S::Message,
-    );
-    /// a command to an optical circuit switch. to one at the far end of a port it goes ahead of
-    /// what is queued, and to another as a packet of class 0
-    fn connect(&mut self, ocs: impl Into<Destination>, connections: Connections);
+    ) {
+        let (dst, src) = (self.address(to), Address::of(self.switch()));
+        let packet = Packet::new(dst, src, bytes, Headers::Message(message));
+        let packet = self.create(Packet { class, ..packet });
+        self.forward(packet);
+    }
+    /// a command to an optical circuit switch: `connect_at` for one at the far end of a port, and a
+    /// packet of class 0 to another
+    fn connect(&mut self, ocs: impl Into<Destination>, connections: Connections) {
+        let (dst, here) = (self.address(ocs), self.switch());
+        if dst.is_link_local() || dst.switch() == here {
+            return self.connect_at(dst.port(), connections);
+        }
+        let bytes = CONTROL + 8 * connections.len() as u32;
+        let headers = Headers::Connect(connections);
+        let packet = self.create(Packet::new(dst, Address::of(here), bytes, headers));
+        self.forward(packet);
+    }
+    /// a command to the optical circuit switch at the far end of `port`. it goes ahead of what is
+    /// queued, and is no packet
+    fn connect_at(&mut self, port: u32, connections: Connections);
     /// asks for `Program::port_idle` once `port` has sent everything. nothing comes of it if
     /// it has already
     fn notify_idle(&mut self, port: u32);

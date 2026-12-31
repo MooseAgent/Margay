@@ -6,7 +6,7 @@ use super::asic::Execution;
 use super::data_plane::DataPlane;
 use super::due_ports::DuePorts;
 use super::hardware::Hardware;
-use super::{InboxOf, NOWHERE, OutboxOf, Part, Switch, Timer, TimersOf, undeliverable};
+use super::{InboxOf, OutboxOf, Part, Switch, Timer, TimersOf, undeliverable};
 use crate::kernel::{
     Bucket, Delivery, Duration, Effects, Group, InEdge, Key, OutEdge, Slot, SortedGroup, Store,
     Time,
@@ -290,7 +290,7 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A>
     fn pass(&mut self, hardware: &mut Hardware<H, S>, port: u32, packet: Descriptor<S::Shim>) {
         // one that waits for its shaper goes first if that lets it
         self.catch_up(hardware, port);
-        hardware.enqueue(self.now, (NOWHERE, port, u64::MAX), packet, self);
+        hardware.enqueue(self.now, (port, u64::MAX), packet, self);
     }
 
     /// `port` has something to do before the event
@@ -311,10 +311,14 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A>
             (Frame::Packet(packet), Some(headers)) => {
                 // the copy first: a load right after a store to a part of it takes long
                 let mut fields = *packet;
-                let from = (from.0, fields.class());
                 if fields.goes_on() {
                     self.arrived = Some((key, headers));
-                    return data_plane.handle(self.now, from, Descriptor { fields, headers }, self);
+                    let packet = Descriptor {
+                        fields,
+                        headers,
+                        from: (from.0, fields.class()),
+                    };
+                    return data_plane.handle(self.now, packet, self);
                 }
                 self.free(headers);
                 self.lost(self.now, || undeliverable(&fields));

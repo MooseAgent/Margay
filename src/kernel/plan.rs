@@ -481,7 +481,8 @@ impl<N: Node> Graph<'_, N> {
     }
 
     /// a thread for each part: one for all of a cluster. of the parts of none, those that are as
-    /// far from where paths begin are shared out, so that a phase has work for every thread
+    /// far from where paths begin are shared out, so that a phase has work for every thread.
+    /// clusters next to each other are for different threads, since a job is often on such
     fn threads(&self, cluster: &[u32], threads: usize) -> Vec<u32> {
         let first = |part: u32| part - self.sealed.parts[part as usize].number;
         let unit = |part: u32| match cluster[part as usize] {
@@ -489,20 +490,22 @@ impl<N: Node> Graph<'_, N> {
             cluster => (0, cluster),
         };
         let parts = 0..cluster.len() as u32;
-        let (mut units, mut totals) = (BTreeMap::new(), BTreeMap::new());
+        let mut units = BTreeMap::new();
         for part in parts.clone() {
-            let (unit, weight) = (unit(part), self.weight(part));
-            *units.entry(unit).or_insert(0) += weight;
-            *totals.entry(unit.0).or_insert(0) += weight;
+            *units.entry(unit(part)).or_insert(0) += self.weight(part);
         }
-        let mut before = BTreeMap::new();
-        for ((group, _), weight) in &mut units {
-            let before = before.entry(*group).or_insert(0);
-            let middle = u128::from(*before + *weight / 2);
-            *before += *weight;
-            *weight = (middle * threads as u128 / u128::from(totals[group])) as u64;
-        }
-        parts.map(|part| units[&unit(part)] as u32).collect()
+        let mut loads = BTreeMap::new();
+        let thread = |((group, unit), weight): ((u32, u32), u64)| {
+            // the one with the least so far
+            let loads = loads.entry(group).or_insert_with(|| vec![0; threads]);
+            let least = (0..threads)
+                .min_by_key(|thread| loads[*thread])
+                .unwrap_or(0);
+            loads[least] += weight;
+            ((group, unit), least as u32)
+        };
+        let thread: BTreeMap<(u32, u32), u32> = units.into_iter().map(thread).collect();
+        parts.map(|part| thread[&unit(part)]).collect()
     }
 }
 

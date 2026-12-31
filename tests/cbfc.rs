@@ -479,15 +479,15 @@ fn an_update_goes_into_a_packet_after_its_first_256_bytes() {
         let at = Time::from_ps(after);
         network.start(at, HostId(1), flow).unwrap();
         let ran = finish(network);
-        // the first update finds the port idle, and by the second a packet has made up for it. that
-        // is due this long after a packet has begun, of which 8 bytes are preamble
-        let on_wire = (TO_SWITCH + UPDATE - after - 80) % SLOT;
+        // the first update finds the port idle and takes nothing. the second is due this long after
+        // a packet has begun with its 8 bytes of preamble
+        let on_wire = (TO_SWITCH + UPDATE - after) % SLOT;
         let wait = (10 * (8 + 256)).max(on_wire) - on_wire;
         let third = 2 * (TO_SWITCH + UPDATE) + wait;
         let of = |host| ran.done.iter().find(|(src, ..)| *src == HostId(host));
         let end = |time| Time::from_ps(time + TO_SWITCH + TO_HOST);
         assert_eq!(of(0).unwrap().2, end(third), "after {after} ps");
-        assert_eq!(of(1).unwrap().2, end(after + 99 * SLOT + 3 * 80));
+        assert_eq!(of(1).unwrap().2, end(after + 99 * SLOT + 2 * 80));
         (waited, went) = (waited + u32::from(wait > 0), went + u32::from(wait == 0));
     }
     assert!(waited > 3 && went > 3, "{waited} {went}");

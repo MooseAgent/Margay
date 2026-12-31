@@ -139,6 +139,28 @@ fn messages_meet_receives_in_the_order_in_which_they_were_sent() {
     assert_eq!(end(&trace, 1, last), US * 1_000);
 }
 
+/// the first send of a graph waits for 10 us, and the second goes at once. both have one tag, and so
+/// the first receive to start gets the message of the second send, and what follows it can begin
+#[test]
+fn messages_of_one_tag_go_by_when_they_start_and_not_by_their_place() {
+    let (mut first, mut second) = (OperationGraph::new(), OperationGraph::new());
+    let later = first.send(HostId(1), PAYLOAD, 7);
+    let at_once = first.send(HostId(1), PAYLOAD, 7);
+    let computed = first.compute(US * 10);
+    first.requires(later, computed);
+    // of these the one that is written second starts first
+    let last = second.receive(HostId(0), 7);
+    let next = second.receive(HostId(0), 7);
+    let follows = second.compute(US * 5);
+    second.requires(follows, next);
+    second.requires(last, next);
+    let trace = run(open_loop(), vec![(first, ()), (second, ())]);
+    assert!(end(&trace, 0, at_once) < US);
+    assert_eq!(end(&trace, 1, next), flight());
+    assert_eq!(end(&trace, 1, follows), flight() + US * 5);
+    assert_eq!(end(&trace, 1, last), US * 10 + flight());
+}
+
 /// two of three messages are enough, and the third changes nothing
 #[test]
 fn an_operation_can_do_with_some_of_what_it_requires() {

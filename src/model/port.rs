@@ -1531,6 +1531,12 @@ impl<G: Copy> Port<G> {
         now >= self.tx.free_at
     }
 
+    /// how long its wire has been free, in ps
+    #[inline(always)]
+    pub(super) fn idle_for(&self, now: Time) -> u64 {
+        now.as_ps().saturating_sub(self.tx.free_at.as_ps())
+    }
+
     /// one of `queues`, a bit each, is empty
     pub(super) fn lacks(&self, queues: u32) -> bool {
         queues & !self.waiting != 0

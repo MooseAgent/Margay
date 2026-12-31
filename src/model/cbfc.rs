@@ -171,6 +171,8 @@ pub(super) struct Before {
     packets: u64,
     bytes: u64,
     corrupted: u64,
+    /// how long its wire has been free, in ps
+    idle: u64,
 }
 
 impl Credits {
@@ -186,8 +188,8 @@ impl Credits {
         assert!(beyond == 0, "a lossless class that no port has a queue for");
         let edges = ports.len() as u32;
         let link = |(at, (delays, port)): (u32, ((Duration, Duration), &Port<G>))| {
-            let gap = port.speed().time(cbfc.cf_min_timer.into());
-            LinkCredits::new(cbfc.limit, classes, OutEdge(edges + at), delays, gap)
+            let times = [SET, cbfc.cf_min_timer].map(|bytes| port.speed().time(bytes.into()));
+            LinkCredits::new(cbfc.limit, classes, OutEdge(edges + at), delays, times)
         };
         Credits {
             costs: Costs {
@@ -288,12 +290,14 @@ impl Credits {
     /// port `at` may begin to send a packet. `after` follows
     #[inline(always)]
     pub(super) fn before<G: Copy>(&mut self, now: Time, at: u32, port: &mut Port<G>) -> Before {
-        port.owes(*self.links[at as usize].sets.owed(now));
+        let idle = port.idle_for(now);
+        port.owes(self.links[at as usize].sets.owed(now, idle));
         let PortCounters { packets, bytes, .. } = port.counters();
         Before {
             packets,
             bytes,
             corrupted: port.corrupted_for_good(),
+            idle,
         }
     }
 
@@ -342,7 +346,7 @@ impl Credits {
         }
         // a program may have made it longer as it left
         let bytes = (bytes - before.bytes) as u32;
-        link.sets.owed = 0;
+        link.sets.begins(now, before.idle);
         link.spends(class, self.costs.of(class, bytes));
         link.heads.push((now, port.past_head(bytes, AHEAD)));
         self.waiting.insert(at);

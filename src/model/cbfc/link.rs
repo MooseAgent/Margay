@@ -57,9 +57,13 @@ pub struct LinkCredits {
 /// the bytes of control ordered sets that a port has sent and no packet has made up for. time is
 /// divided into spans that are longer than any visit. a set of one span is taken from the first
 /// packet that begins in the span after the next, or later. so the packets of a visit do not depend
-/// on the sets that are sent in it
+/// on the sets that are sent in it. on a wire that is idle long enough they take nothing
 #[derive(Clone)]
 pub struct Sets {
+    /// all that no packet has made up for goes in this time, in ps
+    pub pause: u64,
+    /// the last packet that began after such a pause. it needs to make up for none before
+    since: Time,
     /// a span is 2^this ps
     bits: u32,
     /// that of the last packet, or of the last set if that is later
@@ -67,15 +71,20 @@ pub struct Sets {
     /// bytes of the span before, and of this
     sent: [u32; 2],
     /// of those before, which the next packet makes up for
-    pub owed: u32,
+    owed: u32,
 }
 
 impl Sets {
     /// `round_trip`: a visit is no longer than a set takes to the far end of the link, and one from
-    /// there back
-    fn new(round_trip: Duration) -> Sets {
+    /// there back. a set takes `one`, and the next one leaves after `gap`
+    fn new(round_trip: Duration, one: Duration, gap: Duration) -> Sets {
+        let bits = u64::BITS - round_trip.as_ps().leading_zeros();
+        // those of 3 spans
+        let most = (3 << bits) / gap.as_ps().max(one.as_ps()).max(1) + 3;
         Sets {
-            bits: u64::BITS - round_trip.as_ps().leading_zeros(),
+            pause: most * one.as_ps(),
+            since: Time::ZERO,
+            bits,
             span: 0,
             sent: [0; 2],
             owed: 0,
@@ -97,20 +106,36 @@ impl Sets {
         }
     }
 
+    /// bytes that a packet makes up for if it begins at `now`, on a wire that has been free for
+    /// `idle` ps
+    #[inline(always)]
+    pub fn owed(&mut self, now: Time, idle: u64) -> u32 {
+        self.reach(now.as_ps() >> self.bits);
+        match idle >= self.pause {
+            true => 0,
+            false => self.owed,
+        }
+    }
+
+    /// it does
+    #[inline(always)]
+    pub fn begins(&mut self, now: Time, idle: u64) {
+        self.owed = 0;
+        if idle >= self.pause {
+            (self.since, self.sent) = (now, [0; 2]);
+        }
+    }
+
     /// one leaves at `now`
     #[inline(always)]
     fn sends(&mut self, now: Time) {
+        if now < self.since {
+            return;
+        }
         let span = now.as_ps() >> self.bits;
         self.reach(span);
         let place = 1 + span - self.span;
         self.sent[place as usize] += SET;
-    }
-
-    /// bytes that a packet makes up for if it begins at `now`. none are left then
-    #[inline(always)]
-    pub fn owed(&mut self, now: Time) -> &mut u32 {
-        self.reach(now.as_ps() >> self.bits);
-        &mut self.owed
     }
 
     /// no packet makes up for any before, in ps
@@ -245,13 +270,13 @@ fn next_if(releases: &mut std::slice::Iter<Release>, until: Time) -> Option<Rele
 
 impl LinkCredits {
     /// `delays`: of a control ordered set to the far end, and that with the one of another from there.
-    /// `gap`: what CF_min_timer takes
+    /// `one`: what it takes on the wire. `gap`: what CF_min_timer takes
     pub fn new(
         limit: CreditLimit,
         classes: usize,
         edge: OutEdge,
         (delay, round_trip): (Duration, Duration),
-        gap: Duration,
+        [one, gap]: [Duration; 2],
     ) -> LinkCredits {
         let vc = Vc {
             left: limit.credits().into(),
@@ -271,7 +296,7 @@ impl LinkCredits {
             gap,
             vcs: vec![vc; classes].into(),
             heads: vec![(Time::ZERO, Time::ZERO)],
-            sets: Sets::new(round_trip),
+            sets: Sets::new(round_trip, one, gap),
             cc_update: Time::MAX,
         }
     }

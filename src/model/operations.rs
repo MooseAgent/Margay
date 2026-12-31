@@ -15,8 +15,8 @@ use std::sync::Arc;
 #[derive(Clone, Default, Debug)]
 pub struct OperationGraph {
     plan: Arc<Plan>,
-    /// until it runs: how many messages it has to or from a host with a tag
-    messages: BTreeMap<(Way, HostId, u32), u32>,
+    /// until it runs: `Plan::kinds` by message
+    kinds: BTreeMap<(Way, HostId, u32), u32>,
     run: Run,
 }
 
@@ -35,6 +35,8 @@ pub struct OperationId(pub u32);
 struct Plan {
     operations: Vec<Operation>,
     edges: Vec<Edge>,
+    /// how many kinds of messages there are: to or from which host, and with which tag
+    kinds: u32,
     overhead: Duration,
     eager: u64,
 }
@@ -53,16 +55,21 @@ struct Operation {
 #[derive(Clone, Copy, Debug)]
 enum What {
     Compute(Duration),
-    /// with their `Flow::tag`
     Send {
         to: HostId,
         bytes: u64,
-        tag: u64,
+        message: Message,
     },
     Receive {
         from: HostId,
-        tag: u64,
+        message: Message,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Message {
+    tag: u32,
+    kind: u32,
 }
 
 /// `to` waits for an operation, or for its start alone
@@ -84,6 +91,8 @@ struct Run {
     cpus: Vec<Time>,
     /// by `Flow::id`
     sends: Vec<OperationId>,
+    /// of each of `Plan::kinds`, the sends or the receives that have started
+    started: Vec<u32>,
     /// by sender and `Flow::tag`: the receive that waits for a message, or none where the message
     /// waits for its receive
     messages: BTreeMap<(HostId, u64), Option<OperationId>>,
@@ -129,15 +138,15 @@ impl OperationGraph {
     /// a flow
     pub fn send(&mut self, to: HostId, bytes: u64, tag: u32) -> OperationId {
         assert!(bytes > 0, "a send of no bytes");
-        let tag = self.number((Way::To, to, tag));
-        self.add(What::Send { to, bytes, tag })
+        let message = self.message((Way::To, to, tag));
+        self.add(What::Send { to, bytes, message })
     }
 
-    /// ends when its message is there. with one tag, the first receive from a host is for the first
-    /// send in the graph of that host, the second for the second, and so on
+    /// ends when its message is there. of those with one tag, the first receive from a host to start
+    /// is for the first send of that host to start, the second for the second, and so on, as in MPI
     pub fn receive(&mut self, from: HostId, tag: u32) -> OperationId {
-        let tag = self.number((Way::From, from, tag));
-        self.add(What::Receive { from, tag })
+        let message = self.message((Way::From, from, tag));
+        self.add(What::Receive { from, message })
     }
 
     /// `later` starts after the end of `earlier`
@@ -176,11 +185,12 @@ impl OperationGraph {
         }
     }
 
-    /// `Flow::tag` of the next message
-    fn number(&mut self, message: (Way, HostId, u32)) -> u64 {
-        let count = self.messages.entry(message).or_default();
-        *count += 1;
-        u64::from(message.2) << 32 | u64::from(*count)
+    fn message(&mut self, message: (Way, HostId, u32)) -> Message {
+        let next = self.kinds.len() as u32;
+        let kind = *self.kinds.entry(message).or_insert(next);
+        self.plan().kinds = self.kinds.len() as u32;
+        let (.., tag) = message;
+        Message { tag, kind }
     }
 
     fn plan(&mut self) -> &mut Plan {
@@ -236,6 +246,7 @@ impl Run {
         self.left = operations.len() as u32;
         let last = operations.iter().map(|it| usize::from(it.cpu)).max();
         self.cpus = vec![Time::ZERO; last.map_or(0, |last| last + 1)];
+        self.started = vec![0; plan.kinds as usize];
         let first = (0..).zip(operations).filter(|(_, it)| it.requires == 0);
         (self.now).extend(first.map(|(number, _)| Moment::Ready(OperationId(number))));
     }
@@ -258,16 +269,18 @@ impl Run {
                     match plan.at(id).what {
                         What::Compute(duration) => self.expect(duration, Moment::End(id), host),
                         What::Send { .. } => self.expect(plan.overhead, Moment::Leave(id), host),
-                        What::Receive { from, tag } => {
+                        What::Receive { from, message } => {
+                            let tag = self.tag(message);
                             self.meet(plan, (from, tag), Some(id), host);
                         }
                     }
                 }
                 Moment::Leave(id) => {
                     let Operation { what, port, .. } = plan.at(id);
-                    let What::Send { to, bytes, tag } = what else {
+                    let What::Send { to, bytes, message } = what else {
                         unreachable!("a send leaves");
                     };
+                    let tag = self.tag(message);
                     let flow = Flow::new(to, self.sends.len() as u32, bytes);
                     let port = port.map(u32::from);
                     self.sends.push(id);
@@ -283,6 +296,13 @@ impl Run {
                 }
             }
         }
+    }
+
+    /// `Flow::tag` of the next message of a kind
+    fn tag(&mut self, Message { tag, kind }: Message) -> u64 {
+        let started = &mut self.started[kind as usize];
+        *started += 1;
+        u64::from(tag) << 32 | u64::from(*started)
     }
 
     /// `moment` comes after `wait`
@@ -362,7 +382,7 @@ impl<M> Application<M> for OperationGraph {
 
     fn input<H: Host<OperationGraph, M>>(&mut self, (): (), host: &mut H) {
         assert!(self.run.waits.is_empty(), "a graph runs once");
-        self.messages = BTreeMap::new();
+        self.kinds = BTreeMap::new();
         self.run.begin(&self.plan);
         self.run.go(&self.plan, host);
     }

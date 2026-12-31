@@ -94,6 +94,8 @@ pub struct ClassCredits<'a, 'b, G> {
     head: u64,
     /// no packet makes up for sets before
     sets_from: u64,
+    /// `Sets::pause`
+    pause: u64,
 }
 
 impl<G: Copy> ClassCredits<'_, '_, G> {
@@ -125,9 +127,10 @@ impl<G: Copy> ClassCredits<'_, '_, G> {
     }
 
     #[cold]
-    fn take_sets(&mut self, now: u64) -> u64 {
-        let sets = &mut self.port.link.sets;
-        let bytes = std::mem::take(sets.owed(Time::from_ps(now)));
+    fn take_sets(&mut self, now: u64, idle: u64) -> u64 {
+        let (sets, now) = (&mut self.port.link.sets, Time::from_ps(now));
+        let bytes = sets.owed(now, idle);
+        sets.begins(now, idle);
         self.sets_from = sets.from();
         self.wire.time(bytes.into())
     }
@@ -139,7 +142,7 @@ impl<G: Copy> ClassFlowControl for ClassCredits<'_, '_, G> {
         &mut self,
         bytes: u32,
         came: Option<Place>,
-        ready: u64,
+        (free_at, ready): (u64, u64),
         until: u64,
     ) -> Option<(u64, u64)> {
         self.measure(bytes);
@@ -152,8 +155,9 @@ impl<G: Copy> ClassFlowControl for ClassCredits<'_, '_, G> {
         }
         self.left -= i64::from(self.credits);
         self.spent = self.spent.wrapping_add(self.credits);
-        let sets = match now >= self.sets_from {
-            true => self.take_sets(now),
+        let idle = now - free_at;
+        let sets = match now >= self.sets_from || idle >= self.pause {
+            true => self.take_sets(now, idle),
             false => 0,
         };
         let head = Time::from_ps(now + sets + self.head);
@@ -243,6 +247,7 @@ impl<'b, G: Copy> FlowControl for PortCredits<'b, G> {
             credits: 0,
             head: 0,
             sets_from: self.link.sets.from(),
+            pause: self.link.sets.pause,
             is_lossless,
             port: self,
         }
@@ -272,7 +277,7 @@ impl<'b, G: Copy> FlowControl for PortCredits<'b, G> {
     #[inline(always)]
     fn sends(
         &mut self,
-        now: u64,
+        (now, idle): (u64, u64),
         packet: (usize, u32),
         came: Option<Place>,
         wire: &Serialization,
@@ -292,8 +297,8 @@ impl<'b, G: Copy> FlowControl for PortCredits<'b, G> {
                 held,
             );
         }
-        let sets = std::mem::take(self.link.sets.owed(now));
-        let sets = wire.time(sets.into());
+        let sets = wire.time(self.link.sets.owed(now, idle).into());
+        self.link.sets.begins(now, idle);
         let head = sets + wire.with_preamble(packet.1.min(AHEAD));
         self.link.heads.push((now, now + Duration::from_ps(head)));
         sets

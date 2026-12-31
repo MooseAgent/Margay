@@ -79,6 +79,7 @@ pub struct Header {
 
 #[derive(Clone, Default)]
 struct Arrived {
+    /// `Received::packets` is that of `packets`
     received: Received,
     packets: PsnSet,
     /// how many the flow has. 0: the last has not come
@@ -132,7 +133,11 @@ impl OpenLoop {
     /// what has arrived of flow `flow` from `src`. none once it is complete, or if nothing has
     pub fn received(&self, src: HostId, flow: u32) -> Option<Received> {
         let place = self.places.get(&(src, flow))?;
-        Some(self.arrived[*place as usize].received)
+        let arrived = &self.arrived[*place as usize];
+        Some(Received {
+            packets: arrived.packets.len(),
+            ..arrived.received
+        })
     }
 
     /// flows to this host that are complete
@@ -233,17 +238,16 @@ impl OpenLoop {
                 ttl: 127,
                 ..Packet::new(dst, nic.address(port), header + payload, segment)
             };
-            let ended = (*left == 0).then_some(*flow);
-            if ended.is_some() {
-                self.waiting.pop_front();
-            }
+            let is_last = *left == 0;
             self.sent = self.sent.wrapping_add(1);
             nic.send(port, packet);
-            if let Some(flow) = ended {
-                nic.sent(flow);
-            }
-            if self.waiting.is_empty() {
-                return;
+            if is_last {
+                if let Some(ended) = self.waiting.pop_front() {
+                    nic.sent(ended.flow);
+                }
+                if self.waiting.is_empty() {
+                    return;
+                }
             }
             self.wait_for(port, nic);
         }
@@ -329,7 +333,6 @@ impl Transport for OpenLoop {
                 return;
             }
             received.bytes += size;
-            received.packets += 1;
             if is_last {
                 *all = u64::from(number) + 1;
             }

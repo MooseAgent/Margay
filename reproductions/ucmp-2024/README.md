@@ -34,7 +34,7 @@ UCMP can know the size of a flow from its start, or take what the flow has sent 
 
 | Scheme | Paper | Computed | NDP | DCTCP |
 | --- | --- | --- | --- | --- |
-| UCMP, known sizes | 0.63 | 0.64 | 0.57 | 0.58 |
+| UCMP, known sizes | 0.63 | 0.64 | 0.57 | 0.57 to 0.58 |
 | UCMP, flow aging | not given | 0.51 | 0.43 to 0.44 | 0.47 |
 | VLB, as RotorLB | 0.50 | 0.50 | 0.50 | 0.50 |
 | KSP | 0.36 | 0.36 | 0.28 to 0.29 | 0.38 |
@@ -56,9 +56,9 @@ The table has the median FCT in µs by flow size, over the same seeds.
 | UCMP, flow aging | NDP | 30 to 33 | 168 to 184 | 1,870 to 2,070 | 21,400 to 21,500 |
 | KSP | NDP | 86 to 98 | 442 to 533 | 4,340 to 5,190 | 15,100 to 16,600 |
 | Opera | NDP | 272 to 273 | 1,250 to 1,290 | 11,800 to 12,000 | 25,300 to 25,500 |
-| UCMP, known sizes | DCTCP | 22.5 to 22.6 | 147 to 156 | 2,650 to 2,730 | 37,000 to 37,900 |
-| UCMP, flow aging | DCTCP | 23.4 to 24.1 | 168 to 172 | 2,360 to 2,480 | 21,600 to 22,200 |
-| KSP | DCTCP | 28.1 to 28.7 | 218 to 234 | 2,550 to 2,700 | 12,100 to 12,600 |
+| UCMP, known sizes | DCTCP | 22.7 to 23.2 | 156 to 158 | 2,440 to 2,500 | 36,800 to 37,500 |
+| UCMP, flow aging | DCTCP | 23.3 to 23.9 | 166 to 176 | 2,350 to 2,470 | 21,800 to 22,100 |
+| KSP | DCTCP | 28.0 to 28.8 | 222 to 239 | 2,520 to 2,650 | 12,000 to 12,600 |
 | VLB | RotorLB | 955 to 958 | 1,750 | 2,780 to 2,830 | 7,870 to 8,350 |
 
 A packet under VLB waits for the one circuit to its destination, up to 900 µs, so even the shortest flow takes that long. UCMP does not wait for short flows, and its longest flows pay for it: with known sizes all their packets wait for paths with few hops, and at the end of a run 1% to 4% of them are not done. With flow aging the first packets of a long flow go by the fast paths of short ones. That costs short flows up to 2.1x the time with NDP, and long flows are done 1.7x to 1.8x sooner.

@@ -1,59 +1,39 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 #
-# the experiment of this commit: what each thread does with its time as a run gets more of them,
-# beside as many runs of 1 thread at once, which share nothing but the machine
+# the experiment of this commit: a network in more domains than there are threads, which take
+# domains from each other. DOMAINS: how many for each thread
 set -euo pipefail
 cd "$(dirname "$0")/.."
 try/machine.sh
-perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1 || true)
-[ -n "$perf" ] || perf=perf
-export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
 clos=$(cargo bench --locked --features mimalloc --bench clos --no-run --message-format json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | tail -1)
 cargo build --release --locked --features mimalloc --example ue_1_1 2>/dev/null
 ue=target/release/examples/ue_1_1
-permutation() { echo "Nodes $1"; echo "Connections $1"; for ((i = 0; i < $1; i++)); do echo "$i->$(((i + $1 / 2) % $1)) id $((i + 1)) start 0 size $2"; done; }
-permutation 1024 4000000 >/tmp/1024.cm
-permutation 8192 1000000 >/tmp/8192.cm
+# hosts of the network, those of a job, which send to each other, and bytes of a flow
+job() { echo "Nodes $1"; echo "Connections $2"; for ((i = 0; i < $2; i++)); do echo "$i->$(((i + $2 / 2) % $2)) id $((i + 1)) start 0 size $3"; done; }
+job 1024 1024 4000000 >/tmp/1024.cm
+job 8192 8192 1000000 >/tmp/8192.cm
+job 1024 256 16000000 >/tmp/1024.quarter.cm
+job 8192 2048 4000000 >/tmp/8192.quarter.cm
 least() { sort -n | head -1; }
-for size in '16 16 10000' '64 32 1500' '256 32 300'; do
+once() {
+    case $1 in
+    clos*) # shellcheck disable=SC2086
+        "$clos" ${1#clos } "$2" 2>/tmp/clocks | awk '{ print $(NF-3) }' ;;
+    ue*) # shellcheck disable=SC2086
+        "$ue" ${1#ue } threads="$2" gbps=400 >/dev/null 2>/tmp/clocks
+        awk '/^thread/ { split($6 "/" $8, t, "/"); s = 0; for (i in t) s += t[i]; if (s > most) most = s } END { print most }' /tmp/clocks ;;
+    esac
+}
+for what in 'clos 16 16 10000' 'clos 64 32 1500' 'clos 256 32 300' 'ue 16 /tmp/1024.cm' 'ue 32 /tmp/8192.cm' 'ue 16 /tmp/1024.quarter.cm' 'ue 32 /tmp/8192.quarter.cm'; do
     for turn in 1 2 3; do
-        for threads in 1 2 3 4; do
-            # shellcheck disable=SC2086
-            "$clos" $size "$threads" 2>/tmp/clocks | awk '{ print $(NF-3) }' >/tmp/ns
-            echo "$(cat /tmp/ns) $(tr '\n' ';' </tmp/clocks)" >>"/tmp/clos.$threads"
-        done
-        for copies in 2 4; do
-            for ((i = 0; i < copies; i++)); do
-                # shellcheck disable=SC2086
-                "$clos" $size 1 2>/dev/null | awk '{ print $(NF-3) }' >"/tmp/copy.$i" &
-            done
-            wait
-            cat /tmp/copy.? | awk '{ s += $1; n++ } END { print s / n }' >>"/tmp/copies.$copies"
-            rm /tmp/copy.?
+        for variant in 1/1 2/1 2/2 2/4 2/8 3/1 3/2 3/4 3/8 4/1 4/2 4/4 4/8; do
+            export DOMAINS=${variant#*/}
+            echo "$(once "$what" "${variant%/*}") $(tr '\n' ';' </tmp/clocks)" >>"/tmp/r.${variant/\//.}"
         done
     done
-    for threads in 1 2 3 4; do echo "@clos $size threads=$threads ns: $(least <"/tmp/clos.$threads")"; done
-    for copies in 2 4; do echo "@clos $size copies=$copies ns of each: $(least <"/tmp/copies.$copies")"; done
-    rm /tmp/clos.? /tmp/copies.?
-done
-for run in '16 /tmp/1024.cm' '32 /tmp/8192.cm'; do
-    for turn in 1 2 3; do
-        for threads in 1 2 3 4; do
-            # shellcheck disable=SC2086
-            /usr/bin/time -f %e -o /tmp/s "$ue" $run threads="$threads" 2>/tmp/clocks | tail -1 >/tmp/last
-            echo "$(cat /tmp/s) $(tail -1 /tmp/last | grep -o 'events.*') $(tr '\n' ';' </tmp/clocks)" >>"/tmp/ue.$threads"
-        done
+    for variant in 1/1 2/1 2/2 2/4 2/8 3/1 3/2 3/4 3/8 4/1 4/2 4/4 4/8; do
+        echo "@$what threads/domains=$variant: $(least <"/tmp/r.${variant/\//.}")"
     done
-    for threads in 1 2 3 4; do echo "@ue $run threads=$threads s: $(least <"/tmp/ue.$threads")"; done
-    rm /tmp/ue.?
-done
-# which code waits for memory: the same work per event in a small and a large network
-permutation 128 4000000 >/tmp/128.cm
-for run in '8 /tmp/128.cm' '32 /tmp/8192.cm'; do
-    # shellcheck disable=SC2086
-    "$perf" stat -x, -e cycles:u,instructions:u,branch-misses:u "$ue" $run 2>&1 >/dev/null | awk -F, 'NF > 3 { print "@ue", $3, $1 }'
-    # shellcheck disable=SC2086
-    "$perf" record -q -e cycles:u -o /tmp/record "$ue" $run >/dev/null 2>&1 || continue
-    "$perf" report -i /tmp/record --stdio --percent-limit 1 -F overhead,symbol 2>/dev/null | grep -v '^#' | grep . | head -30 | cut -c1-170 | sed "s/^/@top ${run%% *}: /"
+    rm /tmp/r.*
 done

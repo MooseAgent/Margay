@@ -24,8 +24,9 @@ use std::thread;
 
 /// gives each node what `Sequential` gives it, in the same order, and has the same trace
 pub struct Parallel<N: Node> {
-    /// one per thread
+    /// one per domain
     workers: Vec<Worker<N>>,
+    threads: usize,
     /// per part: its thread, and its place there. those of a node next to each other
     placement: Arc<[(u32, u32)]>,
     /// per node, its first part
@@ -126,7 +127,14 @@ impl<N: Node> Parallel<N> {
     fn start(inputs: Inputs<N>, threads: usize, checksum: bool) -> Parallel<N> {
         let mut sealed = inputs.seal();
         let count = sealed.nodes.len();
-        let threads = threads.clamp(1, count.max(1));
+        let executors = threads.clamp(1, count.max(1));
+        // try: domains for each thread
+        #[allow(clippy::disallowed_methods)]
+        let each = std::env::var("DOMAINS").map_or(1, |n| n.parse().unwrap());
+        let threads = match executors {
+            1 => 1,
+            _ => (executors * each).clamp(1, count.max(1)),
+        };
         let plan = plan(&sealed, threads);
         assert!(
             plan.is_safe(&sealed),
@@ -212,6 +220,7 @@ impl<N: Node> Parallel<N> {
         }
         Parallel {
             workers,
+            threads: executors,
             placement,
             first: first.into(),
             phases,
@@ -328,7 +337,7 @@ impl<N: Node> Parallel<N> {
     }
 
     pub fn threads(&self) -> usize {
-        self.workers.len()
+        self.threads
     }
 
     /// parts of a pass. threads meet at the beginning of each
@@ -378,7 +387,14 @@ where
         let mut report = Report::new();
         match &mut self.workers[..] {
             [worker] => worker.run_alone(progress, self.phases, &mut report, sink),
-            workers => run_threads(workers, progress, self.phases, &mut report, sink),
+            workers => run_threads(
+                workers,
+                self.threads,
+                progress,
+                self.phases,
+                &mut report,
+                sink,
+            ),
         }
         let mut first = None;
         for worker in &mut self.workers {
@@ -420,6 +436,7 @@ where
             violation: worker.violation,
         };
         Parallel {
+            threads: self.threads,
             workers: self.workers.iter().map(worker).collect(),
             placement: self.placement.clone(),
             first: self.first.clone(),
@@ -450,74 +467,13 @@ impl<N: Node> Worker<N> {
             self.out.mailboxes.begin_pass(pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, progress.until);
-                clocks.visit[(phase as usize).min(7)] += clocks.lap();
+                clocks.work[(phase as usize).min(7)] += clocks.lap();
             }
             self.report(pass + 1, report);
             progress = progress.next(self.out.mailboxes.calendar.bounds, report);
             report.write(sink);
         }
-        clocks.print(0, phases, self.out.events);
-    }
-
-    /// one of several threads. they meet at the beginning of each phase. `ready`: called when
-    /// all have done a pass
-    fn run_with_others(
-        &mut self,
-        thread: usize,
-        phases: usize,
-        shared: &Shared<N>,
-        mut ready: impl FnMut(&mut Report<N>),
-        clocks: &mut Clocks,
-    ) {
-        let _guard = PanicGuard(&shared.barrier);
-        clocks.lap();
-        let bounds = self.out.mailboxes.calendar.bounds;
-        let (mut pass, mut round) = (shared.progress().pass.unwrap_or(0), 0);
-        let mut mail: Vec<_> = (0..shared.threads).map(|_| Mail::default()).collect();
-        loop {
-            self.out.mailboxes.begin_pass(pass);
-            self.report(pass, &mut lock(&shared.report));
-            self.post((round, 0), thread, shared, &mut mail);
-            clocks.post += clocks.lap();
-            if !shared.barrier.wait(|| shared.decide(bounds)) {
-                return;
-            }
-            clocks.wait[0] += clocks.lap();
-            if thread == 0 {
-                ready(&mut lock(&shared.ready));
-            }
-            self.collect(round, thread, shared);
-            clocks.collect += clocks.lap();
-            round += 1;
-            let progress = shared.progress();
-            match progress.pass {
-                Some(next) if next == pass => (),
-                // nothing is due before, and nobody has posted anything
-                Some(next) => {
-                    pass = next;
-                    continue;
-                }
-                // what was posted is for a later run
-                None => return,
-            }
-            self.visit_all(0, progress.until);
-            clocks.visit[0] += clocks.lap();
-            clocks.passes += 1;
-            for phase in 1..phases as u32 {
-                self.post((round, phase), thread, shared, &mut mail);
-                clocks.post += clocks.lap();
-                if !shared.barrier.wait(|| ()) {
-                    return;
-                }
-                clocks.wait[(phase as usize).min(7)] += clocks.lap();
-                self.collect(round, thread, shared);
-                clocks.collect += clocks.lap();
-                round += 1;
-                self.visit_all(phase, progress.until);
-                clocks.visit[(phase as usize).min(7)] += clocks.lap();
-            }
-            pass += 1;
-        }
+        clocks.print(0, phases);
     }
 
     /// hands over what other threads need for this phase. `mail`: empty, one for each of them
@@ -525,7 +481,7 @@ impl<N: Node> Worker<N> {
         &mut self,
         (round, phase): (usize, u32),
         thread: usize,
-        shared: &Shared<N>,
+        shared: &Shared<'_, N>,
         mail: &mut [MailOf<N>],
     ) {
         let mut from = 0;
@@ -544,11 +500,11 @@ impl<N: Node> Worker<N> {
     }
 
     /// takes in what other threads have posted for this one
-    fn collect(&mut self, round: usize, thread: usize, shared: &Shared<N>) {
+    fn collect(&mut self, round: usize, thread: usize, shared: &Shared<'_, N>) {
         let Outbox {
             mailboxes, bodies, ..
         } = &mut self.out;
-        for from in 0..shared.threads {
+        for from in 0..shared.domains {
             mailboxes.take_over(&mut lock(shared.mail(round, (from, thread))), bodies);
         }
     }
@@ -657,8 +613,15 @@ impl<N: Node> Report<N> {
 
 type MailOf<N> = Mail<<N as Node>::Message, <N as Node>::Body>;
 
-struct Shared<N: Node> {
-    threads: usize,
+struct Shared<'a, N: Node> {
+    domains: usize,
+    workers: Vec<Mutex<&'a mut Worker<N>>>,
+    /// by domain: the thread that had it last, the last round it was done in, and what it had
+    /// to do in the last pass, by phase
+    homes: Vec<AtomicUsize>,
+    rounds: Vec<AtomicUsize>,
+    costs: Vec<Vec<AtomicU64>>,
+    steals: AtomicUsize,
     barrier: Barrier,
     /// for rounds with an even number and the others: a thread may post for the next while
     /// another collects
@@ -671,9 +634,130 @@ struct Shared<N: Node> {
     report: Mutex<Report<N>>,
 }
 
-impl<N: Node> Shared<N> {
+impl<N: Node> Shared<'_, N> {
     fn mail(&self, round: usize, (from, to): (usize, usize)) -> &Mutex<MailOf<N>> {
-        &self.mail[round % 2][to * self.threads + from]
+        &self.mail[round % 2][to * self.domains + from]
+    }
+
+    /// a thread takes `domain` for this round, unless another has
+    fn claim(&self, domain: usize, round: usize) -> bool {
+        let last = &self.rounds[domain];
+        last.compare_exchange(round - 1, round, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// `work` for every domain, by whichever thread comes first. each has its own, and takes
+    /// those of others once these are done
+    fn each(
+        &self,
+        thread: usize,
+        (round, phase): (usize, usize),
+        mut work: impl FnMut(usize, &mut Worker<N>),
+    ) {
+        let mut run = |domain: usize| {
+            let worker = &mut **lock(&self.workers[domain]);
+            let before = worker.out.events;
+            work(domain, worker);
+            self.costs[phase][domain].store(worker.out.events - before, Ordering::Relaxed);
+        };
+        for domain in 0..self.domains {
+            let is_own = self.homes[domain].load(Ordering::Relaxed) == thread;
+            if is_own && self.claim(domain, round) {
+                run(domain);
+            }
+        }
+        loop {
+            let is_left = |domain: &usize| self.rounds[*domain].load(Ordering::Relaxed) < round;
+            let cost = |domain: &usize| self.costs[phase][*domain].load(Ordering::Relaxed);
+            let Some(domain) = (0..self.domains).filter(is_left).max_by_key(cost) else {
+                return;
+            };
+            if self.claim(domain, round) {
+                self.homes[domain].store(thread, Ordering::Relaxed);
+                self.steals.fetch_add(1, Ordering::Relaxed);
+                run(domain);
+            }
+        }
+    }
+
+    /// one of several threads. they meet at the beginning of each phase. `ready`: called when
+    /// all have done a pass
+    fn execute(
+        &self,
+        thread: usize,
+        phases: usize,
+        bounds: Bounds,
+        mut ready: impl FnMut(&mut Report<N>),
+        clocks: &mut Clocks,
+    ) {
+        let _guard = PanicGuard(&self.barrier);
+        clocks.lap();
+        let mut pass = self.progress().pass.unwrap_or(0);
+        let mut round = 1;
+        let mut mail: Vec<_> = (0..self.domains).map(|_| Mail::default()).collect();
+        let first = |pass, round, mail: &mut [MailOf<N>]| {
+            self.each(thread, (round, 0), |domain, worker| {
+                worker.out.mailboxes.begin_pass(pass);
+                worker.report(pass, &mut lock(&self.report));
+                worker.post((round, 0), domain, self, mail);
+            });
+        };
+        first(pass, round, &mut mail);
+        clocks.work[0] += clocks.lap();
+        loop {
+            if !self.barrier.wait(|| self.decide(bounds)) {
+                return;
+            }
+            clocks.wait[0] += clocks.lap();
+            if thread == 0 {
+                ready(&mut lock(&self.ready));
+            }
+            let progress = self.progress();
+            match progress.pass {
+                Some(next) if next == pass => (),
+                // nothing is due before, and nobody has posted anything
+                Some(next) => {
+                    pass = next;
+                    round += 1;
+                    first(pass, round, &mut mail);
+                    clocks.work[0] += clocks.lap();
+                    continue;
+                }
+                // what was posted is for a later run
+                None => {
+                    round += 1;
+                    self.each(thread, (round, 0), |domain, worker| {
+                        worker.collect(round - 1, domain, self);
+                    });
+                    return;
+                }
+            }
+            clocks.passes += 1;
+            for phase in 0..phases {
+                if phase > 0 {
+                    if !self.barrier.wait(|| ()) {
+                        return;
+                    }
+                    clocks.wait[phase.min(7)] += clocks.lap();
+                }
+                round += 1;
+                self.each(thread, (round, phase), |domain, worker| {
+                    worker.collect(round - 1, domain, self);
+                    worker.visit_all(phase as u32, progress.until);
+                    let next = match phase + 1 < phases {
+                        true => phase as u32 + 1,
+                        false => {
+                            worker.out.mailboxes.begin_pass(pass + 1);
+                            worker.report(pass + 1, &mut lock(&self.report));
+                            0
+                        }
+                    };
+                    worker.post((round, next), domain, self, &mut mail);
+                });
+                clocks.work[phase.min(7)] += clocks.lap();
+            }
+            pass += 1;
+        }
     }
 
     fn progress(&self) -> Progress {
@@ -696,9 +780,10 @@ impl<N: Node> Shared<N> {
     }
 }
 
-/// a thread for each worker. this one has the first
+/// goes through the domains on so many threads, of which this is the first
 fn run_threads<N>(
     workers: &mut [Worker<N>],
+    threads: usize,
     progress: Progress,
     phases: usize,
     report: &mut Report<N>,
@@ -710,31 +795,45 @@ fn run_threads<N>(
     N::Input: Send,
     N::Record: Send,
 {
-    let threads = workers.len();
+    let domains = workers.len();
+    let bounds = workers[0].out.mailboxes.calendar.bounds;
     let mail = |_| Mutex::new(Mail::default());
     let shared = Shared {
-        threads,
+        domains,
+        homes: (0..domains)
+            .map(|domain| AtomicUsize::new(domain * threads / domains))
+            .collect(),
+        rounds: (0..domains).map(|_| AtomicUsize::new(0)).collect(),
+        costs: (0..phases)
+            .map(|_| (0..domains).map(|_| AtomicU64::new(0)).collect())
+            .collect(),
+        steals: AtomicUsize::new(0),
+        workers: workers.iter_mut().map(Mutex::new).collect(),
         barrier: Barrier::new(threads),
-        mail: std::array::from_fn(|_| (0..threads * threads).map(mail).collect()),
+        mail: std::array::from_fn(|_| (0..domains * domains).map(mail).collect()),
         pass: AtomicU64::new(progress.pass.unwrap_or(u64::MAX)),
         until: AtomicU64::new(progress.until),
         ready: Mutex::new(Report::new()),
         report: Mutex::new(Report::new()),
     };
     thread::scope(|scope| {
-        let (first, others) = workers.split_first_mut().expect("two workers or more");
-        for (thread, worker) in (1..).zip(others) {
+        for thread in 1..threads {
             let shared = &shared;
             scope.spawn(move || {
                 let mut clocks = Clocks::new();
-                worker.run_with_others(thread, phases, shared, |_| (), &mut clocks);
-                clocks.print(thread, phases, worker.out.events);
+                shared.execute(thread, phases, bounds, |_| (), &mut clocks);
+                clocks.print(thread, phases);
             });
         }
         let mut clocks = Clocks::new();
-        first.run_with_others(0, phases, &shared, |ready| ready.write(sink), &mut clocks);
-        clocks.print(0, phases, first.out.events);
+        shared.execute(0, phases, bounds, |ready| ready.write(sink), &mut clocks);
+        clocks.print(0, phases);
     });
+    eprintln!(
+        "domains {domains} steals {} in {} rounds",
+        shared.steals.load(Ordering::Relaxed),
+        shared.rounds[0].load(Ordering::Relaxed)
+    );
     let ready = shared.ready.into_inner();
     *report = ready.unwrap_or_else(PoisonError::into_inner);
 }
@@ -803,9 +902,7 @@ impl Drop for PanicGuard<'_> {
 struct Clocks {
     at: std::time::Instant,
     passes: u64,
-    post: u64,
-    collect: u64,
-    visit: [u64; 8],
+    work: [u64; 8],
     wait: [u64; 8],
 }
 
@@ -815,9 +912,7 @@ impl Clocks {
         Clocks {
             at: std::time::Instant::now(),
             passes: 0,
-            post: 0,
-            collect: 0,
-            visit: [0; 8],
+            work: [0; 8],
             wait: [0; 8],
         }
     }
@@ -829,16 +924,14 @@ impl Clocks {
         took
     }
 
-    fn print(&self, thread: usize, phases: usize, events: u64) {
+    fn print(&self, thread: usize, phases: usize) {
         let ms = |ns: &u64| format!("{:.1}", *ns as f64 / 1e6);
         let all = |of: &[u64]| of.iter().take(phases).map(ms).collect::<Vec<_>>().join("/");
         eprintln!(
-            "thread {thread} passes {} events {events} visit {} wait {} post {} collect {}",
+            "thread {thread} passes {} work {} wait {}",
             self.passes,
-            all(&self.visit),
+            all(&self.work),
             all(&self.wait),
-            ms(&self.post),
-            ms(&self.collect)
         );
     }
 }

@@ -16,7 +16,7 @@
 
 mod fabric;
 
-use fabric::{HOST, LATENCY, SEED, TO_HOST, TRUNK, timed};
+use fabric::{HOST, SEED, TRUNK, timed};
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ue_1_1::{CSIG_INTERVAL, cbfc};
 use margay::model::program::csig::{Csig, SignalType};
@@ -142,10 +142,16 @@ where
             ..Buffer::new(options.get("size", 1 << 30))
         });
     }
-    let spines: Vec<_> = (0..each).map(|_| network.switch(LATENCY)).collect();
+    // try: a shorter pass
+    let pipeline = Duration::from_ns(options.get("pipeline", 250));
+    let to_host = margay::model::Link {
+        delay: HOST.delay + Duration::from_ns(options.get("nic", 500)),
+        ..HOST
+    };
+    let spines: Vec<_> = (0..each).map(|_| network.switch(pipeline)).collect();
     let mut hosts = Vec::new();
     for _ in 0..leaves {
-        let leaf = network.switch(LATENCY);
+        let leaf = network.switch(pipeline);
         for spine in &spines {
             network.link(leaf, *spine, TRUNK, &QUEUES).unwrap();
         }
@@ -156,7 +162,7 @@ where
                 class: 1,
                 spray: true,
             });
-            let host = network.host(leaf, [TO_HOST, HOST], (&QUEUES, &QUEUES), burst, ());
+            let host = network.host(leaf, [to_host, HOST], (&QUEUES, &QUEUES), burst, ());
             hosts.push(host.unwrap());
         }
     }

@@ -29,7 +29,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::infiniflow_2026::{self as preset, cbfc, pfc, queues};
 use margay::model::program::infiniflow::{self, InfiniFlow};
 use margay::model::roce::control::FixedRate;
-use margay::model::roce::{self, Header, Record as Done};
+use margay::model::roce::{self, Header, Record as Completion};
 use margay::model::{
     Buffer, Flow, HostId, LeafSpine, Link, MessageHandler, Multipath, Network, Program, Queue,
     Rate, Record, Roce, Speed, SwitchId,
@@ -70,7 +70,7 @@ fn run<S>(
     ended: impl Fn(u32, HostId, u32, u64, Duration),
 ) -> Fallible<()>
 where
-    S: Program<Header<()>, Shim: Send + Sync, Message: Send + Sync, PortState: Send> + Send,
+    S: Program<Header<()>, Shim: Sync, Message: Sync>,
     S: Program<Header<()>, Timer = Infallible, Input = Infallible, Record = Infallible>,
     Transport: MessageHandler<S::Message>,
 {
@@ -81,7 +81,7 @@ where
     let hosts: BTreeMap<_, _> = nodes.hosts.iter().copied().zip(0..).collect();
     for (_, node, record) in trace {
         match record {
-            Record::Transport(Done::Done {
+            Record::Transport(Completion::Completion {
                 dst,
                 flow,
                 size,
@@ -96,7 +96,7 @@ where
 }
 
 /// `buffer`: bytes for a port. Qmin and Qmax are in packets
-fn marked(options: &Options, channels: u32, buffer: u32) -> Fallible<InfiniFlow<Header<()>>> {
+fn marked(options: &Options, channels: u32, buffer: u32) -> Fallible<InfiniFlow> {
     let roce::Config { mss, header, .. } = preset::roce();
     let packets = |name, or| Ok::<_, Box<dyn Error>>(options.number(name, or)? as u32);
     Ok(InfiniFlow::new(infiniflow::Config {
@@ -109,7 +109,7 @@ fn marked(options: &Options, channels: u32, buffer: u32) -> Fallible<InfiniFlow<
 /// InfiniFlow: a host whose NIC has a link to `switch`. the host reacts to nothing that comes
 /// back, so the link between the two only adds its delay to each FCT, 4 times
 fn behind_nic(
-    network: &mut Network<Transport, (), InfiniFlow<Header<()>>>,
+    network: &mut Network<Transport, (), InfiniFlow>,
     switch: SwitchId,
     link: Link,
     queues: &[Queue],

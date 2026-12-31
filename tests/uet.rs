@@ -6,7 +6,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::{csg_htsim_841d9e7, ue_1_1, uet_htsim_65ea315};
-use margay::model::uet::{self, Done, EarlyLoss, Spraying, rccc};
+use margay::model::uet::{self, Completion, EarlyLoss, Spraying, rccc};
 use margay::model::{
     Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
     Speed, Trimming, Uet,
@@ -51,7 +51,7 @@ const FABRIC: LeafSpine = LeafSpine {
     host_queues: &ROOMY,
 };
 
-type Trace = Vec<(Time, NodeId, Record<Done>)>;
+type Trace = Vec<(Time, NodeId, Record<Completion>)>;
 
 /// as uet-htsim runs it, with queues of one BDP
 fn config(trimming: bool) -> uet::Config {
@@ -71,7 +71,7 @@ fn run(network: Network<Uet>) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
     (run, nodes.hosts, trace)
 }
 
-fn done(trace: &Trace) -> Vec<(u64, Done)> {
+fn done(trace: &Trace) -> Vec<(u64, Completion)> {
     let done = trace.iter().filter_map(|(time, _, record)| match record {
         Record::Transport(done) => Some((time.as_ps(), *done)),
         _ => None,
@@ -259,7 +259,7 @@ fn a_run_repeats() {
         run.checksum().unwrap().to_string()
     };
     assert_eq!(checksum(), checksum());
-    assert_eq!(checksum(), "4fa9cefe155be2d2");
+    assert_eq!(checksum(), "21f22efbdc9e4d90");
 }
 
 /// without trimming a full queue drops, and a sender learns of a loss by its RTO
@@ -341,7 +341,7 @@ fn planes(
     planes: u32,
     packets: u64,
     happens: impl FnOnce(&mut Network<Uet>, &[HostId]),
-) -> (Both<Device<Uet>>, Vec<NodeId>, u64, Done) {
+) -> (Both<Device<Uet>>, Vec<NodeId>, u64, Completion) {
     let speed = Speed::gbps(100 * u64::from(planes));
     let config = uet::Config {
         early_loss: Some(EARLY),
@@ -440,7 +440,7 @@ fn a_sender_leaves_the_ports_its_receiver_has_lost() {
 fn four_paths(
     packets: u64,
     down: Option<(usize, Time, Time)>,
-) -> (Both<Device<Uet>>, Vec<NodeId>, Done) {
+) -> (Both<Device<Uet>>, Vec<NodeId>, Completion) {
     let rtt = Duration::from_ps(4 * ACROSS + 4 * ACK_ACROSS);
     let queue = ue_1_1::bdp(SPEED, rtt);
     let config = uet::Config {

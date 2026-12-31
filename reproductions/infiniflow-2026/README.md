@@ -16,9 +16,9 @@ Two switches share a link, and 40 MB of buffer in each are divided among 8 lanes
 | --- | --- | --- | --- | --- | --- |
 | CBFC | 3, with the incast | 5,027 µs | 4,993 µs | 1,683 to 1,685 µs | 1,672 to 1,674 µs |
 | | 2, its own | 4,206 µs | 4,177 µs | 1,683 to 1,685 µs | 1,672 to 1,674 µs |
-| PFC | 3, with the incast | 4,969 µs | 4,960 to 4,980 µs | 1,664 to 1,665 µs | 1,659 to 1,661 µs |
+| PFC | 3, with the incast | 4,969 µs | 4,960 to 4,979 µs | 1,664 to 1,665 µs | 1,659 to 1,661 µs |
 | | 2, its own | 4,156 µs | 4,146 µs | 1,664 to 1,665 µs | 1,659 to 1,661 µs |
-| InfiniFlow | 2, its own | 4,257 µs | 4,265 µs | 1,703 to 1,705 µs | 1,707 to 1,708 µs |
+| InfiniFlow | 2, its own | 4,257 µs | 4,266 µs | 1,703 to 1,705 µs | 1,707 to 1,708 µs |
 
 With CBFC every packet brings a credit update for the other direction. In ns-3 the 2 take 84 ns, and in margay 83.4 ns. With this and the 83 and 82.8 ns of a packet alone the FCTs differ by less than 0.05%, but for the victim that shares the lane of the incast under PFC. It depends on which of 2 packets goes first when they come in at the same time, and margay draws that from the seed.
 

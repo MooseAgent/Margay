@@ -165,7 +165,7 @@ fn simulate<T>(
     (seed, threads, until): (u64, usize, Time),
 ) -> Result<(Fcts, Dropped), Fail>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send> + Send,
+    T: Transport,
 {
     let mut network = Network::new(seed);
     network.multipath(Multipath::RoundRobin);
@@ -321,7 +321,7 @@ fn main() -> Result<(), Fail> {
     let tcp = |config: Config, queue| {
         let queues = vec![queue; config.demotion.len() + 1];
         let ended = |record| match record {
-            tcp::Record::Done { flow, fct, .. } => Some((flow, fct)),
+            tcp::Record::Completion { flow, fct, .. } => Some((flow, fct)),
             _ => None,
         };
         let tcp = Tcp::new(config, RENO);
@@ -362,7 +362,7 @@ fn main() -> Result<(), Fail> {
         "phost" => {
             let phost = |_| Phost::new(phost_2015::phost(edge));
             let queues = [Queue::new(size); 3];
-            let ended = |done: margay::model::phost::Done| Some((done.flow, done.fct));
+            let ended = |done: margay::model::phost::Completion| Some((done.flow, done.fct));
             simulate(&flows, (phost, None, &queues), ended, fabric, run)?
         }
         "fastpass" => {
@@ -370,13 +370,13 @@ fn main() -> Result<(), Fail> {
             let endpoint = |_| Fastpass::endpoint(config, HostId(hosts));
             let arbiter = Some(Fastpass::arbiter(config));
             let queues = [Queue::new(size); 2];
-            let ended = |done: margay::model::fastpass::Done| Some((done.flow, done.fct));
+            let ended = |done: margay::model::fastpass::Completion| Some((done.flow, done.fct));
             simulate(&flows, (endpoint, arbiter, &queues), ended, fabric, run)?
         }
         "dcpim" => {
             let dcpim = |host| Dcpim::new(DCPIM, Random::new(seed, host, 0));
             let queues = [Queue::new(size); 7];
-            let ended = |done: margay::model::dcpim::Done| Some((done.flow, done.fct));
+            let ended = |done: margay::model::dcpim::Completion| Some((done.flow, done.fct));
             simulate(&flows, (dcpim, None, &queues), ended, fabric, run)?
         }
         "ideal" => (ideal(&flows, fabric), Dropped::default()),

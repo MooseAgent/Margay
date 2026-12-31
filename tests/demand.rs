@@ -30,11 +30,11 @@ const DARK: Duration = Duration::from_us(1);
 const PERIOD: Duration = Duration::from_us(2);
 const DRAIN: Duration = Duration::from_ns(300);
 
-type Program = DemandAware<open_loop::Segment>;
+type Program = DemandAware;
 type Trace = Vec<(
     Time,
     NodeId,
-    Record<open_loop::Done, Infallible, NewMatching>,
+    Record<open_loop::Completion, Infallible, NewMatching>,
 )>;
 
 struct Ran {

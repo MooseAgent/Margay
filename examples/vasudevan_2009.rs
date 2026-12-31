@@ -11,7 +11,9 @@ use margay::model::presets::vasudevan_2009::{
     BASE_RTT, BLOCK_SIZE, BUFFER_SIZE, JITTER, SPEED, tcp,
 };
 use margay::model::tcp::{Algorithm, Tcp};
-use margay::model::{Application, Flow, Host, HostId, Link, Network, Queue, Random, Record};
+use margay::model::{
+    Application, Flow, Host, HostId, Link, Network, Queue, Random, ReceivedFlow, Record,
+};
 use std::error::Error;
 
 /// at the client and at each server
@@ -67,7 +69,8 @@ impl Application for Storage {
         }
     }
 
-    fn received<H: Host<Storage>>(&mut self, src: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Storage>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        let ReceivedFlow { src, id, .. } = flow;
         match self {
             Storage::Server { random, .. } => {
                 let wait = 1 + random.below(JITTER.as_ps());

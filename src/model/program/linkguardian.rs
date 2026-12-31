@@ -7,10 +7,11 @@
 //! a port as well, for which one that is asked for takes a time drawn up to a round. it lacks
 //! the mark that its packet got in the queue. neither buffer takes room from the queues
 
-use super::{Asic, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
-use crate::model::packet::{Headers, Packet, SwitchId};
+use crate::model::packet::SwitchId;
 use crate::model::port::{Admission, Link};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
@@ -103,7 +104,7 @@ enum Event {
 
 /// since the start of the run, at one switch
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Counts {
+pub struct Counters {
     /// packets it asked for, and those of them that a copy has replaced
     pub lost: u64,
     pub recovered: u64,
@@ -115,34 +116,34 @@ pub struct Counts {
 }
 
 #[derive(Clone)]
-pub struct LinkGuardian<H> {
+pub struct LinkGuardian {
     config: Config,
     links: Arc<BTreeSet<(SwitchId, u32)>>,
     /// by port and class
-    sending: BTreeMap<(u32, u8), Sending<H>>,
-    receiving: BTreeMap<(u32, u8), Receiving<H>>,
+    sending: BTreeMap<(u32, u8), Sending>,
+    receiving: BTreeMap<(u32, u8), Receiving>,
     /// by port, what is queued in the last class: an ACK for this class, or a dummy
     idle: BTreeMap<u32, VecDeque<Option<u8>>>,
-    counts: Counts,
+    counters: Counters,
 }
 
-type Protected<H> = Packet<Headers<H, Shim, Message>>;
+type Protected = Descriptor<Shim>;
 
 #[derive(Clone)]
-struct Sending<H> {
+struct Sending {
     /// the numbers of the first copy, of the first packet that is still queued, and of the next
     first: u64,
     queued: u64,
     next: u64,
     /// none: it was asked for
-    copies: VecDeque<Option<Protected<H>>>,
+    copies: VecDeque<Option<Protected>>,
     /// of copies whose packets have left the queue
     bytes: u64,
-    asked: BTreeMap<u64, Protected<H>>,
+    asked: BTreeMap<u64, Protected>,
 }
 
 #[derive(Clone)]
-struct Receiving<H> {
+struct Receiving {
     /// after the latest number seen, and what the far end was told of it
     next: u64,
     told: u64,
@@ -155,30 +156,30 @@ struct Receiving<H> {
     since: Time,
     is_timed: bool,
     is_paused: bool,
-    waiting: Loopback<H>,
+    waiting: Loopback,
 }
 
 /// packets at the port that leads back into the switch
 #[derive(Clone)]
-struct Loopback<H> {
+struct Loopback {
     free_at: Time,
     /// when each has left the queue, and its number
-    packets: VecDeque<(Time, u64, Protected<H>)>,
+    packets: VecDeque<(Time, u64, Protected)>,
     /// how many of them have left it, and the bytes of the others
     left: usize,
     bytes: u64,
 }
 
-impl<H> Loopback<H> {
+impl Loopback {
     /// the time until it is back
-    fn send(&mut self, now: Time, port: &Link, number: u64, packet: Protected<H>) -> Duration {
+    fn send(&mut self, now: Time, port: &Link, number: u64, packet: Protected) -> Duration {
         let leaves = self.free_at.max(now);
         self.free_at = leaves
             + port
                 .speed
-                .time((port.preamble + packet.bytes + port.ifg).into());
-        self.bytes += u64::from(packet.bytes);
-        let round = leaves - now + round(port, packet.bytes);
+                .time((port.preamble + packet.bytes() + port.ifg).into());
+        self.bytes += u64::from(packet.bytes());
+        let round = leaves - now + round(port, packet.bytes());
         self.packets.push_back((leaves, number, packet));
         round
     }
@@ -187,13 +188,13 @@ impl<H> Loopback<H> {
         while let Some((leaves, _, packet)) = self.packets.get(self.left)
             && *leaves <= now
         {
-            self.bytes -= u64::from(packet.bytes);
+            self.bytes -= u64::from(packet.bytes());
             self.left += 1;
         }
         self.bytes
     }
 
-    fn receive(&mut self, now: Time) -> Option<(u64, Protected<H>)> {
+    fn receive(&mut self, now: Time) -> Option<(u64, Protected)> {
         self.queue_length(now);
         self.left -= 1;
         let (_, number, packet) = self.packets.pop_front()?;
@@ -206,9 +207,9 @@ fn round(port: &Link, bytes: u32) -> Duration {
     port.speed.time((port.preamble + bytes).into()) + port.delay
 }
 
-impl<H: Clone> LinkGuardian<H> {
+impl LinkGuardian {
     /// `links`: the switch and the port that send over each link to protect
-    pub fn new(config: Config, links: &[(SwitchId, u32)]) -> LinkGuardian<H> {
+    pub fn new(config: Config, links: &[(SwitchId, u32)]) -> LinkGuardian {
         if let Some(reordering) = config.reordering {
             assert!(
                 reordering.resume_threshold <= reordering.pause_threshold,
@@ -221,31 +222,31 @@ impl<H: Clone> LinkGuardian<H> {
             sending: BTreeMap::new(),
             receiving: BTreeMap::new(),
             idle: BTreeMap::new(),
-            counts: Counts::default(),
+            counters: Counters::default(),
         }
     }
 
-    pub fn counts(&self) -> Counts {
-        self.counts
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 
     /// to the port that leads on
-    fn depart<X: Asic<H, Self>>(&mut self, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn depart<H: Clone, X: Asic<H, Self>>(&mut self, mut packet: Protected, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
-        let at = (port, packet.class);
+        let class = packet.class();
+        let at = (port, class);
         let ack = self.receiving.get_mut(&at).map(|receiving| {
             receiving.told = receiving.next;
-            (packet.class, receiving.next)
+            (class, receiving.next)
         });
         let classes = self.config.first_class + 1..self.config.last_class;
-        if !asic.port_state(port) || !classes.contains(&packet.class) {
+        if !asic.registers(port) || !classes.contains(&class) {
             if ack.is_some() {
                 write(&mut packet, Shim { tag: None, ack }, &self.config);
             }
-            asic.send(port, packet);
-            return;
+            return asic.send(port, packet);
         }
         let sending = self.sending.entry(at).or_insert_with(|| Sending {
             first: 0,
@@ -255,26 +256,26 @@ impl<H: Clone> LinkGuardian<H> {
             bytes: 0,
             asked: BTreeMap::new(),
         });
-        let copy = packet.clone();
+        let copy = asic.replicate(&packet);
         let tag = Some(Tag {
-            class: packet.class,
+            class,
             number: sending.next,
             is_copy: false,
         });
         write(&mut packet, Shim { tag, ack }, &self.config);
-        match asic.send(port, packet) {
+        match asic.enqueue(port, packet, u64::MAX) {
             Admission::Accepted => {
                 sending.next += 1;
                 sending.copies.push_back(Some(copy));
             }
             // numbers are given behind the queue
-            Admission::Dropped => {}
+            Admission::Dropped => asic.consume(copy),
             _ => panic!("a trimmed packet would overtake those before it, which seem lost then"),
         }
     }
 
     /// `seen` has come, or if it is empty, nothing is under way before it
-    fn see<X: Asic<H, Self>>(&mut self, at: (u32, u8), seen: Range<u64>, asic: &mut X) {
+    fn see<H: Clone, X: Asic<H, Self>>(&mut self, at: (u32, u8), seen: Range<u64>, asic: &mut X) {
         let (port, class) = at;
         let receiving = self.receiving.entry(at).or_insert_with(|| Receiving {
             next: 0,
@@ -295,7 +296,7 @@ impl<H: Clone> LinkGuardian<H> {
         let lost = receiving.next..seen.start;
         receiving.next = receiving.next.max(seen.end);
         if !lost.is_empty() {
-            self.counts.lost += lost.end - lost.start;
+            self.counters.lost += lost.end - lost.start;
             let kind = Kind::Lost {
                 first: lost.start,
                 next: lost.end,
@@ -312,10 +313,10 @@ impl<H: Clone> LinkGuardian<H> {
     }
 
     /// packet `number` goes on, or waits
-    fn judge<X: Asic<H, Self>>(
+    fn judge<H: Clone, X: Asic<H, Self>>(
         &mut self,
         at: (u32, u8),
-        (number, packet): (u64, PacketOf<H, Self>),
+        (number, packet): (u64, Protected),
         asic: &mut X,
     ) {
         let (Some(receiving), now) = (self.receiving.get_mut(&at), asic.now()) else {
@@ -325,7 +326,7 @@ impl<H: Clone> LinkGuardian<H> {
         if self.config.reordering.is_some() {
             if number < receiving.turn {
                 // came twice, or too late
-                return;
+                return asic.consume(packet);
             }
             if number > receiving.turn {
                 let event = Event::Round;
@@ -335,13 +336,13 @@ impl<H: Clone> LinkGuardian<H> {
             }
             (receiving.turn, receiving.since) = (number + 1, now);
         }
-        self.counts.recovered += u64::from(receiving.missing.remove(&number));
+        self.counters.recovered += u64::from(receiving.missing.remove(&number));
         self.depart(packet, asic);
     }
 
     /// after every event at the reordering buffer: is there something to wait for, and is the
     /// far end to pause or to go on?
-    fn control<X: Asic<H, Self>>(&mut self, at: (u32, u8), asic: &mut X) {
+    fn control<H: Clone, X: Asic<H, Self>>(&mut self, at: (u32, u8), asic: &mut X) {
         let (Some(reordering), Some(receiving), now) = (
             self.config.reordering,
             self.receiving.get_mut(&at),
@@ -356,18 +357,18 @@ impl<H: Clone> LinkGuardian<H> {
             asic.timer(reordering.timeout, Timer { port, class, event });
         }
         let queued = receiving.waiting.queue_length(now);
-        self.counts.max_queued = self.counts.max_queued.max(queued);
+        self.counters.max_queued = self.counters.max_queued.max(queued);
         if !receiving.is_paused && queued >= reordering.pause_threshold {
             receiving.is_paused = true;
-            asic.pause(at.0, at.1);
+            asic.pause_upstream(at.0, at.1);
         } else if receiving.is_paused && queued <= reordering.resume_threshold {
             receiving.is_paused = false;
-            asic.resume(at.0, at.1);
+            asic.resume_upstream(at.0, at.1);
         }
     }
 
     /// an ACK, if there is news and none is queued. it leaves when nothing else has to
-    fn tell<X: Asic<H, Self>>(&mut self, at: (u32, u8), asic: &mut X) {
+    fn tell<H: Clone, X: Asic<H, Self>>(&mut self, at: (u32, u8), asic: &mut X) {
         let Some(receiving) = self.receiving.get_mut(&at) else {
             return;
         };
@@ -380,7 +381,7 @@ impl<H: Clone> LinkGuardian<H> {
     }
 
     /// in the last class
-    fn send_idle<X: Asic<H, Self>>(&mut self, at: (u32, u8), kind: Kind, asic: &mut X) {
+    fn send_idle<H: Clone, X: Asic<H, Self>>(&mut self, at: (u32, u8), kind: Kind, asic: &mut X) {
         let (port, class) = at;
         let ack = matches!(kind, Kind::Ack { .. }).then_some(class);
         self.idle.entry(port).or_default().push_back(ack);
@@ -393,20 +394,21 @@ impl<H: Clone> LinkGuardian<H> {
     }
 
     /// nobody asks for copies before `next` any more
-    fn acknowledged(&mut self, at: (u32, u8), next: u64) {
+    fn acknowledged<H: Clone, X: Asic<H, Self>>(&mut self, at: (u32, u8), next: u64, asic: &mut X) {
         let Some(sending) = self.sending.get_mut(&at) else {
             return;
         };
         while sending.first < next.min(sending.queued) {
             sending.first += 1;
             if let Some(copy) = sending.copies.pop_front().flatten() {
-                sending.bytes -= u64::from(copy.bytes);
+                sending.bytes -= u64::from(copy.bytes());
+                asic.consume(copy);
             }
         }
     }
 
     /// the far end asks for `lost`
-    fn asked<X: Asic<H, Self>>(&mut self, at: (u32, u8), lost: Range<u64>, asic: &mut X) {
+    fn asked<H: Clone, X: Asic<H, Self>>(&mut self, at: (u32, u8), lost: Range<u64>, asic: &mut X) {
         let Some(sending) = self.sending.get_mut(&at) else {
             return;
         };
@@ -418,8 +420,8 @@ impl<H: Clone> LinkGuardian<H> {
             let Some(copy) = copy else {
                 continue;
             };
-            sending.bytes -= u64::from(copy.bytes);
-            let round = round(&self.config.loopback, copy.bytes);
+            sending.bytes -= u64::from(copy.bytes());
+            let round = round(&self.config.loopback, copy.bytes());
             sending.asked.insert(number, copy);
             let found = Duration::from_ps(1 + asic.random().below(round.as_ps()));
             let timer = Timer {
@@ -433,67 +435,61 @@ impl<H: Clone> LinkGuardian<H> {
 }
 
 /// puts `shim` on a packet, which is longer by it
-fn write<H>(packet: &mut Protected<H>, shim: Shim, config: &Config) {
-    packet.bytes += config.header * headers(shim);
-    if let Some((_, place)) = packet.header.transport() {
-        *place = shim;
-    }
+fn write(packet: &mut Protected, shim: Shim, config: &Config) {
+    let bytes = packet.bytes() + config.header * headers(shim);
+    packet.set_bytes(bytes);
+    packet.shim = shim;
 }
 
 fn headers(shim: Shim) -> u32 {
     u32::from(shim.tag.is_some()) + u32::from(shim.ack.is_some())
 }
 
-impl<H: Clone> Program<H> for LinkGuardian<H> {
+impl<H: Clone> Program<H> for LinkGuardian {
     type Shim = Shim;
     type Message = Message;
     type Timer = Timer;
     type Input = Infallible;
     type Record = Infallible;
     /// whether the link is protected
-    type PortState = bool;
+    type Registers = bool;
 
-    const STAGES: Stages = Stages::All;
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
-    fn port_state(&self, switch: SwitchId, port: u32) -> bool {
+    fn registers(&self, switch: SwitchId, port: u32) -> bool {
         self.links.contains(&(switch, port))
     }
 
-    fn ingress<X: Asic<H, Self>>(
-        &mut self,
-        from: u32,
-        mut packet: PacketOf<H, Self>,
-        asic: &mut X,
-    ) {
-        let shim = packet.header.transport();
-        let shim = shim.map_or_else(Shim::default, |(_, shim)| std::mem::take(shim));
-        packet.bytes -= self.config.header * headers(shim);
+    fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Protected, asic: &mut X) {
+        let shim = std::mem::take(&mut packet.shim);
+        let bytes = packet.bytes() - self.config.header * headers(shim);
+        packet.set_bytes(bytes);
         if let Some((class, next)) = shim.ack {
-            self.acknowledged((from, class), next);
+            self.acknowledged((from, class), next, asic);
         }
         let Some(tag) = shim.tag else {
             return self.depart(packet, asic);
         };
         let (at, number) = ((from, tag.class), tag.number);
-        packet.class = tag.class;
+        packet.set_class(tag.class);
         if !tag.is_copy {
             self.see(at, number..number + 1, asic);
         } else if self.config.reordering.is_none() {
             let receiving = self.receiving.get(&at);
             if !receiving.is_some_and(|receiving| receiving.missing.contains(&number)) {
-                return;
+                return asic.consume(packet);
             }
         }
         self.judge(at, (number, packet), asic);
         self.control(at, asic);
     }
 
-    fn message<X: Asic<H, Self>>(&mut self, from: u32, message: Message, asic: &mut X) {
-        let at = (from, message.class);
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, message: Message, asic: &mut X) {
+        let at = (from.port, message.class);
         match message.kind {
-            Kind::Ack { next } => self.acknowledged(at, next),
+            Kind::Ack { next } => self.acknowledged(at, next, asic),
             Kind::Lost { first, next } => self.asked(at, first..next, asic),
             Kind::Dummy { next } => {
                 self.see(at, next..next, asic);
@@ -511,16 +507,18 @@ impl<H: Clone> Program<H> for LinkGuardian<H> {
                 let Some(mut copy) = copy.and_then(|sending| sending.asked.remove(&number)) else {
                     return;
                 };
-                copy.class = self.config.first_class;
+                copy.set_class(self.config.first_class);
                 let tag = Some(Tag {
                     class,
                     number,
                     is_copy: true,
                 });
                 write(&mut copy, Shim { tag, ack: None }, &self.config);
-                for _ in 0..self.config.copies {
-                    asic.send(port, copy.clone());
+                for _ in 1..self.config.copies {
+                    let another = asic.replicate(&copy);
+                    asic.send(port, another);
                 }
+                asic.send(port, copy);
             }
             Event::Round => {
                 let receiving = self.receiving.get_mut(&at);
@@ -536,7 +534,7 @@ impl<H: Clone> Program<H> for LinkGuardian<H> {
                     return;
                 };
                 if now >= receiving.since + reordering.timeout && receiving.turn < receiving.next {
-                    self.counts.timeouts += 1;
+                    self.counters.timeouts += 1;
                     receiving.missing.remove(&receiving.turn);
                     (receiving.turn, receiving.since) = (receiving.turn + 1, now);
                 }
@@ -566,8 +564,8 @@ impl<H: Clone> Program<H> for LinkGuardian<H> {
         };
         let place = (sending.queued - sending.first) as usize;
         if let Some(Some(copy)) = sending.copies.get(place) {
-            sending.bytes += u64::from(copy.bytes);
-            self.counts.max_copied = self.counts.max_copied.max(sending.bytes);
+            sending.bytes += u64::from(copy.bytes());
+            self.counters.max_copied = self.counters.max_copied.max(sending.bytes);
         }
         sending.queued += 1;
         if sending.queued == sending.next {

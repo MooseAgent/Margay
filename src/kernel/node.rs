@@ -1,10 +1,10 @@
 //! what a model implements, and all a node can do
 
 use super::bounds::{END, is_from};
-use super::cells::{Cells, Near, Queue};
 use super::edges::Edges;
 use super::error::Rule;
 use super::inbox::{Delivery, Inbox, Item};
+use super::mailboxes::{EventQueue, Mailboxes, PassSlot};
 use super::store::{Slot, Store};
 use super::time::{Duration, Time};
 use std::hash::Hash;
@@ -39,7 +39,7 @@ pub struct OutEdge(pub u32);
 /// unit of state. a run visits it whenever something is due at it, and it then does all that
 /// is due, in order of time. what it does must not depend on where the visits end: two that
 /// follow each other do what one does that goes as far. nor on anything but `self` and what
-/// the visit gives. `Events` is a node that keeps to this
+/// the visit gives. `HandlerNode` is a node that keeps to this
 pub trait Node {
     /// what crosses an edge. the kernel never reads it, the checksum hashes it
     type Message: Copy + Hash;
@@ -68,15 +68,15 @@ pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Body, <N as Nod
 /// node does after it has no effect
 pub struct Outbox<M, B, R> {
     pub bodies: Store<B>,
-    /// no message that leaves before this is one of the visit. `OVER` once a rule is broken
+    /// no message that leaves before this is one of the visit. `OVER` once a rule is violation
     pub(super) from: u64,
     pub(super) edges: Edges,
     /// what is to come, of `Parallel`, and of `Sequential`
-    pub(super) cells: Cells<M, B>,
-    pub(super) queue: Option<Queue<M>>,
+    pub(super) mailboxes: Mailboxes<M, B>,
+    pub(super) queue: Option<EventQueue<M>>,
     pub(super) records: Vec<Entry<R>>,
     pub(super) recording: bool,
-    pub(super) broken: Option<(u64, Rule)>,
+    pub(super) violation: Option<(u64, Rule)>,
     /// time of the last event, and how many there were
     pub(super) last: u64,
     pub(super) events: u64,
@@ -105,17 +105,17 @@ const OVER: u64 = END - 1;
 impl<M: Copy, B, R> Outbox<M, B, R> {
     pub(super) fn new(
         edges: Edges,
-        cells: Cells<M, B>,
-        queue: Option<Queue<M>>,
+        mailboxes: Mailboxes<M, B>,
+        queue: Option<EventQueue<M>>,
     ) -> Outbox<M, B, R> {
         Outbox {
             bodies: Store::default(),
             edges,
-            cells,
+            mailboxes,
             queue,
             records: Vec::new(),
             recording: false,
-            broken: None,
+            violation: None,
             last: 0,
             events: 0,
             at: At {
@@ -146,8 +146,8 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     ) {
         let times = (now.as_ps(), delay.as_ps());
         if self.allows(times.0)
-            && let Some(edge) = self.edges.again(&self.at, edge, times)
-            && let Some(next) = self.cells.next(edge.slot)
+            && let Some(edge) = self.edges.send_near(&self.at, edge, times)
+            && let Some(next) = self.mailboxes.next(edge.slot)
         {
             *next = Item {
                 time: edge.last as u32,
@@ -191,19 +191,19 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             message: *message,
         };
         let near = match self.queue {
-            None => self.cells.near(to, time),
+            None => self.mailboxes.slot_for(to, time),
             Some(_) => None,
         };
-        if let Some(Near { pass, slot, until }) = near {
+        if let Some(PassSlot { pass, slot, until }) = near {
             (edge.slot, edge.until) = (slot, until);
-            match self.cells.next(slot) {
+            match self.mailboxes.next(slot) {
                 Some(next) => *next = item(),
-                None => self.cells.add_first((to, pass, slot), &item()),
+                None => self.mailboxes.add_first((to, pass, slot), &item()),
             }
         } else if let Some(queue) = &mut self.queue {
             queue.push(to, time, item());
         } else {
-            self.cells.put_off((to, time, item()));
+            self.mailboxes.push_far((to, time, item()));
         }
     }
 
@@ -230,11 +230,11 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         };
         match &mut self.queue {
             Some(queue) => queue.push(next, now, item),
-            None => self.cells.push((next, now, item)),
+            None => self.mailboxes.push((next, now, item)),
         }
     }
 
-    /// the message is of a time before the visit, or a rule was broken before. it may break
+    /// the message is of a time before the visit, or a rule was violation before. it may break
     /// one at an earlier time
     #[cold]
     fn refuse(&mut self, times: (u64, u64), edge: OutEdge) {
@@ -249,7 +249,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     /// has gone off. what comes in is counted without this
     #[inline(always)]
     pub fn count_event(&mut self, now: Time) {
-        if self.broken.is_none() {
+        if self.violation.is_none() {
             self.came((1, now.as_ps()));
         }
     }
@@ -268,25 +268,29 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     {
         Outbox {
             bodies: self.bodies.clone(),
-            broken: self.broken,
+            violation: self.violation,
             last: self.last,
             events: self.events,
-            ..Outbox::new(self.edges.clone(), self.cells.clone(), self.queue.clone())
+            ..Outbox::new(
+                self.edges.clone(),
+                self.mailboxes.clone(),
+                self.queue.clone(),
+            )
         }
     }
 
     /// the node breaks a rule at `now`. the first counts, by time
     #[cold]
     pub(super) fn breaks(&mut self, now: u64, rule: Rule) {
-        if self.broken.is_none_or(|(before, _)| now < before) {
-            self.broken = Some((now, rule));
+        if self.violation.is_none_or(|(before, _)| now < before) {
+            self.violation = Some((now, rule));
         }
         self.from = OVER;
     }
 
-    /// the node has broken a rule: nothing it does later counts
+    /// the node has violation a rule: nothing it does later counts
     pub fn has_violation(&self) -> bool {
-        self.broken.is_some()
+        self.violation.is_some()
     }
 
     /// a timer for `delay` after `now` must have one, and be before the end of time
@@ -304,7 +308,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     /// order that depends on where its visits end has a lane for each part
     #[inline(always)]
     pub fn record(&mut self, now: Time, lane: u32, record: impl Fn() -> R) {
-        if self.recording && self.broken.is_none() {
+        if self.recording && self.violation.is_none() {
             self.records
                 .push((now.as_ps(), self.at.part, lane, record()));
         }

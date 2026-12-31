@@ -28,7 +28,7 @@ type Fail = Box<dyn Error>;
 type Rocev2 = Roce<FixedRate>;
 
 /// what became of a flow
-struct Done {
+struct Completion {
     fct: Duration,
     retransmits: u32,
     timeouts: u32,
@@ -38,14 +38,14 @@ struct Done {
 fn run(
     network: Network<Rocev2>,
     (until, options): (Time, &Options),
-) -> Result<(Vec<(u32, Done)>, usize), Fail> {
+) -> Result<(Vec<(u32, Completion)>, usize), Fail> {
     let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
     Parallel::new(inputs, options.number("threads", 1)? as usize).run(until, &mut trace)?;
     let lost = |(.., record): &&(_, _, _)| matches!(record, Record::Loss(_));
     let lost = trace.iter().filter(lost).count();
     let done = trace.into_iter().filter_map(|(.., record)| match record {
-        Record::Transport(Told::Done {
+        Record::Transport(Told::Completion {
             flow,
             fct,
             retransmits,
@@ -53,7 +53,7 @@ fn run(
             ..
         }) => Some((
             flow,
-            Done {
+            Completion {
                 fct,
                 retransmits,
                 timeouts,
@@ -114,7 +114,7 @@ fn fat_tree(transport: &str, options: &Options) -> Result<(), Fail> {
     }
     let (done, lost) = run(network, (Time::MAX, options))?;
     let half = FABRIC.k / 2;
-    let slowdown = |(flow, done): &(u32, Done)| {
+    let slowdown = |(flow, done): &(u32, Completion)| {
         let Arrival { src, dst, size, .. } = flows[*flow as usize];
         let hops = match (
             src / half == dst / half,
@@ -253,7 +253,7 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
         let ns = |time: Duration| time.as_ps() / 1_000;
         println!("{src} {dst} {size} {start} {} {}", ns(done.fct), ns(least));
     }
-    let sum = |of: fn(&Done) -> u32| {
+    let sum = |of: fn(&Completion) -> u32| {
         done.iter()
             .map(|(_, done)| u64::from(of(done)))
             .sum::<u64>()

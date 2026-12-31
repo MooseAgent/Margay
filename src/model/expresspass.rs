@@ -9,8 +9,9 @@
 //! simplified: a receiver confirms that a flow has arrived, which the paper leaves to TCP
 //! above it
 
+use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::random::Random;
 use super::rate::Rate;
@@ -54,7 +55,7 @@ pub struct Config {
 /// header of an ExpressPass packet. `flow` is `Flow::id`, and bytes count from 0
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
+pub enum Header {
     /// CREDIT_REQUEST
     Request {
         flow: u32,
@@ -65,6 +66,8 @@ pub enum Segment {
         round: u32,
         /// when the flow was started
         began: Time,
+        /// `Flow::tag`
+        tag: u64,
     },
     Credit {
         flow: u32,
@@ -94,7 +97,7 @@ pub enum Segment {
 /// written by a receiver when every byte of a flow has arrived
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub src: HostId,
     pub size: u64,
@@ -155,6 +158,7 @@ enum State {
 #[derive(Clone)]
 struct Receiving {
     size: u64,
+    tag: u64,
     /// all before it have arrived
     until: u64,
     began: Time,
@@ -253,7 +257,7 @@ impl ExpressPass {
         self.wasted
     }
 
-    fn control<N: Nic<ExpressPass>>(&self, to: Address, flow: u32, header: Segment, nic: &mut N) {
+    fn control<N: Nic<ExpressPass>>(&self, to: Address, flow: u32, header: Header, nic: &mut N) {
         let packet = Packet {
             entropy: flow,
             class: 1,
@@ -268,12 +272,13 @@ impl ExpressPass {
         sending.state = State::Requested;
         sending.since = nic.now();
         sending.asked += 1;
-        let request = Segment::Request {
+        let request = Header::Request {
             flow: id,
             size: sending.flow.size,
             left: sending.flow.size - sending.next,
             round: sending.round,
             began: sending.began,
+            tag: sending.flow.tag,
         };
         nic.timer(self.config.rto, Timer::Asked(id, sending.asked));
         let dst = sending.dst;
@@ -286,7 +291,7 @@ impl ExpressPass {
         sending.state = State::Stopped;
         sending.asked += 1;
         sending.round += 1;
-        let stop = Segment::Stop {
+        let stop = Header::Stop {
             flow: id,
             at: sending.next,
         };
@@ -319,7 +324,7 @@ impl ExpressPass {
         sending.credits += 1;
         let payload = (sending.flow.size - sending.next).min(mss) as u32;
         if payload > 0 {
-            let data = Segment::Data {
+            let data = Header::Data {
                 flow: id,
                 at: sending.next,
                 payload,
@@ -364,7 +369,7 @@ impl ExpressPass {
     fn requested<N: Nic<ExpressPass>>(
         &mut self,
         key: FlowKey,
-        (size, left): (u64, u64),
+        (size, left, tag): (u64, u64, u64),
         (round, began): (u32, Time),
         nic: &mut N,
     ) {
@@ -373,10 +378,11 @@ impl ExpressPass {
             Entry::Occupied(flow) => flow.into_mut(),
             // one that is not here after a stop has arrived
             Entry::Vacant(_) if round > 0 => {
-                return self.control(key.0, key.1, Segment::Arrived { flow: key.1 }, nic);
+                return self.control(key.0, key.1, Header::Arrived { flow: key.1 }, nic);
             }
             Entry::Vacant(new) => new.insert(Receiving {
                 size,
+                tag,
                 until: 0,
                 began,
                 open: false,
@@ -404,7 +410,7 @@ impl ExpressPass {
         }
         let spread = config.credit_spread;
         let more = self.random.below(u64::from(2 * spread) + 1) as u32;
-        let credit = Segment::Credit {
+        let credit = Header::Credit {
             flow: key.1,
             number: flow.next,
             round: flow.round,
@@ -457,15 +463,16 @@ impl ExpressPass {
         flow.nacked = false;
         if flow.until == flow.size {
             let src = (nic.directory().host(key.0)).expect("a flow is from a host");
-            let done = Done {
+            let done = Completion {
                 src,
                 flow: key.1,
                 size: flow.size,
                 fct: nic.now() - flow.began,
             };
+            let tag = flow.tag;
             self.receiving.remove(&key);
             nic.record(|| done);
-            nic.received(src, key.1);
+            nic.received(ReceivedFlow::new(src, key.1, tag));
         }
     }
 
@@ -477,20 +484,19 @@ impl ExpressPass {
         }
         let (to, flow, at) = (key.0, key.1, flow.until);
         nic.timer(self.config.rto, Timer::Nack(key, at));
-        self.control(to, flow, Segment::Nack { flow, at }, nic);
+        self.control(to, flow, Header::Nack { flow, at }, nic);
     }
 }
 
 impl Transport for ExpressPass {
-    type Header = Segment;
+    type Header = Header;
     type Timer = Timer;
-    type Record = Done;
+    type Record = Completion;
 
     const SYMMETRIC_ROUTING: bool = true;
 
     fn start<N: Nic<ExpressPass>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let sending = Sending {
             flow,
             dst,
@@ -507,17 +513,18 @@ impl Transport for ExpressPass {
         self.request(flow.id, nic);
     }
 
-    fn receive<N: Nic<ExpressPass>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<ExpressPass>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         let from = packet.src;
         match packet.header {
-            Segment::Request {
+            Header::Request {
                 flow,
                 size,
                 left,
                 round,
                 began,
-            } => self.requested((from, flow), (size, left), (round, began), nic),
-            Segment::Credit {
+                tag,
+            } => self.requested((from, flow), (size, left, tag), (round, began), nic),
+            Header::Credit {
                 flow,
                 number,
                 round,
@@ -526,20 +533,20 @@ impl Transport for ExpressPass {
                 if !self.credited(flow, (number, round, sent), nic) {
                     // an old request went a long way, and began a flow that has arrived
                     self.wasted += 1;
-                    self.control(from, flow, Segment::Stop { flow, at: 0 }, nic);
+                    self.control(from, flow, Header::Stop { flow, at: 0 }, nic);
                 }
             }
-            Segment::Data {
+            Header::Data {
                 flow,
                 at,
                 payload,
                 number,
                 sent,
             } => self.arrive((from, flow), (at, payload), (number, sent), nic),
-            Segment::Stop { flow, at } => {
+            Header::Stop { flow, at } => {
                 let key = (from, flow);
                 match self.receiving.get_mut(&key) {
-                    None => self.control(from, flow, Segment::Arrived { flow }, nic),
+                    None => self.control(from, flow, Header::Arrived { flow }, nic),
                     Some(_) if at == 0 => _ = self.receiving.remove(&key),
                     Some(receiving) => {
                         receiving.open = false;
@@ -549,8 +556,8 @@ impl Transport for ExpressPass {
                     }
                 }
             }
-            Segment::Nack { flow, at } => self.go_back(flow, at, nic),
-            Segment::Arrived { flow } => {
+            Header::Nack { flow, at } => self.go_back(flow, at, nic),
+            Header::Arrived { flow } => {
                 if let Some(sending) = self.sending.remove(&flow) {
                     nic.sent(sending.flow);
                 }

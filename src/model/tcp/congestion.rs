@@ -121,7 +121,7 @@ pub struct Control {
 }
 
 /// one per flow, cloned from the one its `Tcp` was made with
-pub trait CongestionControl: Clone {
+pub trait CongestionControl: Clone + Send {
     /// flow `flow` starts. returns the pacing rate of an algorithm that sets one
     fn start(&mut self, _now: Time, _flow: u32, _window: &Window) -> Option<Rate> {
         None

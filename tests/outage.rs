@@ -183,7 +183,7 @@ fn a_lossless_class_goes_on_after_a_cut() {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Bytes(xoff),
-        resume: xoff,
+        xon_offset: xoff,
     };
     let cbfc = Some(ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000)));
     let retry = LossModel::LinkLayerRetry {

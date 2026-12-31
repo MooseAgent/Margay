@@ -1,7 +1,7 @@
 //! a ring all-reduce driven through the interface, against margay's own application
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::app::Done;
+use margay::model::app::Completion;
 use margay::model::presets::hpcc_2019 as preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{ACK_SIZE, HEADER};
 use margay::model::program::telemetry::Telemetry;
@@ -147,7 +147,7 @@ fn native(compute: u64, waits: bool) -> Vec<u64> {
     let mut trace = Vec::new();
     Parallel::new(inputs, 1).run(Time::MAX, &mut trace).unwrap();
     let ended = |host: &HostId| {
-        let of = |entry: &&(Time, _, Record<_, Done, _>)| {
+        let of = |entry: &&(Time, _, Record<_, Completion, _>)| {
             entry.1 == nodes.hosts[host.0 as usize] && matches!(entry.2, Record::App(_))
         };
         trace.iter().find(of).unwrap().0.as_ps()

@@ -61,7 +61,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     run.run(Time::MAX, &mut trace)?;
     let mut ended = 0;
     for (time, _, record) in &trace {
-        if let Entry::Transport(Record::Done { flow, .. }) = record {
+        if let Entry::Transport(Record::Completion { flow, .. }) = record {
             let Arrival { src, dst, .. } = flows[*flow as usize];
             let micros = time.as_ps() as f64 / 1e6;
             println!("swift::Flow swift_{src}_{dst} finished at {micros:.3}");

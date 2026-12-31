@@ -31,8 +31,8 @@ use margay::model::roce::{self, dcqcn::Dcqcn};
 use margay::model::tcp::{self, Tcp};
 use margay::model::workload::exponential;
 use margay::model::{
-    Application, Both, Either, Flow, Host, HostId, Multipath, Network, Random, Record, Roce,
-    Transport,
+    Application, Both, Either, Flow, Host, Managed, Multipath, Network, Random, ReceivedFlow,
+    Record, Roce, Transport,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -72,7 +72,7 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, _: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Receive>>(&mut self, ReceivedFlow { id, .. }: ReceivedFlow, host: &mut H) {
         host.record(|| id);
     }
 }
@@ -183,7 +183,7 @@ fn simulate(
     mmu: mmu::Config<Header>,
     (seed, threads): (u64, usize),
 ) -> Result<Vec<Duration>, Fail> {
-    let mut network = Network::with_program(seed, Mmu::new(mmu));
+    let mut network = Network::with_program(seed, Managed::new((), Mmu::new(mmu)));
     network.multipath(Multipath::SourceRouting);
     let largest = flows.iter().filter(|flow| flow.kind == 3);
     let segments = largest.map(|flow| flow.size / u64::from(TCP.mss) + 1).max();
@@ -226,13 +226,15 @@ fn simulate(
                     let place = id as usize / 16;
                     fcts[place] = Some(time - flows[place].at);
                 }
-                Record::Transport(Either::First(roce::Record::Done { flow, fct, .. })) => {
+                Record::Transport(Either::First(roce::Record::Completion {
+                    flow, fct, ..
+                })) => {
                     fcts[flow as usize / 16] = Some(fct);
                 }
                 Record::Transport(Either::Second(
                     Either::First(record) | Either::Second(record),
                 )) => {
-                    let tcp::Record::Done { timeouts: some, .. } = record else {
+                    let tcp::Record::Completion { timeouts: some, .. } = record else {
                         continue;
                     };
                     timeouts += some;
@@ -244,7 +246,7 @@ fn simulate(
         if until < Time::MAX {
             for leaf in &fabric.leaves {
                 let leaf = nodes.switches[leaf.0 as usize];
-                let mmu = run.node(leaf).switch().expect("a leaf").program();
+                let mmu = run.node(leaf).switch().expect("a leaf").program().manager();
                 held[0].push(mmu.used().0 - mmu.lossy());
                 held[1].push(mmu.lossy());
             }
@@ -257,6 +259,7 @@ fn simulate(
                 .switch()
                 .expect("a switch")
                 .program()
+                .manager()
                 .pauses()
         })
         .sum();

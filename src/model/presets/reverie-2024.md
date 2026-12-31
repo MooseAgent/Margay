@@ -14,7 +14,7 @@ Addanki, Bai, Schmid and Apostolaki, "Reverie: Low Pass Filter-Based Switch Buff
 | `reverie.alpha` | 1 | Section 4.1, and `alphas` |
 | `gamma` and `congested` | 0.999 and 20,480 bytes | Section 4.1, and `congestionIndicator` in `switch-mmu.cc` |
 | `is_unscheduled` and `reverie.unscheduled_alpha` | the first 100 packets of a TCP flow, and 1,024 | `RTTBytes` in the program, and `SetABMalphaHigh`. The paper does not mention it, and `reverie` leaves it out |
-| `reverie.resume` and `.xon` | 2,496 and 1,248 bytes | `xon_offset` and `xon` there |
+| `reverie.xon_offset` and `.xon` | 2,496 and 1,248 bytes | `xon_offset` and `xon` there |
 | `sonic` | lossy queues share 80% of the pool | Section 4.1, and `egresslossyFrac` in the script |
 | `ROCE`, `DCQCN` | those of `ns3-datacenter-4dd55d8`, without a window | `rdmaWindowCheck`, which is off |
 | `TCP` | 1,000 bytes a segment, a first window of 55, SACK, and an RTO of 1 ms | `PACKET_PAYLOAD_SIZE`, `InitialCwnd` and `MinRto`. The 66 bytes of headers are those on the wire. ACKs are in class 0, as `AddSocketTags` in `tcp-socket-base.cc` has it for packets of up to 70 bytes |

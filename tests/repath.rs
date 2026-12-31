@@ -60,7 +60,7 @@ fn run(
     run.run(Time::ZERO + Duration::from_ms(200), &mut trace)
         .unwrap();
     let done = trace.into_iter().filter_map(|(.., record)| match record {
-        Record::Transport(Told::Done {
+        Record::Transport(Told::Completion {
             flow,
             fct,
             timeouts,

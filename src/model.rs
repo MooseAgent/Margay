@@ -7,6 +7,8 @@ mod cbfc;
 mod cuts;
 pub mod dcpim;
 mod directory;
+mod drr;
+mod either;
 pub mod expresspass;
 pub mod fastpass;
 mod fat_tree;
@@ -19,10 +21,13 @@ pub mod negotiator;
 mod network;
 mod ocs;
 pub mod open_loop;
+pub mod operations;
 mod packet;
 mod peers;
+mod per_port;
 pub mod phost;
 mod port;
+mod port_set;
 pub mod presets;
 pub mod program;
 mod psn;
@@ -35,17 +40,17 @@ mod scheduler;
 mod switch;
 pub mod tcp;
 mod topology;
-mod turns;
 pub mod uet;
 mod uplinks;
 pub mod workload;
 
-pub use app::{Application, Host, RingAllReduce};
-pub use both::{Both, Either};
+pub use app::{Application, Host, ReceivedFlow, RingAllReduce};
+pub use both::Both;
 pub use buffer::{Alpha, Buffer, Pfc, Xoff};
 pub use cbfc::{Cbfc, CreditLimit};
 pub use dcpim::Dcpim;
-pub use directory::{Directory, HostId};
+pub use directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
+pub use either::Either;
 pub use expresspass::ExpressPass;
 pub use fastpass::Fastpass;
 pub use fat_tree::{FatTree, FatTreeIds};
@@ -55,21 +60,25 @@ pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::{LeafSpine, LeafSpineIds};
 pub use ndp::Ndp;
 pub use negotiator::Negotiator;
-pub use network::{Network, NetworkError, NetworkInputs, NodeMap, OcsId, PortId};
+pub use network::{LinkState, Network, NetworkError, NetworkInputs, NodeMap, PortId};
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
-pub use packet::{Address, Ecn, Headers, Packet, SwitchId, Trim};
+pub use operations::{OperationGraph, OperationId};
+pub use packet::{Address, Connections, Descriptor, Ecn, Fields, Headers, Packet, SwitchId, Trim};
+pub use per_port::PerPort;
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
     QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
-pub use program::{Asic, Hop, Program, Signal, Stages};
+pub use program::{
+    Asic, Events, Forwarding, Hop, Managed, Program, Queues, Signal, TrafficManager,
+};
 pub use random::Random;
 pub use rate::Rate;
 pub use roce::Roce;
 pub use rotor_lb::RotorLb;
-pub use routes::Multipath;
+pub use routes::{Multipath, Routes};
 pub use scheduler::Shaper;
 pub use switch::Switch;
 pub use tcp::{Mptcp, Tcp};
@@ -77,9 +86,8 @@ pub use topology::{Cable, Path, Topology};
 pub use uet::Uet;
 
 use crate::kernel::{Duration, Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};
-use cbfc::CreditUpdate;
-use packet::{Descriptor, Frame};
-use program::HeadersOf;
+use packet::Frame;
+use program::{EgressMetadata, HeadersOf};
 use std::convert::Infallible;
 
 /// where a packet came in that a program made or held back
@@ -93,6 +101,8 @@ pub enum Input<A, S = Infallible> {
     App(A),
     /// to a switch: for its program
     Program(S),
+    /// to a switch: these are its routes now
+    Reroute(Routes),
     /// to an optical circuit switch: connect `port` to `peer`, or to nothing
     Reconfigure { port: u32, peer: Option<u32> },
     /// to an optical circuit switch: go on to the next matching now, and after every slot
@@ -137,7 +147,7 @@ pub enum Loss {
 }
 
 impl Loss {
-    fn corrupted(packet: &packet::Descriptor) -> Loss {
+    fn corrupted<G>(packet: &Fields<G>) -> Loss {
         Loss::Corrupted {
             dst: packet.dst(),
             src: packet.src(),
@@ -159,19 +169,19 @@ pub enum Record<R, A = Infallible, S = Infallible> {
 
 /// what a port may do during one call
 trait Wire {
+    /// `Program::Shim`
+    type Shim: Copy;
     /// `Outbox::send`
     fn send(
         &mut self,
         times: (Time, Duration),
         edge: OutEdge,
-        frame: &Frame,
+        frame: &Frame<Self::Shim>,
         headers: Option<Slot>,
     );
     /// `Port::due` of `port` is `at` now, for a node that does not ask each port before it goes on
     #[inline(always)]
     fn due(&mut self, _at: Time, _port: u32) {}
-    /// asks for `Credits::due` of `port` after `delay`
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate);
     /// for the records of the run
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss);
     /// the headers of a packet that ends here
@@ -179,10 +189,17 @@ trait Wire {
     /// `egress`, or `waits` and `leaves`, do something
     const EGRESS: bool = false;
     const SHARES: bool = false;
-    /// `packet` goes on the wire, as soon as this returns
+    /// `packet` goes on the wire, as soon as this returns. `queue_length`: `Hop::queue_length`
     #[inline(always)]
-    fn egress(&mut self, _hop: impl FnOnce(&Descriptor) -> Hop, _: &Descriptor, _headers: Slot) {}
-    /// in `Port::sweep`, a packet that came in over an edge, with its class and `Group::rank`,
+    fn egress(
+        &mut self,
+        _: EgressMetadata,
+        _queue_length: impl FnMut() -> u64,
+        _packet: &mut Fields<Self::Shim>,
+        _headers: Slot,
+    ) {
+    }
+    /// in `Port::run_batch`, a packet that came in over an edge, with its class and `Group::rank`,
     /// waits now, and one leaves a queue: bytes in all queues of the port before and after
     #[inline(always)]
     fn waits(&mut self, _: (Time, u32), _: (InEdge, u8), _queued: (u64, u64)) {}
@@ -190,25 +207,18 @@ trait Wire {
     fn leaves(&mut self, _: Time, _class: u8, _queued: (u64, u64)) {}
 }
 
-/// a timer of a node that has ports
-trait PortTimer {
-    fn credits(port: u32, update: CreditUpdate) -> Self;
-}
+impl<G: Copy, H, T, R, A, S> Wire for Effects<'_, Frame<G>, H, T, Record<R, A, S>> {
+    type Shim = G;
 
-impl<H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame, H, T, Record<R, A, S>> {
     #[inline(always)]
     fn send(
         &mut self,
         times: (Time, Duration),
         edge: OutEdge,
-        frame: &Frame,
+        frame: &Frame<G>,
         headers: Option<Slot>,
     ) {
         self.outbox().send(times, edge, frame, headers);
-    }
-
-    fn credit_update(&mut self, delay: Duration, port: u32, update: CreditUpdate) {
-        self.timer(delay, T::credits(port, update));
     }
 
     #[inline]
@@ -226,13 +236,13 @@ impl<H, T: PortTimer, R, A, S> Wire for Effects<'_, Frame, H, T, Record<R, A, S>
 /// switches run `S`
 #[derive(Clone)]
 #[non_exhaustive]
-pub enum Device<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
+pub enum Device<T: Transport, A: Application<S::Message> = (), S: Program<T::Header> = ()> {
     Host(Box<HostNode<T, A, S>>),
     Switch(Box<Switch<T::Header, S>>),
     Ocs(Box<Ocs>),
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Device<T, A, S> {
     pub fn host(&self) -> Option<&HostNode<T, A, S>> {
         match self {
             Device::Host(host) => Some(host),
@@ -255,14 +265,14 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
     }
 
     /// port `number` of the host or the switch. panics if it has none
-    pub fn port(&self, number: u32) -> &Port {
+    pub fn port(&self, number: u32) -> &Port<S::Shim> {
         self.ports()
             .nth(number as usize)
             .expect("a port of this node")
     }
 
     /// those of a host or a switch
-    pub fn ports(&self) -> impl Iterator<Item = &Port> {
+    pub fn ports(&self) -> impl Iterator<Item = &Port<S::Shim>> {
         let (host, switch) = (self.host(), self.switch());
         let host = host.into_iter().flat_map(HostNode::ports);
         host.chain(switch.into_iter().flat_map(Switch::ports))
@@ -271,18 +281,20 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Device<T, A, S> {
 
 type RecordOf<T, A, S> = Record<
     <T as Transport>::Record,
-    <A as Application>::Record,
+    <A as Application<<S as Program<<T as Transport>::Header>>::Message>>::Record,
     <S as Program<<T as Transport>::Header>>::Record,
 >;
 
-type InputOf<T, A, S> =
-    Input<<A as Application>::Input, <S as Program<<T as Transport>::Header>>::Input>;
+type InputOf<T, A, S> = Input<
+    <A as Application<<S as Program<<T as Transport>::Header>>::Message>>::Input,
+    <S as Program<<T as Transport>::Header>>::Input,
+>;
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Node for Device<T, A, S>
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Node for Device<T, A, S>
 where
     T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
 {
-    type Message = Frame;
+    type Message = Frame<S::Shim>;
     type Body = HeadersOf<T::Header, S>;
     type Input = InputOf<T, A, S>;
     type Record = RecordOf<T, A, S>;

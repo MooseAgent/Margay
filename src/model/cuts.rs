@@ -23,13 +23,16 @@ struct Cut {
 impl Cuts {
     /// there is something to look for
     #[inline(always)]
-    pub(super) fn matter(&self, now: Time) -> bool {
+    pub(super) fn may_hit(&self, now: Time) -> bool {
         now <= self.until && !self.cuts.is_empty()
     }
 
     /// the cable at `port`, which is this one, is cut from now to `until`
-    pub(super) fn begin(&mut self, now: Time, at: &Port, port: u32, until: Time) {
-        let Some(latest) = at.heard_by(now, until).filter(|_| now < until) else {
+    pub(super) fn begin<G: Copy>(&mut self, now: Time, at: &Port<G>, port: u32, until: Time) {
+        let Some(latest) = at
+            .last_arrival_after_cut(now, until)
+            .filter(|_| now < until)
+        else {
             return;
         };
         if now > self.until {
@@ -42,8 +45,8 @@ impl Cuts {
 
     /// whether the packet that comes in now at `port`, which is this one, was on its cable as
     /// that was cut
-    pub(super) fn hit(&self, now: Time, at: &Port, port: u32, bytes: u32) -> bool {
-        let Some((first, last)) = at.sent_to_it(now, bytes) else {
+    pub(super) fn hit<G: Copy>(&self, now: Time, at: &Port<G>, port: u32, bytes: u32) -> bool {
+        let Some((first, last)) = at.sent_by_peer(now, bytes) else {
             return false;
         };
         let mut here = self.cuts.iter().filter(|cut| cut.port == port);

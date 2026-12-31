@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 each.checked_sub(headroom)
                     .ok_or("no room but the headroom")?,
             ),
-            resume: 2 * u64::from(PACKET),
+            xon_offset: 2 * u64::from(PACKET),
         }),
         ..Buffer::new(8 * each)
     };

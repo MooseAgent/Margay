@@ -14,7 +14,7 @@ use margay::model::presets::bbr_2016;
 use margay::model::presets::c_through_2010::{HOST_SPEED, PACKET_SPEED, PERIOD, RECONFIGURATION};
 use margay::model::presets::linux_6_18::CUBIC;
 use margay::model::program::demand::{self, DemandAware, Rack, Start};
-use margay::model::tcp::{self, Segment, Tcp};
+use margay::model::tcp::{self, Tcp};
 use margay::model::{Flow, HostId, Link, Network, Queue, Record, Speed, SwitchId, WhileDown};
 use options::numbers;
 use std::error::Error;
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         class: 0,
         matching: in_turn,
     };
-    let program: DemandAware<Segment> = DemandAware::new(demand.clone());
+    let program = DemandAware::new(demand.clone());
     let mut network = Network::with_program(1, program);
     let ocs = network.ocs(RECONFIGURATION);
     network.detect_loss_of_signal(ocs, WhileDown::Hold)?;

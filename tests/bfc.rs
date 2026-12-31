@@ -82,7 +82,7 @@ impl Ran {
 
     fn done(&self) -> Vec<(u32, u32, Duration)> {
         let done = |(_, _, record): &(_, _, model::Record<Record, _, _>)| match record {
-            model::Record::Transport(Record::Done {
+            model::Record::Transport(Record::Completion {
                 flow,
                 retransmits,
                 fct,
@@ -203,10 +203,10 @@ fn a_sender_goes_on_once_neither_pauses_it() {
             .collect();
         (sent, ran.done())
     };
-    let pfc = |packets: u64, resume: u64| Pfc {
+    let pfc = |packets: u64, offset: u64| Pfc {
         classes: !1,
         xoff: Xoff::Bytes(packets * u64::from(PACKET)),
-        resume: resume * u64::from(PACKET),
+        xon_offset: offset * u64::from(PACKET),
     };
     let alone = run(None);
     assert_eq!(run(Some(pfc(12, 4))), alone);

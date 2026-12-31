@@ -4,7 +4,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::expresspass::{Config, Done};
+use margay::model::expresspass::{Completion, Config};
 use margay::model::presets::ns2_xpass_f4e38bc::{expresspass, queues};
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::{
@@ -42,7 +42,7 @@ fn run(config: Config, queues: &[Queue], flows: &[(Time, u64)]) -> (Vec<Option<T
     let (mut done, mut lost) = (vec![None; flows.len()], 0);
     for (time, _, record) in trace {
         match record {
-            Record::Transport(Done { flow, size, .. }) => {
+            Record::Transport(Completion { flow, size, .. }) => {
                 assert_eq!(size, flows[flow as usize].1);
                 assert_eq!(done[flow as usize].replace(time), None);
             }
@@ -138,10 +138,10 @@ fn credits_take_the_path_of_the_data() {
         let mut trace = Vec::new();
         let mut run = Both::with_checksum(network.build().unwrap().0);
         run.run(Time::MAX, &mut trace).unwrap();
-        let lost = |(.., record): &&(_, _, Record<Done>)| matches!(record, Record::Loss(Loss::Dropped { bytes, .. }) if *bytes >= 1_000);
+        let lost = |(.., record): &&(_, _, Record<Completion>)| matches!(record, Record::Loss(Loss::Dropped { bytes, .. }) if *bytes >= 1_000);
         assert_eq!(trace.iter().filter(lost).count(), 0);
         fcts.extend(trace.iter().filter_map(|(.., record)| match record {
-            Record::Transport(Done { fct, .. }) => Some(*fct),
+            Record::Transport(Completion { fct, .. }) => Some(*fct),
             _ => None,
         }));
     }

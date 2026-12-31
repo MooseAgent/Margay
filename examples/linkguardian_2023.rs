@@ -21,7 +21,7 @@ use margay::model::presets::linkguardian_2023::{
     DELAY, LINKGUARDIAN, LOOPBACK, REORDERING_10G, REORDERING_100G,
 };
 use margay::model::presets::{hpcc_2019, linux_6_18};
-use margay::model::program::linkguardian::{Config, Counts, LinkGuardian};
+use margay::model::program::linkguardian::{Config, Counters, LinkGuardian};
 use margay::model::roce::{self, control::FixedRate};
 use margay::model::tcp::{self, Recovery, Tcp};
 use margay::model::{
@@ -32,7 +32,7 @@ use options::Options;
 use std::error::Error;
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
-type Node<T> = Device<T, (), LinkGuardian<<T as Transport>::Header>>;
+type Node<T> = Device<T, (), LinkGuardian>;
 
 /// for the pairs of a loss rate, one packet in so many, and the copies that the paper has for it
 const COPIES: [(u64, u32); 4] = [(100_000, 1), (10_000, 1), (1_000, 2), (100, 3)];
@@ -71,10 +71,10 @@ impl Testbed {
         &self,
         transport: impl Fn() -> T,
         access: [Link; 2],
-        start: impl Fn(&mut Network<T, (), LinkGuardian<T::Header>>, [HostId; 2]) -> Fallible<()>,
+        start: impl Fn(&mut Network<T, (), LinkGuardian>, [HostId; 2]) -> Fallible<()>,
     ) -> Fallible<Run<T>>
     where
-        T: Transport<Header: Clone + Send + Sync, Timer: Send, Record: Send> + Send,
+        T: Transport<Header: Clone + Sync>,
     {
         let config = self.protection.unwrap_or(LINKGUARDIAN);
         let mut network = Network::with_program(self.seed, LinkGuardian::new(config, &[]));
@@ -112,10 +112,10 @@ impl Testbed {
 
 impl<T: Transport<Header: Clone>> Run<T> {
     /// of the switch before the link, and of that behind it
-    fn counts(&self) -> [Counts; 2] {
+    fn counters(&self) -> [Counters; 2] {
         [0, 1].map(|at| {
             let switch = self.run.node(self.nodes.switches[at]).switch();
-            switch.expect("a switch").program().counts()
+            switch.expect("a switch").program().counters()
         })
     }
 }
@@ -159,7 +159,7 @@ fn paced(options: &Options, one_in: Option<u64>, protection: Config, packets: u6
     run.run.run(end, &mut ())?;
     let bits = (out(&run) - before) * 1_538 * 8;
     let speed = bits as f64 / (end - half).as_ps() as f64 * 1e3;
-    let [near, far] = run.counts();
+    let [near, far] = run.counters();
     println!(
         "{:>7} | {:>6} | {:<14} | {speed:>12.2} | {:>13.1} | {:>11.1} | {:>6} | {:>9} | {:>8}",
         one_in.map_or("none".into(), |one_in| one_in.to_string()),
@@ -302,7 +302,7 @@ fn fcts<T>(
     done: impl Fn(&T::Record) -> Option<Duration>,
 ) -> Fallible<Vec<f64>>
 where
-    T: Transport<Header: Clone + Send + Sync, Timer: Send, Record: Send> + Send,
+    T: Transport<Header: Clone + Sync>,
 {
     let start = |network: &mut Network<T, (), _>, [a, b]: [HostId; 2]| {
         for flow in 0..count {
@@ -368,7 +368,7 @@ fn flows(options: &Options) -> Fallible<()> {
                 Duration::from_us(30),
                 flows,
                 |record| match record {
-                    tcp::Record::Done { fct, .. } => Some(*fct),
+                    tcp::Record::Completion { fct, .. } => Some(*fct),
                     _ => None,
                 },
             ),
@@ -378,7 +378,7 @@ fn flows(options: &Options) -> Fallible<()> {
                 Duration::from_us(16),
                 flows,
                 |record| match record {
-                    roce::Record::Done { fct, .. } => Some(*fct),
+                    roce::Record::Completion { fct, .. } => Some(*fct),
                     _ => None,
                 },
             ),
@@ -414,7 +414,7 @@ fn loss(options: &Options) -> Fallible<()> {
             },
         )?;
         run.run.run(Time::MAX, &mut ())?;
-        let [_, far] = run.counts();
+        let [_, far] = run.counters();
         let lost = (far.lost - far.recovered) as f64 / packets as f64 * 1e6;
         let expected = (1.0 / one_in as f64).powi(copies as i32 + 1) * 1e6;
         println!("{one_in:>7} | {copies:>6} | {lost:>16.1} | {expected:>10.1}");

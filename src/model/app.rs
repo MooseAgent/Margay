@@ -1,49 +1,89 @@
 //! what runs above the transport at a host: it starts flows and hears of their end
 
-use super::directory::HostId;
+use super::directory::{Destination, HostId, OcsId, Source};
 use super::host::Flow;
+use super::packet::Connections;
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
 use std::convert::Infallible;
 use std::hash::Hash;
 
-pub trait Application: Sized {
+/// a flow that has arrived in full, as the application at its receiver hears of it. it may get a
+/// field: make one with `ReceivedFlow::new`
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct ReceivedFlow {
+    pub src: HostId,
+    /// `Flow::id` and `Flow::tag` at its sender
+    pub id: u32,
+    pub tag: u64,
+}
+
+impl ReceivedFlow {
+    pub const fn new(src: HostId, id: u32, tag: u64) -> ReceivedFlow {
+        ReceivedFlow { src, id, tag }
+    }
+}
+
+/// what runs above the transport of a host, in a network whose programs send messages `M`. one that
+/// has nothing to do with them is written for all `M`
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no application for a network with messages `{M}`",
+    note = "an application that has nothing to do with messages is `impl<M> Application<M> for ...`"
+)]
+pub trait Application<M = Infallible>: Sized {
     type Timer: Hash + Clone;
     /// what `Network::start` gives it
     type Input: Hash + Clone;
     type Record;
 
-    fn input<H: Host<Self>>(&mut self, input: Self::Input, host: &mut H);
-    fn timer<H: Host<Self>>(&mut self, timer: Self::Timer, host: &mut H);
+    /// `link_changed` is called. without that a link that comes up is no event
+    const LINK_CHANGED: bool = true;
+
+    fn input<H: Host<Self, M>>(&mut self, input: Self::Input, host: &mut H);
+    fn timer<H: Host<Self, M>>(&mut self, timer: Self::Timer, host: &mut H);
     /// the transport is done with `flow`, which this application started: the last byte is
     /// acknowledged, or it has left if the transport has no acknowledgements (Homa, open loop)
-    fn sent<H: Host<Self>>(&mut self, _flow: Flow, _host: &mut H) {}
-    /// flow `id` from `src` has arrived in full. nothing tells its sender so but the ACK, one way
-    /// later
-    fn received<H: Host<Self>>(&mut self, _src: HostId, _id: u32, _host: &mut H) {}
+    fn sent<H: Host<Self, M>>(&mut self, _flow: Flow, _host: &mut H) {}
+    /// a flow has arrived in full. nothing tells its sender so but the ACK, one way later
+    fn received<H: Host<Self, M>>(&mut self, _arrival: ReceivedFlow, _host: &mut H) {}
+    /// a message for this host, which the transport has passed on
+    fn message<H: Host<Self, M>>(&mut self, _from: Source, _message: M, _host: &mut H) {}
+    /// an outage of the link of `port` has begun, during another perhaps, or the link is up again:
+    /// `Host::is_up` says which. so a host on an optical circuit switch hears of its circuits, if
+    /// loss of signal is detected there
+    fn link_changed<H: Host<Self, M>>(&mut self, _port: u32, _host: &mut H) {}
 }
 
 /// a host as its application sees it: what the application may do during one call
-pub trait Host<A: Application> {
+pub trait Host<A: Application<M>, M = Infallible> {
     fn now(&self) -> Time;
     fn id(&self) -> HostId;
+    /// the link of `port` is up, for what the host sends
+    fn is_up(&self, port: u32) -> bool;
     /// hands `flow` to the transport
     fn start(&mut self, flow: Flow);
+    /// a packet of `bytes` with `message`. it can be lost, and nothing sends it again
+    fn send_message(&mut self, to: impl Into<Destination>, class: u8, bytes: u32, message: M);
+    /// a command to an optical circuit switch: a packet as a message is, of class 0
+    fn connect(&mut self, ocs: OcsId, connections: Connections);
     fn timer(&mut self, delay: Duration, timer: A::Timer);
     fn record(&mut self, record: impl Fn() -> A::Record);
 }
 
 /// no application: the host starts each flow it is given, whatever became of the others
-impl Application for () {
+impl<M> Application<M> for () {
     type Timer = Infallible;
     type Input = Flow;
     type Record = Infallible;
 
-    fn input<H: Host<()>>(&mut self, flow: Flow, host: &mut H) {
+    const LINK_CHANGED: bool = false;
+
+    fn input<H: Host<(), M>>(&mut self, flow: Flow, host: &mut H) {
         host.start(flow);
     }
 
-    fn timer<H: Host<()>>(&mut self, timer: Infallible, _: &mut H) {
+    fn timer<H: Host<(), M>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 }
@@ -73,10 +113,10 @@ pub struct RingAllReduce {
 /// written by a member when its last step ends. what it sent in that may still be on its way
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub steps: u32,
     /// from the start to the end of the last step
-    pub took: Duration,
+    pub cct: Duration,
 }
 
 impl RingAllReduce {
@@ -117,7 +157,7 @@ impl RingAllReduce {
         self.step
     }
 
-    fn send<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
+    fn send<M, H: Host<RingAllReduce, M>>(&mut self, host: &mut H) {
         host.start(Flow::new(self.next, self.step, self.chunk));
     }
 
@@ -128,15 +168,15 @@ impl RingAllReduce {
     }
 
     /// ends all steps that can end now
-    fn advance<H: Host<RingAllReduce>>(&mut self, host: &mut H) {
+    fn advance<M, H: Host<RingAllReduce, M>>(&mut self, host: &mut H) {
         let Some(began) = self.began else {
             return;
         };
         while !self.computing && self.step < self.steps && self.can_end() {
             self.step += 1;
             if self.step == self.steps {
-                let (steps, took) = (self.steps, host.now() - began);
-                host.record(|| Done { steps, took });
+                let (steps, cct) = (self.steps, host.now() - began);
+                host.record(|| Completion { steps, cct });
             } else if self.compute > Duration::ZERO {
                 self.computing = true;
                 host.timer(self.compute, ());
@@ -147,12 +187,14 @@ impl RingAllReduce {
     }
 }
 
-impl Application for RingAllReduce {
+impl<M> Application<M> for RingAllReduce {
     type Timer = ();
     type Input = ();
-    type Record = Done;
+    type Record = Completion;
 
-    fn input<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
+    const LINK_CHANGED: bool = false;
+
+    fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
         if self.began.is_none() && self.steps > 0 {
             self.began = Some(host.now());
             self.send(host);
@@ -160,18 +202,19 @@ impl Application for RingAllReduce {
         }
     }
 
-    fn timer<H: Host<RingAllReduce>>(&mut self, (): (), host: &mut H) {
+    fn timer<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
         self.computing = false;
         self.send(host);
         self.advance(host);
     }
 
-    fn sent<H: Host<RingAllReduce>>(&mut self, flow: Flow, host: &mut H) {
+    fn sent<H: Host<RingAllReduce, M>>(&mut self, flow: Flow, host: &mut H) {
         self.acknowledged.insert(flow.id);
         self.advance(host);
     }
 
-    fn received<H: Host<RingAllReduce>>(&mut self, src: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<RingAllReduce, M>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        let ReceivedFlow { src, id, .. } = flow;
         if src == self.prev {
             self.arrived.insert(id);
             self.advance(host);
@@ -191,7 +234,7 @@ mod tests {
         now: Time,
         flows: Vec<u32>,
         timers: Vec<Duration>,
-        done: Option<Done>,
+        done: Option<Completion>,
     }
 
     impl Host<RingAllReduce> for Desk {
@@ -201,13 +244,22 @@ mod tests {
         fn id(&self) -> HostId {
             unreachable!("a member knows its neighbors alone")
         }
+        fn is_up(&self, _: u32) -> bool {
+            true
+        }
         fn start(&mut self, flow: Flow) {
             self.flows.push(flow.id);
+        }
+        fn send_message(&mut self, _: impl Into<Destination>, _: u8, _: u32, m: Infallible) {
+            match m {}
+        }
+        fn connect(&mut self, _: OcsId, _: Connections) {
+            unreachable!("a member has no circuit switch")
         }
         fn timer(&mut self, delay: Duration, (): ()) {
             self.timers.push(delay);
         }
-        fn record(&mut self, record: impl Fn() -> Done) {
+        fn record(&mut self, record: impl Fn() -> Completion) {
             assert!(self.done.replace(record()).is_none());
         }
     }
@@ -241,7 +293,7 @@ mod tests {
             match what {
                 What::Start => member.input((), &mut desk),
                 What::Compute => member.timer((), &mut desk),
-                What::Arrived(id) => member.received(before, id, &mut desk),
+                What::Arrived(id) => member.received(ReceivedFlow::new(before, id, 0), &mut desk),
                 What::Acknowledged(id) => member.sent(flow(id), &mut desk),
             }
             for id in desk.flows {
@@ -256,7 +308,7 @@ mod tests {
                 .map(|delay| Reverse((now + delay.as_ps(), at, What::Compute)));
             events.extend(computed);
             if let Some(done) = desk.done {
-                took[at] = done.took.as_ps();
+                took[at] = done.cct.as_ps();
             }
         }
         took
@@ -329,9 +381,9 @@ mod tests {
             done: None,
         };
         member.input((), &mut desk);
-        member.received(HostId(3), 0, &mut desk);
+        member.received(ReceivedFlow::new(HostId(3), 0, 0), &mut desk);
         assert_eq!((member.step(), &desk.flows[..]), (0, &[0][..]));
-        member.received(HostId(1), 0, &mut desk);
+        member.received(ReceivedFlow::new(HostId(1), 0, 0), &mut desk);
         assert_eq!((member.step(), &desk.flows[..]), (1, &[0, 1][..]));
     }
 }

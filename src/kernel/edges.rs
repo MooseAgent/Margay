@@ -44,7 +44,7 @@ impl Edges {
         first
     }
 
-    /// all messages of a run have been rearranged
+    /// all messages of a run have been rebuilt
     pub(super) fn forget(&mut self) {
         self.edges.iter_mut().for_each(|edge| edge.until = 0);
     }
@@ -52,7 +52,7 @@ impl Edges {
     /// the edge, if a message from the part `at` may take it that leaves at `now` and takes
     /// `delay`, and goes where the last one went. `last` is when it arrives
     #[inline(always)]
-    pub(super) fn again(
+    pub(super) fn send_near(
         &mut self,
         at: &At,
         number: OutEdge,
@@ -91,7 +91,7 @@ impl Edges {
         };
         let time = now.saturating_add(delay);
         if delay < edge.minimum || time < edge.last || time >= END {
-            return Err(edge.why(number, (delay, time)));
+            return Err(edge.violation(number, (delay, time)));
         }
         edge.last = time;
         Ok(edge)
@@ -100,7 +100,7 @@ impl Edges {
 
 impl EdgeState {
     #[cold]
-    fn why(&self, edge: OutEdge, (delay, time): (u64, u64)) -> Rule {
+    fn violation(&self, edge: OutEdge, (delay, time): (u64, u64)) -> Rule {
         if time >= END {
             Rule::TimeOverflow
         } else if delay < self.minimum {

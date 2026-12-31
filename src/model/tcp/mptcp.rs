@@ -7,10 +7,11 @@
 
 use super::congestion::{Algorithm, CongestionControl, Subflow};
 use super::sender::Sender;
-use super::{Rank, Receiver, Tcp, Tdn};
+use super::{Flags, Rank, Receiver, Tcp, Tdn};
 use crate::kernel::{Duration, Time};
+use crate::model::app::ReceivedFlow;
 use crate::model::directory::{Directory, HostId};
-use crate::model::host::{Flow, Nic, Transport};
+use crate::model::host::{Flow, Nic, Transport, ports_to, resolve};
 use crate::model::packet::{Address, Ecn, Packet};
 use crate::model::port::Admission;
 use crate::model::program::Signal;
@@ -33,11 +34,11 @@ pub struct Config {
 /// header of an MPTCP packet
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub struct Segment {
+pub struct Header {
     /// from 0 on
     pub subflow: u8,
     /// of the subflow. the last segment of a flow takes the sequence numbers of a full one
-    pub tcp: super::Segment,
+    pub tcp: super::Header,
     pub dss: Dss,
 }
 
@@ -70,7 +71,7 @@ pub enum Record {
     Subflow(u8, super::Record),
     /// the last byte of a flow is acknowledged
     #[non_exhaustive]
-    Done {
+    Completion {
         flow: u32,
         dst: HostId,
         size: u64,
@@ -160,7 +161,7 @@ enum End<'a> {
 }
 
 impl<N> Below<'_, N> {
-    fn wrap(&self, packet: Packet<super::Segment>) -> Packet<Segment> {
+    fn wrap(&self, packet: Packet<super::Header>) -> Packet<Header> {
         let mut tcp = packet.header;
         let dss = match &self.end {
             End::Receiver(ack) => Dss::Ack(*ack),
@@ -170,19 +171,23 @@ impl<N> Below<'_, N> {
                 entropy,
                 size,
             } => {
-                let super::Segment::Data { seq, len, fin, .. } = &mut tcp else {
+                let super::Header::Data {
+                    seq, len, flags, ..
+                } = &mut tcp
+                else {
                     unreachable!("a sender sends data")
                 };
                 // a subflow goes on as long as its flow does
-                *fin = false;
-                let piece = pieces[(*seq / u64::from(*len) - first) as usize];
+                *flags = Flags::new(false, flags.cwr());
+                let len = u32::from(*len);
+                let piece = pieces[(*seq / u64::from(len) - first) as usize];
                 let dss = Dss::Data {
                     seq: piece.seq,
                     len: piece.len,
                     fin: piece.seq + u64::from(piece.len) == *size,
                 };
                 return Packet {
-                    bytes: packet.bytes - *len + piece.len,
+                    bytes: packet.bytes - len + piece.len,
                     entropy: *entropy,
                     ..packet.with(self.segment(tcp, dss))
                 };
@@ -191,8 +196,8 @@ impl<N> Below<'_, N> {
         packet.with(self.segment(tcp, dss))
     }
 
-    fn segment(&self, tcp: super::Segment, dss: Dss) -> Segment {
-        Segment {
+    fn segment(&self, tcp: super::Header, dss: Dss) -> Header {
+        Header {
             subflow: self.subflow,
             tcp,
             dss,
@@ -216,10 +221,10 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
     fn directory(&self) -> &Directory {
         self.nic.directory()
     }
-    fn send(&mut self, _: u32, packet: Packet<super::Segment>) -> Admission {
+    fn send(&mut self, _: u32, packet: Packet<super::Header>) -> Admission {
         self.nic.send(self.port, self.wrap(packet))
     }
-    fn reply(&mut self, _: u32, packet: Packet<super::Segment>) -> Admission {
+    fn reply(&mut self, _: u32, packet: Packet<super::Header>) -> Admission {
         self.nic.reply(self.port, self.wrap(packet))
     }
     fn signal(&self) -> Option<Signal> {
@@ -249,7 +254,7 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
         self.nic.record(|| Record::Subflow(subflow, record()));
     }
     fn sent(&mut self, _: Flow) {}
-    fn received(&mut self, _: HostId, _: u32) {}
+    fn received(&mut self, _: ReceivedFlow) {}
 }
 
 impl<C: CongestionControl> Lane<C> {
@@ -388,9 +393,10 @@ impl<C: CongestionControl> Mptcp<C> {
         Some(self.outgoing.get(&flow)?.una)
     }
 
-    fn on_data<N: Nic<Mptcp<C>>>(&mut self, port: u32, packet: Packet<Segment>, nic: &mut N) {
-        let Segment { subflow, tcp, dss } = packet.header;
-        let (Dss::Data { seq, len, fin }, super::Segment::Data { flow, .. }) = (dss, tcp) else {
+    fn on_data<N: Nic<Mptcp<C>>>(&mut self, port: u32, packet: Packet<Header>, nic: &mut N) {
+        let Header { subflow, tcp, dss } = packet.header;
+        let (Dss::Data { seq, len, fin }, super::Header::Data { flow, tag, .. }) = (dss, tcp)
+        else {
             return;
         };
         let Some(src) = nic.directory().host(packet.src) else {
@@ -441,13 +447,13 @@ impl<C: CongestionControl> Mptcp<C> {
             }
             self.incoming.remove(&key);
             self.arrived.insert(key, received);
-            nic.received(src, flow);
+            nic.received(ReceivedFlow::new(src, flow, tag));
         }
     }
 
-    fn on_ack<N: Nic<Mptcp<C>>>(&mut self, packet: Packet<Segment>, nic: &mut N) {
-        let Segment { subflow, tcp, dss } = packet.header;
-        let (Dss::Ack(ack), super::Segment::Ack { flow, .. }) = (dss, tcp) else {
+    fn on_ack<N: Nic<Mptcp<C>>>(&mut self, packet: Packet<Header>, nic: &mut N) {
+        let Header { subflow, tcp, dss } = packet.header;
+        let (Dss::Ack(ack), super::Header::Ack { flow, .. }) = (dss, tcp) else {
             return;
         };
         let Some(outgoing) = self.outgoing.get_mut(&flow) else {
@@ -472,7 +478,7 @@ impl<C: CongestionControl> Mptcp<C> {
             let counts = outgoing.subflows.iter().map(|lane| count(&lane.sender));
             counts.sum()
         };
-        let done = Record::Done {
+        let done = Record::Completion {
             flow,
             dst: outgoing.flow.dst,
             size: outgoing.flow.size,
@@ -489,16 +495,16 @@ impl<C: CongestionControl> Mptcp<C> {
 /// answers a segment of a flow that has arrived in full
 fn acknowledge<C: CongestionControl>(
     config: &super::Config,
-    packet: &Packet<Segment>,
+    packet: &Packet<Header>,
     nic: &mut impl Nic<Tcp<C>>,
 ) {
-    let super::Segment::Data {
+    let super::Header::Data {
         flow, seq, len, ts, ..
     } = packet.header.tcp
     else {
         return;
     };
-    let ack = super::Segment::Ack {
+    let ack = super::Header::Ack {
         flow,
         ack: seq + u64::from(len),
         sack: (0, 0),
@@ -510,20 +516,20 @@ fn acknowledge<C: CongestionControl>(
 }
 
 impl<C: CongestionControl> Transport for Mptcp<C> {
-    type Header = Segment;
+    type Header = Header;
     type Timer = Timer;
     type Record = Record;
 
     const FLOW_CLASSES: bool = true;
+    const USES_ALL_PORTS: bool = true;
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));
-        let ports: Vec<u32> = nic.directory().ports(nic.host(), flow.dst).collect();
+        let ports = ports_to(nic, flow.dst);
         let lane = |subflow: u32| {
             let port = ports.get(subflow as usize % ports.len().max(1));
-            let to = port.and_then(|port| nic.directory().address(flow.dst, *port));
-            let (port, dst) = (port.zip(to))
-                .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+            let port = port.copied().unwrap_or(0);
+            let dst = resolve(nic, port, flow.dst);
             // it gets its data piece by piece
             let nothing = Flow { size: 0, ..flow };
             let congestion = self.congestion.clone();
@@ -532,7 +538,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                 pieces: VecDeque::new(),
                 first: 0,
                 fresh: 0,
-                port: *port,
+                port,
                 entropy: (self.config.entropy)(flow.id, subflow as u8),
             }
         };
@@ -550,7 +556,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
         self.outgoing.insert(flow.id, outgoing);
     }
 
-    fn receive<N: Nic<Mptcp<C>>>(&mut self, port: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Mptcp<C>>>(&mut self, port: u32, packet: Packet<Header>, nic: &mut N) {
         match packet.header.dss {
             Dss::Data { .. } => self.on_data(port, packet, nic),
             Dss::Ack(_) => self.on_ack(packet, nic),

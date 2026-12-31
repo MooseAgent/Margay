@@ -1,0 +1,66 @@
+//! some of the ports of a node: a bit for each
+
+use crate::bits::ones;
+use crate::kernel::Time;
+
+#[derive(Clone)]
+pub(super) struct PortSet(Box<[u64]>);
+
+impl PortSet {
+    /// none of so many ports
+    pub fn new(ports: usize) -> PortSet {
+        PortSet(vec![0; ports.div_ceil(64)].into())
+    }
+
+    /// all ports that are not among them
+    pub fn others(&self) -> PortSet {
+        PortSet(self.0.iter().map(|word| !word).collect())
+    }
+
+    #[inline(always)]
+    pub fn contains(&self, port: u32) -> bool {
+        let word = self.0.get(port as usize / 64);
+        word.is_some_and(|word| word >> (port % 64) & 1 != 0)
+    }
+
+    #[inline(always)]
+    pub fn insert(&mut self, port: u32) {
+        self.0[port as usize / 64] |= 1 << (port % 64);
+    }
+
+    #[inline(always)]
+    pub fn set(&mut self, port: u32, is_in: bool) {
+        let (word, bit) = (&mut self.0[port as usize / 64], port % 64);
+        *word = *word & !(1 << bit) | u64::from(is_in) << bit;
+    }
+
+    #[inline(always)]
+    pub fn remove(&mut self, port: u32) {
+        self.0[port as usize / 64] &= !(1 << (port % 64));
+    }
+
+    #[inline(always)]
+    pub fn copy_from(&mut self, other: &PortSet) {
+        self.0.copy_from_slice(&other.0);
+    }
+
+    /// takes each in turn, by number. returns when the first of them is due, and forgets those
+    /// that never are
+    #[inline(always)]
+    pub fn first_due(&mut self, mut due: impl FnMut(u32) -> Time) -> Time {
+        let mut first = Time::MAX;
+        for (word, bits) in (0..).zip(&mut self.0) {
+            for port in ones(*bits) {
+                let due = due(word * u64::BITS + port as u32);
+                *bits &= !(u64::from(due == Time::MAX) << port);
+                first = first.min(due);
+            }
+        }
+        first
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> {
+        let words = (0..).zip(&self.0);
+        words.flat_map(|(word, bits)| ones(*bits).map(move |bit| word * u64::BITS + bit as u32))
+    }
+}

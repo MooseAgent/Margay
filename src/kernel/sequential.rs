@@ -1,12 +1,12 @@
 //! the definition of a run: what is due first happens first, one node and one time after the
 //! other. what `Parallel` is tested against, and slower
 
-use super::cells::{Cells, NEVER, Queue};
 use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
 use super::inbox::{Inbox, Item, Order};
 use super::inputs::{Inputs, instant, meant, own_parts};
+use super::mailboxes::{EventQueue, Mailboxes, NEVER};
 use super::node::{At, Node, NodeId, Outbox, OutboxOf};
 use super::ties::Codes;
 use super::time::Time;
@@ -63,7 +63,7 @@ impl<N: Node> Sequential<N> {
         let mut run = Sequential {
             checksums: checksum.then(|| Checksums::new(count)),
             nodes: sealed.nodes,
-            out: Outbox::new(edges, Cells::none(), Some(Queue::new())),
+            out: Outbox::new(edges, Mailboxes::none(), Some(EventQueue::new())),
             parts,
             first: first.into_iter().map(|(place, _)| place).collect(),
             fan_in: sealed.fan_in,
@@ -85,9 +85,9 @@ impl<N: Node> Sequential<N> {
         let before = std::mem::replace(&mut self.next[part as usize], time);
         if let Some(queue) = &mut self.out.queue {
             if time != before && time < NEVER {
-                queue.wake(part, time);
+                queue.schedule(part, time);
             }
-            queue.forget(&self.next);
+            queue.drop_stale(&self.next);
         }
     }
 
@@ -129,7 +129,7 @@ impl<N: Node> Sequential<N> {
         } = self;
         let node = parts[at].part.node;
         if let Some(queue) = &mut out.queue {
-            queue.take((time, part), items);
+            queue.pop_messages((time, part), items);
         }
         // in order, as from one edge
         let given = (time, &mut items[..], 1);
@@ -144,7 +144,7 @@ impl<N: Node> Sequential<N> {
         out.begin(time, this);
         let next = nodes[node.0 as usize].visit(&mut inbox, out).as_ps();
         out.came(inbox.came());
-        if let Some((now, rule)) = out.broken {
+        if let Some((now, rule)) = out.violation {
             out.records.clear();
             self.stopped = Some(Violation {
                 time: Time::from_ps(now),

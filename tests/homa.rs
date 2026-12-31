@@ -54,7 +54,7 @@ fn run(
         .unwrap();
     let mut done = vec![None; messages.len()];
     for (time, _, record) in trace {
-        if let Record::Transport(homa::Done { flow, size, .. }) = record {
+        if let Record::Transport(homa::Completion { flow, size, .. }) = record {
             assert_eq!(size, messages[flow as usize].3);
             let once = done[flow as usize].replace(time);
             assert_eq!(once, None, "message {flow} arrives once");

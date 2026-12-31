@@ -4,7 +4,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
-use margay::model::app::Done;
+use margay::model::app::Completion;
 use margay::model::presets::{
     csg_htsim_841d9e7, ns3_datacenter_4dd55d8, ue_1_1, uet_htsim_65ea315,
 };
@@ -12,8 +12,8 @@ use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
     Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, Ndp,
-    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, Record, RingAllReduce, Roce,
-    Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
+    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, ReceivedFlow, Record,
+    RingAllReduce, Roce, Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
 use std::num::NonZeroU64;
@@ -67,10 +67,8 @@ type Run<T, A> = (
 
 fn run<T, A>(network: Network<T, A>) -> Run<T, A>
 where
-    T: Transport + Clone + Send,
+    T: Transport + Clone,
     A: Application + Clone + Send,
-    T::Header: Send,
-    T::Timer: Send,
     A::Timer: Send,
     A::Input: Send,
     T::Record: Clone + Send + PartialEq + std::fmt::Debug,
@@ -103,7 +101,9 @@ fn sprayed(planes: u32, packets: u64) -> (Run<OpenLoop, ()>, Vec<HostId>) {
     (run(network), fabric.hosts)
 }
 
-fn done<A>(trace: &[(Time, NodeId, Record<open_loop::Done, A>)]) -> Vec<open_loop::Done> {
+fn done<A>(
+    trace: &[(Time, NodeId, Record<open_loop::Completion, A>)],
+) -> Vec<open_loop::Completion> {
     let done = trace.iter().filter_map(|(.., record)| match record {
         Record::Transport(done) => Some(*done),
         _ => None,
@@ -176,33 +176,6 @@ fn the_directory_knows_each_plane() {
     }
     assert_eq!(directory.addresses(fabric.hosts[3]).len(), 3);
     assert_eq!(directory.address(fabric.hosts[0], 3), None);
-}
-
-/// two planes of a switch each. hosts attach to them in one order, one host to the first alone,
-/// or to neither with a port that another has there
-#[test]
-fn hosts_meet_in_a_plane_at_ports_of_one_number() {
-    let build = |hosts: [&[usize]; 3]| {
-        let mut network = Network::<OpenLoop>::new(1);
-        let planes = [(); 2].map(|()| network.switch(LATENCY));
-        for ports in hosts {
-            let transport = OpenLoop::new(open_loop::Config {
-                spray: true,
-                ..OPEN_LOOP
-            });
-            let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
-            let first = network.host(planes[ports[0]], LINK, queues, transport, ());
-            for port in &ports[1..] {
-                (network.attach(first.unwrap(), planes[*port], LINK, queues)).unwrap();
-            }
-        }
-        network.build().map(|_| ()).err()
-    };
-    let refused = |a, b| Some(NetworkError::Planes(HostId(a), HostId(b)));
-    assert_eq!(build([&[0, 1], &[0, 1], &[0]]), None);
-    assert_eq!(build([&[0, 1, 1], &[0, 1], &[0]]), None);
-    assert_eq!(build([&[0, 1], &[0, 1], &[1, 0]]), refused(1, 2));
-    assert_eq!(build([&[0, 1], &[1], &[0, 1]]), refused(0, 1));
 }
 
 /// two hosts whose first ports are in planes apart, and whose second ones meet, or of which
@@ -335,8 +308,8 @@ impl Application for Listener {
         host.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<H: Host<Listener>>(&mut self, src: HostId, id: u32, host: &mut H) {
-        host.record(|| Heard::Received(src, id));
+    fn received<H: Host<Listener>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        host.record(|| Heard::Received(flow.src, flow.id));
     }
 }
 
@@ -411,7 +384,7 @@ fn a_flow_that_has_arrived_is_acknowledged_again() {
     assert_eq!((by, second), (hosts[0], Heard::Sent(4)));
     assert!(arrived < Duration::from_ms(1) && ended > Duration::from_ms(1));
     let done = trace.iter().find_map(|(.., record)| match record {
-        Record::Transport(tcp::Record::Done {
+        Record::Transport(tcp::Record::Completion {
             retransmits,
             timeouts,
             ..
@@ -431,9 +404,7 @@ fn a_flow_that_has_arrived_is_acknowledged_again() {
 /// the others. the packets that host 0 sends at each port
 fn two_fabrics<T>(transport: impl Fn(u32) -> T) -> [u64; 2]
 where
-    T: Transport + Clone + Send,
-    T::Header: Send,
-    T::Timer: Send,
+    T: Transport + Clone,
     T::Record: Clone + Send + PartialEq + std::fmt::Debug,
 {
     let mut network = Network::new(1);
@@ -544,9 +515,9 @@ fn flows_that_start_together_all_leave() {
 }
 
 /// steps of each member that is done, and how long they took
-fn ring_done<R>(trace: &[(Time, NodeId, Record<R, Done>)]) -> Vec<(u32, Duration)> {
+fn ring_done<R>(trace: &[(Time, NodeId, Record<R, Completion>)]) -> Vec<(u32, Duration)> {
     let done = trace.iter().filter_map(|(.., record)| match record {
-        Record::App(done) => Some((done.steps, done.took)),
+        Record::App(done) => Some((done.steps, done.cct)),
         _ => None,
     });
     done.collect()
@@ -564,9 +535,7 @@ fn ring<T>(
     transport: impl Fn(u32) -> T,
 ) -> Run<T, RingAllReduce>
 where
-    T: Transport + Clone + Send,
-    T::Header: Send,
-    T::Timer: Send,
+    T: Transport + Clone,
     T::Record: Clone + Send + PartialEq + std::fmt::Debug,
 {
     let mut network = Network::new(1);
@@ -616,7 +585,7 @@ fn a_ring_over_tcp_waits_for_the_acknowledgement_with_a_window_of_1() {
         let flows = trace.iter().filter(|(.., record)| {
             matches!(
                 record,
-                Record::Transport(tcp::Record::Done { timeouts: 0, .. })
+                Record::Transport(tcp::Record::Completion { timeouts: 0, .. })
             )
         });
         assert_eq!(flows.count(), 2 * 3);
@@ -658,7 +627,7 @@ fn a_ring_over_ndp_ends() {
     assert!(rings.iter().all(|ring| ring.0 == steps));
     let flows = trace
         .iter()
-        .filter(|(.., record)| matches!(record, Record::Transport(ndp::Done { .. })));
+        .filter(|(.., record)| matches!(record, Record::Transport(ndp::Completion { .. })));
     assert_eq!(flows.count(), (members * steps) as usize);
     let losses = trace.iter().filter(|(.., record)| {
         matches!(

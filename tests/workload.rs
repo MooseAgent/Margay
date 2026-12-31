@@ -125,7 +125,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
 
 fn took(trace: &Trace) -> Vec<Duration> {
     let done = trace.iter().filter_map(|(_, _, record)| match record {
-        Record::Transport(tcp::Record::Done {
+        Record::Transport(tcp::Record::Completion {
             fct: took,
             timeouts: 0,
             ..

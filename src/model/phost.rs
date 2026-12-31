@@ -7,8 +7,9 @@
 //! simplified: an RTS or an ACK that is lost is not sent again. the paper does not say what
 //! happens then, and in its simulator nothing does
 
+use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
@@ -45,9 +46,9 @@ pub struct Config {
 /// header of a pHost packet
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
+pub enum Header {
     /// the sender has this flow
-    Rts(Announced),
+    Rts(Rts),
     /// the sender may send `packet` of `flow`
     Token {
         flow: u32,
@@ -58,22 +59,19 @@ pub enum Segment {
         left: u32,
     },
     /// a packet for token `number`
-    Data {
-        flow: Announced,
-        number: u32,
-        packet: u32,
-    },
+    Data { flow: Rts, number: u32, packet: u32 },
     /// all of the flow has arrived
     Ack { flow: u32 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub struct Announced {
+pub struct Rts {
     pub src: HostId,
-    /// `Flow::id`, and `Flow::size`
+    /// `Flow::id`, `Flow::size` and `Flow::tag`
     pub id: u32,
     pub size: u64,
+    pub tag: u64,
     /// when it was started
     pub began: Time,
 }
@@ -81,7 +79,7 @@ pub struct Announced {
 /// written by the sender of a flow when its ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub dst: HostId,
     pub size: u64,
@@ -186,7 +184,7 @@ impl Phost {
         dst: Address,
         bytes: u32,
         rank: u32,
-        header: Segment,
+        header: Header,
         nic: &mut N,
     ) {
         self.sent = self.sent.wrapping_add(1);
@@ -219,11 +217,12 @@ impl Phost {
             let short = sending.packets <= self.config.short;
             let mss = u64::from(self.config.mss);
             let payload = (flow.size - u64::from(packet) * mss).min(mss) as u32;
-            let header = Segment::Data {
-                flow: Announced {
+            let header = Header::Data {
+                flow: Rts {
                     src: nic.host(),
                     id: flow.id,
                     size: flow.size,
+                    tag: flow.tag,
                     began,
                 },
                 number,
@@ -237,7 +236,7 @@ impl Phost {
     }
 
     /// the receiver of a flow hears of it
-    fn announce<N: Nic<Phost>>(&mut self, from: Address, flow: Announced, nic: &mut N) {
+    fn announce<N: Nic<Phost>>(&mut self, from: Address, flow: Rts, nic: &mut N) {
         let packets = Flow::new(nic.host(), flow.id, flow.size).packets(self.config.mss);
         let (now, free) = (nic.now(), self.free(packets));
         let all = free == packets;
@@ -301,7 +300,7 @@ impl Phost {
                 flow.used = flow.tokens + 1 - window;
             }
             let packet = flow.arrived.missing(flow.next, flow.packets);
-            let token = Segment::Token {
+            let token = Header::Token {
                 flow: *id,
                 number: flow.tokens,
                 packet,
@@ -331,7 +330,7 @@ impl Phost {
     fn arrive<N: Nic<Phost>>(
         &mut self,
         from: Address,
-        flow: Announced,
+        flow: Rts,
         (number, packet): (u32, u32),
         nic: &mut N,
     ) {
@@ -359,21 +358,20 @@ impl Phost {
             self.complete.insert(key);
         }
         self.receiving.remove(&key);
-        let ack = Segment::Ack { flow: flow.id };
+        let ack = Header::Ack { flow: flow.id };
         self.packet(from, self.config.control_size, 0, ack, nic);
-        nic.received(flow.src, flow.id);
+        nic.received(ReceivedFlow::new(flow.src, flow.id, flow.tag));
     }
 }
 
 impl Transport for Phost {
-    type Header = Segment;
+    type Header = Header;
     /// the time of a token
     type Timer = ();
-    type Record = Done;
+    type Record = Completion;
 
     fn start<N: Nic<Phost>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let (began, packets) = (nic.now(), flow.packets(self.config.mss));
         let free = self.free(packets);
         let void = began + self.config.slot * u64::from(free) + self.config.expiry;
@@ -389,19 +387,20 @@ impl Transport for Phost {
         if free > 0 {
             self.ready.insert((packets, began, flow.id));
         }
-        let rts = Segment::Rts(Announced {
+        let rts = Header::Rts(Rts {
             src: nic.host(),
             id: flow.id,
             size: flow.size,
+            tag: flow.tag,
             began,
         });
         self.packet(dst, self.config.control_size, 0, rts, nic);
         self.send(nic);
     }
 
-    fn receive<N: Nic<Phost>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Phost>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         match packet.header {
-            Segment::Rts(flow) => {
+            Header::Rts(flow) => {
                 let key = (flow.src, flow.id);
                 if self.complete.contains(&key) {
                     return;
@@ -411,7 +410,7 @@ impl Transport for Phost {
                 }
                 self.receiving.get_mut(&key).expect("it is there").announced = true;
             }
-            Segment::Token {
+            Header::Token {
                 flow,
                 number,
                 packet,
@@ -427,15 +426,15 @@ impl Transport for Phost {
                 self.ready.insert((left, sending.began, flow));
                 self.send(nic);
             }
-            Segment::Data {
+            Header::Data {
                 flow,
                 number,
                 packet: which,
             } => self.arrive(packet.src, flow, (number, which), nic),
-            Segment::Ack { flow } => {
+            Header::Ack { flow } => {
                 if let Some(sending) = self.sending.remove(&flow) {
                     (self.ready).remove(&(sending.left, sending.began, flow));
-                    let done = Done {
+                    let done = Completion {
                         flow,
                         dst: sending.flow.dst,
                         size: sending.flow.size,

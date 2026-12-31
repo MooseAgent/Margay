@@ -104,12 +104,12 @@ impl Calendar {
     }
 
     /// the first pass from `pass` on that has a visit. `pass`: that in progress, or later
-    pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
+    pub(super) fn next_pass(&self, pass: u64) -> Option<u64> {
         // those behind the one in progress are of passes ahead
         let behind = self.filled.rotate_right((pass % NEAR) as u32);
         let ahead = behind & u64::MAX.checked_shr((pass - self.pass) as u32).unwrap_or(0);
         match ahead {
-            0 => self.far.soonest(),
+            0 => self.far.next_pass(),
             ahead => Some(pass + u64::from(ahead.trailing_zeros())),
         }
     }
@@ -138,7 +138,7 @@ impl Calendar {
     }
 
     /// goes on to `pass`. there is nothing to visit in the passes before it
-    pub(super) fn turn(&mut self, pass: u64) {
+    pub(super) fn begin_pass(&mut self, pass: u64) {
         if pass > self.pass {
             self.filled &= !(1 << (self.pass % NEAR));
         }
@@ -154,7 +154,7 @@ impl Calendar {
     /// takes the first place from `from` on that the pass in progress visits in `phase`. a
     /// visit may add others behind it
     #[inline(always)]
-    pub(super) fn visit(&mut self, phase: u32, from: u32) -> Option<u32> {
+    pub(super) fn next_place(&mut self, phase: u32, from: u32) -> Option<u32> {
         let slot = self.slot(self.pass, phase);
         let (count, places) = &mut self.near[slot];
         if *count == 0 {

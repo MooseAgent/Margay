@@ -5,9 +5,10 @@
 //! simplified: every packet has a tag, a tag takes no bytes on the wire, and values are not
 //! quantized. not written: max(Delay), and queue depth, which the standard leaves optional
 
-use super::{Hop, Program, Signal, Stages};
-use crate::kernel::Duration;
+use super::{Events, Hop, Program, Signal};
+use crate::kernel::{Duration, Time};
 use crate::model::packet::SwitchId;
+use crate::model::port::Speed;
 use std::convert::Infallible;
 
 /// every switch of a network is to have the same
@@ -42,31 +43,35 @@ pub struct Meter {
     signal: SignalType,
     interval: Duration,
     at: (u32, u32),
-    /// the interval of the last packet, and what the port had sent before its first one
+    /// the interval of the last packet, when it ends, and what the port had sent before its first
+    /// one
     number: u64,
+    end: Time,
     sent: u64,
-    /// bytes in the interval before it
-    last: u64,
+    /// what the port could have carried on top in the last whole interval before it
+    value: u64,
 }
 
 impl Meter {
-    /// what the port could have carried on top in the last whole interval
-    fn value(&mut self, hop: &Hop) -> u64 {
+    /// a packet leaves in another interval than the last one
+    #[cold]
+    fn begin(&mut self, now: Time, tx_bytes: u64, speed: Speed) {
         let interval = self.interval.as_ps();
-        let number = hop.now.as_ps() / interval;
-        if number != self.number {
-            let next = number == self.number + 1;
-            self.last = if next { hop.tx_bytes - self.sent } else { 0 };
-            (self.number, self.sent) = (number, hop.tx_bytes);
-        }
-        let capacity = hop.speed.bytes(self.interval);
-        let left = capacity.saturating_sub(self.last);
-        match self.signal {
+        let number = now.as_ps() / interval;
+        let last = match number == self.number + 1 {
+            true => tx_bytes - self.sent,
+            false => 0,
+        };
+        (self.number, self.sent) = (number, tx_bytes);
+        self.end = Time::from_ps((number + 1).saturating_mul(interval));
+        let capacity = speed.bytes(self.interval);
+        let left = capacity.saturating_sub(last);
+        self.value = match self.signal {
             SignalType::MinAbw => {
                 (u128::from(left) * 1_000_000_000_000 / u128::from(interval)) as u64
             }
             SignalType::MinRelativeAbw => left * 100 / capacity.max(1),
-        }
+        };
     }
 }
 
@@ -76,13 +81,13 @@ impl<H> Program<H> for Csig {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = Meter;
+    type Registers = Meter;
 
-    const STAGES: Stages = Stages::Egress;
+    const EVENTS: Events = Events::NONE.egress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
-    fn port_state(&self, switch: SwitchId, port: u32) -> Meter {
+    fn registers(&self, switch: SwitchId, port: u32) -> Meter {
         assert!(self.interval > Duration::ZERO, "a rate needs an interval");
         Meter {
             signal: self.signal,
@@ -93,12 +98,16 @@ impl<H> Program<H> for Csig {
     }
 
     #[inline(always)]
-    fn egress(meter: &mut Meter, hop: &Hop, _: &mut H, tag: &mut Tag) {
+    fn egress<P: Hop<H, Tag>>(meter: &mut Meter, hop: &mut P) {
         // an answer and a trimmed packet count as traffic, and their tags stay
-        let value = meter.value(hop);
-        let Tag { worst, back } = tag;
-        let open = !*back && !hop.trimmed;
-        if open && worst.is_none_or(|worst| value < worst.value) {
+        if hop.now() >= meter.end {
+            meter.begin(hop.now(), hop.tx_bytes(), hop.speed());
+        }
+        let value = meter.value;
+        let packet = hop.packet();
+        let is_trimmed = packet.trim().is_trimmed();
+        let Tag { worst, back } = &mut packet.shim;
+        if !*back && !is_trimmed && worst.is_none_or(|worst| value < worst.value) {
             let (switch, port) = meter.at;
             *worst = Some(Signal {
                 value,
@@ -125,8 +134,9 @@ impl<H> Program<H> for Csig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::Time;
-    use crate::model::port::Speed;
+    use crate::kernel::Store;
+    use crate::model::packet::{Address, Headers, Packet, Trim};
+    use crate::model::program::{EgressHop, EgressMetadata};
 
     /// a port of 8 Gb/s, 1,000 bytes a microsecond, over intervals of 1 us. it sends 300 bytes
     /// in the first, 600 in the second, none in the third
@@ -136,21 +146,32 @@ mod tests {
             signal: SignalType::MinRelativeAbw,
             interval: Duration::from_us(1),
         };
-        let mut meter = Program::<()>::port_state(&csig, SwitchId(3), 4);
-        let mut said = |ns, sent, trimmed, shim| {
-            let hop = Hop {
+        let mut meter = Program::<()>::registers(&csig, SwitchId(3), 4);
+        let mut store = Store::<Headers<(), ()>>::default();
+        let headers = store.put(Headers::Transport(()));
+        let host = Address::new(SwitchId(0), 0);
+        let mut said = |ns, tx_bytes, trimmed, shim| {
+            let trim = if trimmed { Trim::Trimmed } else { Trim::Never };
+            let packet = Packet {
+                trim,
+                ..Packet::new(host, host, 300, ())
+            };
+            let mut packet = packet.split().0.with_shim(shim);
+            let metadata = EgressMetadata {
                 now: Time::ZERO + Duration::from_ns(ns),
                 port: 4,
                 speed: Speed::gbps(8),
-                class: 0,
-                bytes: 300,
-                trimmed,
-                queue_length: 0,
-                tx_bytes: sent,
+                tx_bytes,
             };
-            let mut tag = shim;
-            Csig::egress(&mut meter, &hop, &mut (), &mut tag);
-            tag
+            let hop = &mut EgressHop {
+                metadata,
+                queue_length: || 0,
+                packet: &mut packet,
+                headers,
+                store: &mut store,
+            };
+            Csig::egress(&mut meter, hop);
+            packet.shim
         };
         let tag = |value| {
             let (switch, port) = (SwitchId(3), 4);

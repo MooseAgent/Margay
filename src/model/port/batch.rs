@@ -2,11 +2,12 @@
 //! packet stays where it came in, and goes to a queue only if it is still here when the visit
 //! ends
 
-use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Queued, Transmitter};
-use crate::kernel::{Duration, InOrder, OutEdge, Place, Slot, Time};
+use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, Transmitter};
+use crate::bits::ones;
+use crate::kernel::{Duration, OutEdge, Place, Slot, SortedGroup, Time};
 use crate::model::Wire;
-use crate::model::packet::{Descriptor, Frame};
-use crate::model::program::Hop;
+use crate::model::packet::{Fields, Frame, Queued};
+use crate::model::program::EgressMetadata;
 
 /// how long a packet takes to the far end of a link. times are in ps
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,7 +69,7 @@ pub(super) fn is_plain(queues: &[Queue], loss: LossModel) -> bool {
 
 /// memory for the visit of a port
 #[derive(Clone, Default)]
-pub(in crate::model) struct Room {
+pub(in crate::model) struct Scratch {
     lines: Vec<Line>,
     /// by the place of a packet that waits where it came in, that of the next of its class
     links: Vec<Place>,
@@ -91,12 +92,12 @@ const NO_PACKET: u32 = u16::MAX as u32;
 
 /// bytes and class in one word
 #[inline(always)]
-fn note(packet: &Descriptor) -> u32 {
+fn note<G>(packet: &Fields<G>) -> u32 {
     packet.bytes() | u32::from(packet.class()) << 16
 }
 
 #[inline(always)]
-fn noted(arrivals: &InOrder<Frame>, place: Place) -> u32 {
+fn noted<G: Copy>(arrivals: &SortedGroup<Frame<G>>, place: Place) -> u32 {
     match arrivals.message(place).0 {
         Frame::Packet(packet) => note(packet),
         Frame::Control(_) => NO_PACKET << 16,
@@ -105,7 +106,10 @@ fn noted(arrivals: &InOrder<Frame>, place: Place) -> u32 {
 
 /// of what is known to be a packet
 #[inline(always)]
-fn packet_mut<'a>(arrivals: &'a mut InOrder<Frame>, place: Place) -> (&'a mut Descriptor, Slot) {
+fn packet_mut<'a, G: Copy>(
+    arrivals: &'a mut SortedGroup<Frame<G>>,
+    place: Place,
+) -> (&'a mut Fields<G>, Slot) {
     match arrivals.message_mut(place) {
         (Frame::Packet(packet), Some(headers)) => (packet, headers),
         _ => unreachable!("a packet"),
@@ -113,38 +117,28 @@ fn packet_mut<'a>(arrivals: &'a mut InOrder<Frame>, place: Place) -> (&'a mut De
 }
 
 #[inline(always)]
-fn packet_at(arrivals: &mut InOrder<Frame>, place: Place) -> (Descriptor, Slot) {
+fn packet_at<G: Copy>(arrivals: &mut SortedGroup<Frame<G>>, place: Place) -> (Fields<G>, Slot) {
     let (packet, headers) = packet_mut(arrivals, place);
     (*packet, headers)
 }
 
-/// the numbers of the bits that are set
-#[inline(always)]
-pub(super) fn ones(mut bits: u64) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        let bit = bits.trailing_zeros();
-        bits &= bits.wrapping_sub(1);
-        (bit < u64::BITS).then_some(bit as usize)
-    })
-}
-
-impl Port {
-    /// `calm` and `sweep` are for such a port alone
+impl<G: Copy> Port<G> {
+    /// `run_uncongested` and `run_batch` are for such a port alone
     #[inline(always)]
     pub(in crate::model) fn is_plain(&self) -> bool {
-        self.tx.profile.is_plain && !self.tx.is_rare
+        self.tx.profile.is_plain && !self.tx.is_slow
     }
 
     /// does what `admit` and `tx_done` do, for `arrivals` from number `next` on and up to `until`.
     /// returns the number of the first that has to go to `admit` instead, with all done that is
     /// due by its time: it is no packet, or one without room. or how many there are
     #[inline(always)]
-    pub(in crate::model) fn sweep<W: Wire>(
+    pub(in crate::model) fn run_batch<W: Wire<Shim = G>>(
         &mut self,
-        arrivals: &mut InOrder<Frame>,
+        arrivals: &mut SortedGroup<Frame<G>>,
         mut next: usize,
-        until: Time,
-        Room { lines, links }: &mut Room,
+        until: u64,
+        Scratch { lines, links }: &mut Scratch,
         out: &mut W,
     ) -> usize {
         if !self.is_plain() {
@@ -175,7 +169,7 @@ impl Port {
         if links.len() < arrivals.end() {
             links.resize(arrivals.end(), Place::default());
         }
-        let (wire, after) = (profile.wire, until.as_ps().saturating_add(1));
+        let (wire, after) = (profile.wire, until.saturating_add(1));
         let (mut free_at, mut left_at) = (port_free_at.as_ps(), port_left_at.as_ps());
         // of the last packet that left
         let mut noted_last = u32::from(*on_wire) | u32::from(*port_class) << 16;
@@ -185,8 +179,8 @@ impl Port {
             let arrival = arrivals.get(next);
             let time = arrival.map_or(u64::MAX, |(time, _)| time.as_ps());
             let ready = waiting & !held;
-            let (now, noted);
-            let (mut packet, headers): (Descriptor, Slot);
+            let (now, mut noted);
+            let (mut packet, headers): (Fields<G>, Slot);
             if ready != 0 && free_at < time.min(after) {
                 let class = ready.trailing_zeros() as usize;
                 let line = &mut lines[class];
@@ -194,7 +188,7 @@ impl Port {
                 if line.queued > 0 {
                     let first = (self.queues[class].packets).pop_front();
                     let first = first.expect("as many as there were");
-                    (packet, headers) = (first.packet, first.headers);
+                    (packet, headers) = (first.fields, first.headers);
                     noted = note(&packet);
                     line.queued -= 1;
                 } else {
@@ -272,17 +266,14 @@ impl Port {
             }
             // `Transmitter::transmit`
             if W::EGRESS {
-                let hop = |packet: &Descriptor| Hop {
+                let metadata = EgressMetadata {
                     now: Time::from_ps(now),
                     port: (*number).into(),
                     speed: profile.link.speed,
-                    class: packet.class(),
-                    bytes: packet.bytes(),
-                    trimmed: packet.trim().is_trimmed(),
-                    queue_length: queued,
                     tx_bytes: *port_bytes + sent,
                 };
-                out.egress(hop, &packet, headers);
+                out.egress(metadata, || queued, &mut packet, headers);
+                noted = note(&packet);
             }
             let (takes, delay) = wire.of(noted & 0xffff);
             free_at = now + takes;
@@ -308,8 +299,8 @@ impl Port {
             }
             let mut place = line.first;
             for left in (0..line.others).rev() {
-                let (packet, headers) = packet_at(arrivals, place);
-                queue.packets.push_back(Queued { packet, headers });
+                let (fields, headers) = packet_at(arrivals, place);
+                queue.packets.push_back(Queued { fields, headers });
                 if left > 0 {
                     place = links[place.index()];
                 }

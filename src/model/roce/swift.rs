@@ -7,8 +7,7 @@
 use super::control::{Feedback, RateControl};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::program::Hop;
-use crate::model::program::telemetry::TelemetryHeader;
+use crate::model::program::telemetry::{HopMetadata, TelemetryHeader};
 
 /// windows are in packets. the paper gives no values
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +56,7 @@ pub struct Hops(u32);
 
 impl TelemetryHeader for Hops {
     #[inline(always)]
-    fn add_hop(&mut self, _: u64, _: &Hop) {
+    fn add_hop(&mut self, _: u64, _: HopMetadata) {
         self.0 += 1;
     }
 }

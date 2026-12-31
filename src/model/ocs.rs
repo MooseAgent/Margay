@@ -1,11 +1,10 @@
 //! an optical circuit switch: light in at a port leaves at its peer, or is lost.
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
-use super::cbfc::CreditUpdate;
 use super::packet::{Control, Frame, Headers, SwitchId};
 use super::port::{LossModel, Outage, Speed, WhileDown};
 use super::random::Random;
-use super::{Input, Loss, PortTimer, Wire};
+use super::{Input, Loss, Wire};
 use crate::kernel::{
     Delivery, Duration, Effects, Handler, Inbox, OutEdge, Outbox, Slot, Time, Timers, handle,
 };
@@ -70,12 +69,6 @@ pub struct Ocs {
 /// it goes on to the next matching
 #[derive(Clone)]
 pub(super) struct Rotate;
-
-impl PortTimer for Rotate {
-    fn credits(_: u32, _: CreditUpdate) -> Rotate {
-        unreachable!("an optical switch has no buffer")
-    }
-}
 
 /// all of the switch but its timers
 #[derive(Clone, Debug)]
@@ -221,57 +214,64 @@ impl Ocs {
         self
     }
 
-    pub(super) fn visit<H, G, M, I, J, R>(
+    pub(super) fn visit<G, H, M, I, J, R>(
         &mut self,
-        inbox: &mut Inbox<Frame, Input<I, J>>,
-        out: &mut Outbox<Frame, Headers<H, G, M>, R>,
+        inbox: &mut Inbox<Frame<G>, Input<I, J>>,
+        out: &mut Outbox<Frame<G>, Headers<H, M>, R>,
     ) -> Time
     where
-        Headers<H, G, M>: Hash,
+        G: Copy + Hash,
+        Headers<H, M>: Hash,
         Input<I, J>: Hash + Clone,
-        for<'a> Effects<'a, Frame, Headers<H, G, M>, Rotate, R>: Wire,
+        for<'a> EffectsOf<'a, G, Headers<H, M>, R>: Wire<Shim = G>,
     {
-        let mut circuits = In(&mut self.circuits, PhantomData);
+        let mut circuits = Attached(&mut self.circuits, PhantomData);
         handle(&mut circuits, &mut self.timers, inbox, out)
     }
 }
 
-/// circuits in a network of these headers, inputs and records
-struct In<'a, H, I, R>(&'a mut Circuits, PhantomData<(H, I, R)>);
+/// the circuits in a network of these shims, headers, inputs and records
+struct Attached<'a, G, B, I, R>(&'a mut Circuits, PhantomData<(G, B, I, R)>);
 
-type OutOf<'a, H, R> = Effects<'a, Frame, H, Rotate, R>;
+type EffectsOf<'a, G, B, R> = Effects<'a, Frame<G>, B, Rotate, R>;
 
-impl<H, G, M, I, J, R> Handler for In<'_, Headers<H, G, M>, Input<I, J>, R>
+impl<G, H, M, I, J, R> Handler for Attached<'_, G, Headers<H, M>, Input<I, J>, R>
 where
-    Headers<H, G, M>: Hash,
+    G: Copy + Hash,
+    Headers<H, M>: Hash,
     Input<I, J>: Hash + Clone,
-    for<'a> OutOf<'a, Headers<H, G, M>, R>: Wire,
+    for<'a> EffectsOf<'a, G, Headers<H, M>, R>: Wire<Shim = G>,
 {
-    type Message = Frame;
-    type Body = Headers<H, G, M>;
+    type Message = Frame<G>;
+    type Body = Headers<H, M>;
     type Timer = Rotate;
     type Input = Input<I, J>;
     type Record = R;
 
-    fn message(&mut self, delivery: &Delivery<Frame>, out: &mut OutOf<Headers<H, G, M>, R>) {
+    fn message(&mut self, delivery: &Delivery<Frame<G>>, out: &mut EffectsOf<G, Headers<H, M>, R>) {
         let (now, port) = (delivery.time, delivery.from.0);
-        match (&delivery.message, delivery.body) {
-            (Frame::Control(Control::Connect(_)), Some(body)) => {
+        let is_command = match &delivery.message {
+            Frame::Control(control) => matches!(control, Control::Connect(_)),
+            // from further away than the switch it is managed from
+            Frame::Packet(packet) => packet.is_message() && self.0.is_managed(port),
+        };
+        match delivery.body {
+            Some(body) if is_command => {
                 if let Headers::Connect(connections) = out.bodies().take(body) {
                     self.0.reconfigure(now, connections.iter().copied(), out);
                 }
             }
-            (frame, headers) => self.0.pass(now, port, (frame, headers), out),
+            headers => (self.0).pass(now, port, (&delivery.message, headers), out),
         }
     }
 
-    fn timer(&mut self, now: Time, _: Rotate, out: &mut OutOf<Headers<H, G, M>, R>) {
+    fn timer(&mut self, now: Time, _: Rotate, out: &mut EffectsOf<G, Headers<H, M>, R>) {
         if let Some(slot) = self.0.rotate(now, out) {
             out.timer(slot, Rotate);
         }
     }
 
-    fn input(&mut self, now: Time, input: Input<I, J>, out: &mut OutOf<Headers<H, G, M>, R>) {
+    fn input(&mut self, now: Time, input: Input<I, J>, out: &mut EffectsOf<G, Headers<H, M>, R>) {
         match input {
             Input::Reconfigure { port, peer } => self.0.reconfigure(now, [(port, peer)], out),
             Input::Rotate => self.timer(now, Rotate, out),
@@ -287,6 +287,12 @@ where
 impl Circuits {
     fn peer(&self, port: u32) -> Option<u32> {
         Some(self.ports.get(port as usize)?.circuit?.peer)
+    }
+
+    /// commands come in at `port`
+    fn is_managed(&self, port: u32) -> bool {
+        let port = self.ports.get(port as usize);
+        port.is_some_and(|port| port.fiber.management)
     }
 
     /// goes on to the next matching. how long until the one after
@@ -437,12 +443,12 @@ impl Circuits {
 
     /// a frame whose last bit comes in at `port` now, with the headers of a packet
     #[inline(always)]
-    fn pass(
+    fn pass<W: Wire>(
         &mut self,
         now: Time,
         port: u32,
-        (frame, headers): (&Frame, Option<Slot>),
-        out: &mut impl Wire,
+        (frame, headers): (&Frame<W::Shim>, Option<Slot>),
+        out: &mut W,
     ) {
         let to = self.through(now, port, frame.bytes());
         let corrupted = to.is_some_and(|to| {
@@ -501,6 +507,8 @@ mod tests {
     struct Log(Vec<(u32, u64, u64)>);
 
     impl Wire for Log {
+        type Shim = ();
+
         fn send(
             &mut self,
             (_, delay): (Time, Duration),
@@ -516,7 +524,6 @@ mod tests {
             self.0.push((edge.0, delay, until));
         }
 
-        fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {}
         fn lost(&mut self, _: Time, _: impl Fn() -> Loss) {}
         fn free(&mut self, _: Slot) {}
     }

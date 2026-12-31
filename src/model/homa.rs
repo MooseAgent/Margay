@@ -7,8 +7,9 @@
 //! the traffic it sees. and a message of which nothing arrives is not asked for again, which
 //! in Homa the client of an RPC does
 
+use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,7 +78,7 @@ impl Config {
 /// header of a Homa packet. bytes count from 0
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
+pub enum Header {
     Data(Data),
     /// the sender may send the bytes before `offset`, in `class`
     Grant {
@@ -94,9 +95,10 @@ pub enum Segment {
 #[non_exhaustive]
 pub struct Data {
     pub src: HostId,
-    /// `Flow::id`, and `Flow::size`
+    /// `Flow::id`, `Flow::size` and `Flow::tag`
     pub flow: u32,
     pub size: u64,
+    pub tag: u64,
     pub at: u64,
     pub payload: u32,
     /// asked for by a RESEND
@@ -108,7 +110,7 @@ pub struct Data {
 /// written by a receiver when every byte of a message has arrived
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub src: HostId,
     pub size: u64,
@@ -151,6 +153,7 @@ struct Sending {
 struct Receiving {
     from: Address,
     size: u64,
+    tag: u64,
     /// all before this byte have arrived, and these beyond it: from, to
     until: u64,
     beyond: BTreeMap<u64, u64>,
@@ -261,6 +264,7 @@ impl Homa {
             src: nic.host(),
             flow: id,
             size: flow.size,
+            tag: flow.tag,
             at: next,
             payload,
             again: false,
@@ -281,7 +285,7 @@ impl Homa {
 
     fn data<N: Nic<Homa>>(&mut self, dst: Address, data: Data, class: u8, nic: &mut N) {
         let bytes = (data.payload + self.config.header).max(self.config.control_size);
-        self.packet(dst, bytes, class, Segment::Data(data), nic);
+        self.packet(dst, bytes, class, Header::Data(data), nic);
     }
 
     /// each packet takes a path of its own
@@ -290,7 +294,7 @@ impl Homa {
         dst: Address,
         bytes: u32,
         class: u8,
-        header: Segment,
+        header: Header,
         nic: &mut N,
     ) {
         self.sent = self.sent.wrapping_add(1);
@@ -344,7 +348,7 @@ impl Homa {
             if offset < message.size {
                 self.waiting.insert((message.size - offset, src, id));
             }
-            let grant = Segment::Grant {
+            let grant = Header::Grant {
                 flow: id,
                 offset,
                 class,
@@ -363,6 +367,7 @@ impl Homa {
             let message = Receiving {
                 from,
                 size: data.size,
+                tag: data.tag,
                 until: 0,
                 beyond: BTreeMap::new(),
                 arrived: 0,
@@ -389,7 +394,7 @@ impl Homa {
             if message.asked {
                 self.repeated.insert(key);
             }
-            let done = Done {
+            let done = Completion {
                 src: data.src,
                 flow: data.flow,
                 size: message.size,
@@ -397,21 +402,20 @@ impl Homa {
             };
             self.receiving.remove(&key);
             nic.record(|| done);
-            nic.received(data.src, data.flow);
+            nic.received(ReceivedFlow::new(data.src, data.flow, data.tag));
         }
         self.grant(nic);
     }
 }
 
 impl Transport for Homa {
-    type Header = Segment;
+    type Header = Header;
     /// looks after the message of a sender
     type Timer = (HostId, u32);
-    type Record = Done;
+    type Record = Completion;
 
     fn start<N: Nic<Homa>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let sending = Sending {
             flow,
             dst,
@@ -425,15 +429,15 @@ impl Transport for Homa {
         self.send(nic);
     }
 
-    fn receive<N: Nic<Homa>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Homa>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         match packet.header {
-            Segment::Data(data) => self.arrive(packet.src, data, nic),
-            Segment::Grant {
+            Header::Data(data) => self.arrive(packet.src, data, nic),
+            Header::Grant {
                 flow,
                 offset,
                 class,
             } => self.allow(flow, offset, class, nic),
-            Segment::Resend(data, class) => match self.sending.get(&data.flow) {
+            Header::Resend(data, class) => match self.sending.get(&data.flow) {
                 // it waits for others with fewer bytes left, or a GRANT was lost
                 Some(sending) if data.at >= sending.next => {
                     self.allow(data.flow, data.at + u64::from(data.payload), class, nic);
@@ -462,6 +466,7 @@ impl Transport for Homa {
                 src: key.0,
                 flow: key.1,
                 size: message.size,
+                tag: message.tag,
                 at,
                 payload: (end - at).min(self.config.mss.into()) as u32,
                 again: true,
@@ -473,7 +478,7 @@ impl Transport for Homa {
                 to,
                 self.config.control_size,
                 0,
-                Segment::Resend(data, class),
+                Header::Resend(data, class),
                 nic,
             );
         }
@@ -543,6 +548,7 @@ mod tests {
             let mut message = Receiving {
                 from: Address::new(SwitchId(0), 0),
                 size,
+                tag: 0,
                 until: 0,
                 beyond: BTreeMap::new(),
                 arrived: 0,

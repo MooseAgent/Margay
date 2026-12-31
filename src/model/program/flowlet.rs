@@ -2,7 +2,7 @@
 //! delays of its paths differ can go on over another path in order. LetFlow then picks one
 //! at random: a flow on a crowded path pauses more often, and so leaves it more often
 
-use super::{Asic, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::Address;
 use crate::rapid;
@@ -34,7 +34,7 @@ impl FlowletTable {
     /// is of another flow that shares the entry, and begins a flowlet too
     pub fn port<H, S: Program<H>, X: Asic<H, S>>(
         &mut self,
-        packet: &PacketOf<H, S>,
+        packet: &Descriptor<S::Shim>,
         asic: &mut X,
         pick: impl FnOnce(&mut X, Option<u32>) -> u32,
     ) -> u32 {
@@ -42,13 +42,13 @@ impl FlowletTable {
             self.table = vec![None; self.size];
         }
         let address = |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
-        let (src, dst) = (address(packet.src), address(packet.dst));
-        let hash = rapid::hash(&[src, dst, packet.entropy.into()], 0);
+        let (src, dst) = (address(packet.src()), address(packet.dst()));
+        let hash = rapid::hash(&[src, dst, packet.entropy().into()], 0);
         let entry = &mut self.table[hash as usize & (self.size - 1)];
         let now = asic.now();
         let port = match *entry {
             Some((last, port))
-                if now - last <= self.gap && asic.next_hops(packet.dst).contains(&port) =>
+                if now - last <= self.gap && asic.next_hops(packet.dst()).contains(&port) =>
             {
                 port
             }
@@ -68,18 +68,18 @@ impl<H> Program<H> for LetFlow {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const EVENTS: Events = Events::NONE.ingress();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        let count = asic.next_hops(packet.dst).len() as u64;
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let count = asic.next_hops(packet.dst()).len() as u64;
         if count < 2 {
             return asic.forward(packet);
         }
         let port = self.0.port(&packet, asic, |asic, _| {
             let pick = asic.random().below(count) as usize;
-            asic.next_hops(packet.dst)[pick]
+            asic.next_hops(packet.dst())[pick]
         });
         asic.send(port, packet);
     }

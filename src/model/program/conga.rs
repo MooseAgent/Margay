@@ -4,7 +4,7 @@
 //! path to every other leaf, and a flowlet takes the least loaded
 
 use super::flowlet::FlowletTable;
-use super::{Asic, Hop, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Events, Hop, Program};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
@@ -145,40 +145,40 @@ impl Conga {
     }
 
     /// sends a packet from a host here to another leaf
-    fn depart<H, X: Asic<H, Conga>>(&mut self, mut packet: PacketOf<H, Conga>, asic: &mut X) {
-        let (now, dst) = (asic.now(), packet.dst);
+    fn depart<H, X: Asic<H, Conga>>(
+        &mut self,
+        mut packet: Descriptor<Option<Header>>,
+        asic: &mut X,
+    ) {
+        let (now, dst) = (asic.now(), packet.dst());
         let feedback = self.feedback(dst.switch(), now);
         let (age, to) = (self.config.age, self.to.get(&dst.switch()));
         let port = self.flowlets.port(&packet, asic, |asic, before| {
-            let load = |port: u32| {
-                let speed = asic.ports()[port as usize].speed();
-                let here = asic.port_state(port).load(now, speed);
+            let hops = asic.next_hops(dst).to_vec();
+            let mut load = |port: u32| {
+                let speed = asic.port(port).speed();
+                let here = asic.registers(port).load(now, speed);
                 let beyond = to.and_then(|loads| *loads.get(port as usize)?);
                 here.max(beyond.map_or(
                     0,
                     |heard| if now - heard.at <= age { heard.load } else { 0 },
                 ))
             };
-            let hops = asic.next_hops(dst);
-            let least = hops.iter().map(|port| load(*port)).min().unwrap_or(0);
-            let best: Vec<u32> = hops
-                .iter()
-                .copied()
-                .filter(|port| load(*port) == least)
-                .collect();
+            let loads: Vec<_> = hops.into_iter().map(|port| (port, load(port))).collect();
+            let least = loads.iter().map(|(_, load)| *load).min().unwrap_or(0);
+            let best = loads.iter().filter(|(_, load)| *load == least);
+            let best: Vec<_> = best.map(|(port, _)| *port).collect();
             match before.filter(|port| best.contains(port)) {
                 Some(port) => port,
                 None => best[asic.random().below(best.len() as u64) as usize],
             }
         });
-        if let Some((_, shim)) = packet.header.transport() {
-            *shim = Some(Header {
-                uplink: port as u16,
-                load: 0,
-                left: false,
-                feedback,
-            });
-        }
+        packet.shim = Some(Header {
+            uplink: port as u16,
+            load: 0,
+            left: false,
+            feedback,
+        });
         asic.send(port, packet);
     }
 }
@@ -190,19 +190,18 @@ impl<H> Program<H> for Conga {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = Dre;
+    type Registers = Dre;
 
-    const STAGES: Stages = Stages::Pipelines;
+    const EVENTS: Events = Events::NONE.ingress().egress();
 
-    fn port_state(&self, _: SwitchId, _: u32) -> Dre {
+    fn registers(&self, _: SwitchId, _: u32) -> Dre {
         Dre::new(self.config)
     }
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
-        let (src, dst) = (packet.src.switch(), packet.dst.switch());
-        let header = packet.header.transport().and_then(|(_, shim)| *shim);
-        match header {
-            None if dst != asic.switch() && !asic.next_hops(packet.dst).is_empty() => {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor<Self::Shim>, asic: &mut X) {
+        let (src, dst) = (packet.src().switch(), packet.dst().switch());
+        match packet.shim {
+            None if dst != asic.switch() && !asic.next_hops(packet.dst()).is_empty() => {
                 self.depart(packet, asic)
             }
             Some(header) if dst == asic.switch() => {
@@ -217,12 +216,14 @@ impl<H> Program<H> for Conga {
         }
     }
 
-    fn egress(dre: &mut Dre, hop: &Hop, _: &mut H, shim: &mut Option<Header>) {
-        dre.add(hop.now, hop.bytes);
-        if let Some(header) = shim
+    fn egress<P: Hop<H, Self::Shim>>(dre: &mut Dre, hop: &mut P) {
+        let (now, speed) = (hop.now(), hop.speed());
+        let packet = hop.packet();
+        dre.add(now, packet.bytes());
+        if let Some(header) = &mut packet.shim
             && std::mem::replace(&mut header.left, true)
         {
-            header.load = header.load.max(dre.load(hop.now, hop.speed));
+            header.load = header.load.max(dre.load(now, speed));
         }
     }
 }

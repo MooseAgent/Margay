@@ -6,8 +6,8 @@
 #![allow(clippy::disallowed_methods)]
 
 use margay::kernel::{
-    Delivery, Duration, EffectsOf, Events, Handler, Inputs, NodeId, OutEdge, Parallel, Sequential,
-    Time,
+    Delivery, Duration, EffectsOf, Handler, HandlerNode, Inputs, NodeId, OutEdge, Parallel,
+    Sequential, Time,
 };
 use std::convert::Infallible;
 use std::time::Instant;
@@ -54,7 +54,7 @@ impl Handler for Relay {
 const DEGREE: u32 = 8;
 
 /// delays from 5 ns to 500 ns: 1 m to 100 m of cable
-fn relays(nodes: u32, tokens_each: u64) -> Inputs<Events<Relay>> {
+fn relays(nodes: u32, tokens_each: u64) -> Inputs<HandlerNode<Relay>> {
     let mut dice = 1;
     let mut inputs = Inputs::new();
     let delays: Vec<Vec<Duration>> = (0..nodes)
@@ -70,7 +70,7 @@ fn relays(nodes: u32, tokens_each: u64) -> Inputs<Events<Relay>> {
             random,
             out: out.clone(),
         };
-        inputs.node(Events::new(relay)).unwrap();
+        inputs.node(HandlerNode::new(relay)).unwrap();
     }
     for (from, out) in (0..).zip(&delays) {
         for delay in out {

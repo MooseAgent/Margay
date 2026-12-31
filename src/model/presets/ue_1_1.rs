@@ -26,6 +26,7 @@ pub const fn cbfc(classes: u32, credit_size: u32, limit: CreditLimit) -> Cbfc {
         limit,
         cf_min_timer: 1_600,
         cc_msg_timer: Duration::from_us(10),
+        latency: Duration::from_ns(50),
     }
 }
 

@@ -1,9 +1,11 @@
 //! what a switch forwards by: the ports on the shortest paths to every other switch, and
 //! which of them a packet takes
 
-use super::packet::Address;
+use super::directory::Directory;
+use super::packet::{Address, SwitchId};
 use crate::rapid::{Seed, hash};
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// how a switch picks one of its equal-cost next hops
@@ -25,9 +27,10 @@ pub enum Multipath {
     RoundRobin,
 }
 
-/// the routes of one switch
+/// the routes of one switch: its next hops to every switch that has hosts, and which of them a
+/// packet takes. `Network::routes` makes them
 #[derive(Clone)]
-pub(super) struct Routes {
+pub struct Routes {
     number: u32,
     multipath: Multipath,
     seed: Seed,
@@ -36,7 +39,7 @@ pub(super) struct Routes {
     table: Arc<Table>,
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(super) struct Table {
     /// of `next_hops`, and compared first: tables are long, and those of a Clos differ late
     hash: u64,
@@ -49,18 +52,48 @@ pub(super) struct Table {
     through: Vec<u32>,
 }
 
+impl Table {
+    /// where the new set of next hops `ports` is
+    fn add(&mut self, ports: &[u32]) -> (u32, u32) {
+        if self.ports.len() + ports.len() > self.ports.capacity() {
+            self.compact();
+        }
+        let first = self.ports.len() as u32;
+        self.ports.extend(ports);
+        self.through.resize(self.ports.len(), 0);
+        (first, ports.len() as u32)
+    }
+
+    /// drops the sets that no switch has any more, and makes room for as many as are left
+    fn compact(&mut self) {
+        let ports = std::mem::take(&mut self.ports);
+        let through = std::mem::take(&mut self.through);
+        let mut moved = BTreeMap::new();
+        for (first, count) in self.next_hops.iter_mut().filter(|(_, count)| *count > 1) {
+            let set = *first as usize..(*first + *count) as usize;
+            *first = *moved.entry(*first).or_insert_with(|| {
+                let first = self.ports.len() as u32;
+                self.ports.extend(&ports[set.clone()]);
+                self.through.extend(&through[set]);
+                first
+            });
+        }
+        self.ports.reserve(self.ports.len().max(64));
+    }
+}
+
 /// a table in the making
-pub(super) struct Draft {
+pub(super) struct TableBuilder {
     table: Table,
     /// where each set of next hops is, by the ports and the shortest paths from each
     sets: BTreeMap<Vec<(u32, u32)>, (u32, u32)>,
 }
 
-impl Draft {
+impl TableBuilder {
     /// in a network of this many switches
-    pub(super) fn new(switches: usize) -> Draft {
+    pub(super) fn new(switches: usize) -> TableBuilder {
         let next_hops = vec![(0, 0); switches];
-        Draft {
+        TableBuilder {
             table: Table {
                 next_hops,
                 ..Table::default()
@@ -113,6 +146,16 @@ impl Draft {
     }
 }
 
+/// what `next_hops` says
+impl Hash for Routes {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.number.hash(state);
+        for to in 0..self.switches() as u32 {
+            self.next_hops(SwitchId(to)).hash(state);
+        }
+    }
+}
+
 impl Routes {
     pub(super) fn new(number: u32, multipath: Multipath, salt: u64, table: Arc<Table>) -> Routes {
         Routes {
@@ -123,17 +166,39 @@ impl Routes {
         }
     }
 
-    /// the ports on the shortest paths to switch `to`, another one, in order
+    /// the switch whose they are
+    pub fn switch(&self) -> SwitchId {
+        SwitchId(self.number)
+    }
+
+    /// how many the network has
+    pub(super) fn switches(&self) -> usize {
+        self.table.next_hops.len()
+    }
+
+    /// the ports at which packets for the hosts of `to`, another switch, may leave. none: there is
+    /// no route
     #[inline(always)]
-    pub(super) fn next_hops(&self, to: u32) -> &[u32] {
+    pub fn next_hops(&self, to: SwitchId) -> &[u32] {
         let Table {
             next_hops, ports, ..
         } = &*self.table;
-        match next_hops.get(to as usize) {
+        match next_hops.get(to.0 as usize) {
             Some((port, 1)) => std::slice::from_ref(port),
             Some((first, count)) => &ports[*first as usize..][..*count as usize],
             None => &[],
         }
+    }
+
+    /// other next hops to `to`, a switch of the network. a port that is there twice gets two
+    /// shares of the packets (WCMP: Zhou et al., EuroSys 2014)
+    pub fn set_next_hops(&mut self, to: SwitchId, ports: &[u32]) {
+        let table = Arc::make_mut(&mut self.table);
+        table.next_hops[to.0 as usize] = match ports {
+            [] => (0, 0),
+            [port] => (*port, 1),
+            _ => table.add(ports),
+        };
     }
 
     /// asked twice for a packet, it says the same
@@ -158,13 +223,7 @@ impl Routes {
             return (count == 1).then_some(first);
         }
         let pick = match self.multipath {
-            Multipath::Ecmp => {
-                let address =
-                    |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
-                let flow = [address(src), address(dst), (*entropy).into()];
-                let hash = self.seed.hash(&flow);
-                ((u128::from(hash) * u128::from(count)) >> 64) as u32
-            }
+            Multipath::Ecmp => self.draw((src, dst), *entropy, count),
             Multipath::SourceRouting => {
                 let (pick, path) = self.follow(dst.switch().0, *entropy);
                 *entropy = path;
@@ -179,10 +238,38 @@ impl Routes {
         self.table.ports.get((first + pick) as usize).copied()
     }
 
+    /// the port that a message leaves at of which `after` knows none: one for what is at the far end
+    /// of a port, or for a switch without hosts
+    #[cold]
+    pub(super) fn to_other(
+        &self,
+        (src, dst): (Address, Address),
+        entropy: u32,
+        directory: &Directory,
+    ) -> Option<u32> {
+        if dst.is_link_local() {
+            return Some(dst.port());
+        }
+        if !dst.is_own() {
+            return None;
+        }
+        let ports = directory.next_hops_to(self.switch(), dst.switch());
+        let pick = self.draw((src, dst), entropy, ports.len() as u32);
+        ports.get(pick as usize).copied()
+    }
+
+    /// one of `count`, by the hash of a flow
+    #[inline(always)]
+    pub(super) fn draw(&self, (src, dst): (Address, Address), entropy: u32, count: u32) -> u32 {
+        let address = |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
+        let hash = (self.seed).hash(&[address(src), address(dst), entropy.into()]);
+        ((u128::from(hash) * u128::from(count)) >> 64) as u32
+    }
+
     /// the port that path `path` to switch `to` leaves at under source routing, and its
     /// number from there on
     pub(super) fn step(&self, to: u32, path: u32) -> Option<(u32, u32)> {
-        let ports = self.next_hops(to);
+        let ports = self.next_hops(SwitchId(to));
         let (pick, path) = match ports.len() {
             0 | 1 => (0, path),
             _ => self.follow(to, path),
@@ -202,5 +289,32 @@ impl Routes {
         let pick = through.partition_point(|through| *through <= path);
         let before = pick.checked_sub(1).map_or(0, |before| through[before]);
         (pick, path - before)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// a program that changes them all the time takes no more memory for it
+    #[test]
+    fn next_hops_that_change_leave_nothing_behind() {
+        let mut builder = TableBuilder::new(4);
+        for to in 1..4 {
+            builder.set(to, vec![(0, 1), (1, 2)]);
+        }
+        let mut routes = Routes::new(0, Multipath::Ecmp, 0, Arc::new(builder.done(0)));
+        let sets: [&[u32]; 5] = [&[5, 6], &[7], &[], &[8, 8, 9], &[6]];
+        for change in 0..10_000 {
+            let set = sets[change % 5];
+            routes.set_next_hops(SwitchId(1), set);
+            routes.set_next_hops(SwitchId(2), &[1, 0]);
+            assert_eq!(routes.next_hops(SwitchId(1)), set);
+            assert_eq!(routes.next_hops(SwitchId(2)), [1, 0]);
+            assert_eq!(routes.next_hops(SwitchId(3)), [0, 1]);
+            // the paths by way of the ports of a set that is as it was
+            assert_eq!(routes.follow(3, 2), (1, 1));
+        }
+        assert!(routes.table.ports.capacity() < 200);
     }
 }

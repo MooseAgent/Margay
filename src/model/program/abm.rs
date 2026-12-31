@@ -4,10 +4,10 @@
 //! the queue drains. packets of a flow's first RTT, which no congestion control holds back,
 //! have an alpha of their own
 
-use super::{Asic, Hop, PacketOf, Program, Stages};
+use super::{Descriptor, Events, Hop, Queues, TrafficManager};
 use crate::kernel::Duration;
 use crate::model::buffer::Alpha;
-use std::convert::Infallible;
+use crate::model::port::Admission;
 use std::sync::Arc;
 
 /// `presets` has the values of the paper
@@ -72,26 +72,27 @@ impl<H: Clone> Abm<H> {
         alpha.of(free) * share / self.congested[class] / (LINK / 1_024)
     }
 
-    fn measure<X: Asic<H, Self>>(&mut self, asic: &X) {
-        let (classes, free) = (self.config.alphas.len(), free_buffer(asic));
+    fn measure<Q: Queues<H, Self>>(&mut self, queues: &mut Q) {
+        let (classes, free) = (self.config.alphas.len(), free_buffer(queues));
         let mut congested = vec![0; classes];
-        let mut queues = Vec::with_capacity(asic.ports().len() * classes);
-        for (number, port) in (0..).zip(asic.ports()) {
-            let most = port.speed().bytes(self.config.interval);
+        let mut drained = Vec::with_capacity(queues.ports() as usize * classes);
+        for port in 0..queues.ports() {
+            let sent = queues.registers(port).clone();
+            let at = queues.port(port);
+            let most = at.speed().bytes(self.config.interval);
             for (class, alpha) in (0..).zip(self.config.alphas.iter()) {
-                let queued = port.class_queue_length(class);
+                let queued = at.class_queue_length(class);
                 let waits = queued > 0;
                 if waits {
-                    let threshold = self.threshold((number, class), *alpha, free);
+                    let threshold = self.threshold((port, class), *alpha, free);
                     congested[usize::from(class)] += (self.config.congested)(queued, threshold);
                 }
-                let sent = asic.port_state(number).get(usize::from(class));
-                let sent = sent.copied().unwrap_or(0);
-                let share = match self.drained.get(queues.len()) {
+                let sent = sent.get(usize::from(class)).copied().unwrap_or(0);
+                let share = match self.drained.get(drained.len()) {
                     Some(before) if before.waits && waits => (sent - before.sent) * LINK / most,
                     _ => LINK,
                 };
-                queues.push(Drained {
+                drained.push(Drained {
                     share: share.min(LINK),
                     sent,
                     waits,
@@ -99,59 +100,56 @@ impl<H: Clone> Abm<H> {
             }
         }
         self.congested = congested.iter().map(|count| 1_024.max(*count)).collect();
-        self.drained = queues;
+        self.drained = drained;
     }
 }
 
-fn free_buffer<H: Clone, X: Asic<H, Abm<H>>>(asic: &X) -> u64 {
-    asic.free_buffer().expect("ABM manages a shared buffer")
+fn free_buffer<H: Clone, Q: Queues<H, Abm<H>>>(queues: &mut Q) -> u64 {
+    queues.free_buffer().expect("ABM manages a shared buffer")
 }
 
-impl<H: Clone> Program<H> for Abm<H> {
-    type Shim = ();
-    type Message = Infallible;
+impl<H: Clone> TrafficManager<H> for Abm<H> {
     /// an interval ends that began with so many packets
     type Timer = u64;
-    type Input = Infallible;
-    type Record = Infallible;
     /// bytes sent, by class
-    type PortState = Vec<u64>;
+    type Registers = Vec<u64>;
 
-    const STAGES: Stages = Stages::Pipelines;
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const EVENTS: Events = Events::NONE.ingress().egress();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn enqueue<Q: Queues<H, Self>>(
+        &mut self,
+        port: u32,
+        packet: Descriptor<Q::Shim>,
+        queues: &mut Q,
+    ) -> Admission {
         if !std::mem::replace(&mut self.measuring, true) {
-            self.measure(asic);
-            asic.timer(self.config.interval, self.packets);
+            self.measure(queues);
+            queues.timer(self.config.interval, self.packets);
         }
         self.packets += 1;
-        let Some(port) = asic.route(&mut packet) else {
-            return asic.unroutable(packet);
-        };
-        let header = packet.header.transport();
-        let alpha = match header.is_some_and(|(header, _)| (self.config.is_unscheduled)(header)) {
+        let header = queues.header(&packet);
+        let alpha = match header.is_some_and(|header| (self.config.is_unscheduled)(header)) {
             true => self.config.unscheduled_alpha,
-            false => self.config.alphas[usize::from(packet.class)],
+            false => self.config.alphas[usize::from(packet.class())],
         };
-        let threshold = self.threshold((port, packet.class), alpha, free_buffer(asic));
-        asic.send_within(port, packet, threshold);
+        let threshold = self.threshold((port, packet.class()), alpha, free_buffer(queues));
+        queues.enqueue(port, packet, threshold)
     }
 
-    fn timer<X: Asic<H, Self>>(&mut self, packets: u64, asic: &mut X) {
-        self.measure(asic);
+    fn timer<Q: Queues<H, Self>>(&mut self, packets: u64, queues: &mut Q) {
+        self.measure(queues);
         self.measuring = self.packets > packets;
         if self.measuring {
-            asic.timer(self.config.interval, self.packets);
+            queues.timer(self.config.interval, self.packets);
         }
     }
 
-    fn egress(sent: &mut Vec<u64>, hop: &Hop, _: &mut H, (): &mut ()) {
-        let class = usize::from(hop.class);
+    fn egress<G, P: Hop<H, G>>(sent: &mut Vec<u64>, hop: &mut P) {
+        let packet = hop.packet();
+        let class = usize::from(packet.class());
         if sent.len() <= class {
             sent.resize(class + 1, 0);
         }
-        sent[class] += u64::from(hop.bytes);
+        sent[class] += u64::from(packet.bytes());
     }
 }

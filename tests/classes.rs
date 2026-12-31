@@ -6,10 +6,9 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::program::PacketOf;
 use margay::model::{
-    Asic, Buffer, Cbfc, CreditLimit, Device, Flow, Link, Network, OpenLoop, Pfc, Program, Queue,
-    Record, Speed, Xoff, open_loop,
+    Asic, Buffer, Cbfc, CreditLimit, Descriptor, Device, Flow, Link, Network, OpenLoop, Pfc,
+    Program, Queue, Record, Speed, Xoff, open_loop,
 };
 use std::convert::Infallible;
 
@@ -29,11 +28,11 @@ impl<H> Program<H> for Reclassify {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
-        if packet.class == self.0 {
-            packet.class = self.1;
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X) {
+        if packet.class() == self.0 {
+            packet.set_class(self.1);
         }
         asic.forward(packet);
     }
@@ -77,7 +76,7 @@ fn run(buffer: Buffer, classes: usize, class: u8, leaves: u8) -> Ran {
     Ran {
         done,
         pauses: host.port(0).counters().pauses,
-        peak: switch.buffer_peak().unwrap(),
+        peak: switch.buffer_watermark().unwrap(),
     }
 }
 
@@ -90,10 +89,12 @@ fn cbfc(classes: u32, limit: u32) -> Buffer {
         limit: CreditLimit::PerClass(limit),
         cf_min_timer: 0,
         cc_msg_timer: Duration::from_us(10),
+        latency: Duration::ZERO,
     };
     let all = 2 * u64::from(limit * classes.count_ones());
     Buffer {
         cbfc: Some(cbfc),
+        watermark: true,
         ..Buffer::new((all + PACKETS) * u64::from(PACKET))
     }
 }
@@ -122,8 +123,9 @@ fn a_pause_names_the_class_that_a_packet_came_in_with() {
         pfc: Some(Pfc {
             classes,
             xoff: Xoff::Bytes(20_000),
-            resume: 10_000,
+            xon_offset: 10_000,
         }),
+        watermark: true,
         ..Buffer::new(100_000)
     };
     let same = run(pfc(0b110), 3, 1, 1);

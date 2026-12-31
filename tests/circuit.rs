@@ -40,7 +40,7 @@ const FIRST: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_000);
 const ONWARD: Duration = Duration::from_ps(10_080 + 10_000 + 250_000 + 10_080 + 10_000);
 const QUEUES: [Queue; 2] = [Queue::new(1 << 20), Queue::new(1 << 30)];
 
-type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
+type Trace = Vec<(Time, NodeId, Record<open_loop::Completion>)>;
 
 /// switches with one host each at port 0, and fibers from each to one circuit switch
 struct Fabric {
@@ -116,10 +116,11 @@ struct Ran {
 impl Ran {
     /// flows that have arrived: when, from where, their ids and FCTs
     fn received(&self) -> Vec<(Time, HostId, u32, Duration)> {
-        let received = |(time, _, record): &(Time, NodeId, Record<open_loop::Done>)| match record {
-            Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
-            _ => None,
-        };
+        let received =
+            |(time, _, record): &(Time, NodeId, Record<open_loop::Completion>)| match record {
+                Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
+                _ => None,
+            };
         self.trace.iter().filter_map(received).collect()
     }
 
@@ -197,7 +198,7 @@ fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
     );
     let (packets, no_circuit) = (9_000, 1_000);
     assert_eq!(ran.counters(), (packets, no_circuit, 0));
-    let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Done>)| {
+    let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Completion>)| {
         matches!(record, Record::Loss(Loss::NoCircuit { bytes: 1_000, .. }))
     };
     assert_eq!(ran.trace.iter().filter(lost).count(), 1_000);
@@ -455,7 +456,7 @@ fn a_packet_can_be_lost_on_both_fibers_of_its_circuit() {
         };
         fabric.send(from, to, 12);
         let ran = fabric.run();
-        let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Done>)| {
+        let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Completion>)| {
             matches!(record, Record::Loss(Loss::Corrupted { bytes: 1_000, .. }))
         };
         assert_eq!(ran.trace.iter().filter(lost).count(), 6);
@@ -650,7 +651,7 @@ fn routes_follow(first: u64) {
     let (over_rotor, over_core) = (rest + CABLE, rest + WIRE + CABLE + LATENCY);
     let mut crossed = 0;
     for (_, _, record) in trace {
-        let Record::Transport(open_loop::Done { flow, fct, .. }) = record else {
+        let Record::Transport(open_loop::Completion { flow, fct, .. }) = record else {
             panic!("{record:?}");
         };
         // the first circuits are there from the start. later they are made 100 us before they

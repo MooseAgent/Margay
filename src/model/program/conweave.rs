@@ -6,10 +6,11 @@
 //! each switch on the way.
 //! simplified: packets that are held take no room in the buffer that the queues share
 
-use super::{Asic, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
-use crate::model::packet::{Address, Ecn, Headers, Packet, SwitchId};
+use crate::model::packet::{Address, Ecn, SwitchId};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
@@ -45,11 +46,11 @@ pub struct FlowKey {
 }
 
 impl FlowKey {
-    fn of<H>(packet: &Packet<H>) -> FlowKey {
+    fn of(packet: &Tagged) -> FlowKey {
         FlowKey {
-            src: packet.src,
-            dst: packet.dst,
-            entropy: packet.entropy,
+            src: packet.src(),
+            dst: packet.dst(),
+            entropy: packet.entropy(),
         }
     }
 }
@@ -97,6 +98,8 @@ enum Signal {
     },
 }
 
+type Tagged = Descriptor<Option<Tag>>;
+
 /// none goes to a host
 impl<T: Transport> MessageHandler<Message> for T {}
 
@@ -116,7 +119,7 @@ struct Sending {
 
 /// a flow at the ToR of its receiver
 #[derive(Clone)]
-struct Receiving<H> {
+struct Receiving {
     active: Time,
     epoch: u64,
     /// no TAIL of this epoch is to be waited for any more
@@ -126,7 +129,7 @@ struct Receiving<H> {
     old: Option<(Time, Time)>,
     /// when the last known TAIL left the other ToR
     tail: Time,
-    held: Vec<Packet<Headers<H, Option<Tag>, Message>>>,
+    held: Vec<Tagged>,
     /// T_resume, and when a timer looks at it
     resume: Time,
     timer: Option<Time>,
@@ -134,7 +137,7 @@ struct Receiving<H> {
 
 /// since the start of the run, at one switch
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Counts {
+pub struct Counters {
     /// flows moved to another path: TAILs sent
     pub rerouted: u64,
     /// packets held
@@ -145,16 +148,16 @@ pub struct Counts {
 }
 
 #[derive(Clone)]
-pub struct ConWeave<H> {
+pub struct ConWeave {
     config: Config,
     /// the last one begun here. no two of a switch have the same number: a flow that was
     /// forgotten and begins anew has not gone back
     epoch: u64,
     sending: Flows<Sending>,
-    receiving: Flows<Receiving<H>>,
+    receiving: Flows<Receiving>,
     /// by the ToR it leads to, until when a path is busy
     busy: BTreeMap<(SwitchId, u32), Time>,
-    counts: Counts,
+    counters: Counters,
 }
 
 /// state per flow. forgets flows that have paused for twice `inactive`
@@ -183,8 +186,8 @@ impl<F> Flows<F> {
     }
 }
 
-impl<H: Clone> ConWeave<H> {
-    pub fn new(config: Config) -> ConWeave<H> {
+impl ConWeave {
+    pub fn new(config: Config) -> ConWeave {
         assert!(config.paths > 0, "a flow needs a path");
         ConWeave {
             config,
@@ -192,25 +195,25 @@ impl<H: Clone> ConWeave<H> {
             sending: Flows::new(),
             receiving: Flows::new(),
             busy: BTreeMap::new(),
-            counts: Counts::default(),
+            counters: Counters::default(),
         }
     }
 
-    pub fn counts(&self) -> Counts {
-        self.counts
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 
     /// the flows of which packets are held now: to which host, how many and their bytes
     pub fn held(&self) -> impl Iterator<Item = (Address, usize, u64)> {
-        let held = |(key, flow): (&FlowKey, &Receiving<H>)| {
-            let bytes = flow.held.iter().map(|packet| u64::from(packet.bytes));
+        let held = |(key, flow): (&FlowKey, &Receiving)| {
+            let bytes = flow.held.iter().map(|packet| u64::from(packet.bytes()));
             (!flow.held.is_empty()).then(|| (key.dst, flow.held.len(), bytes.sum()))
         };
         self.receiving.flows.iter().filter_map(held)
     }
 
     /// at the ToR of the sender
-    fn depart<X: Asic<H, Self>>(&mut self, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn depart<H, X: Asic<H, Self>>(&mut self, mut packet: Tagged, asic: &mut X) {
         let (now, config) = (asic.now(), self.config);
         let over = |flow: &Sending| now - flow.active > config.inactive.times(2);
         let mut new = false;
@@ -233,7 +236,7 @@ impl<H: Clone> ConWeave<H> {
         if paused || late && !flow.stable {
             let picks = [(); 2].map(|()| asic.random().below(config.paths.into()) as u32);
             let busy = |path: &u32| {
-                let until = self.busy.get(&(packet.dst.switch(), *path));
+                let until = self.busy.get(&(packet.dst().switch(), *path));
                 until.is_some_and(|until| *until > now)
             };
             let free = picks.iter().find(|path| !busy(path));
@@ -255,7 +258,7 @@ impl<H: Clone> ConWeave<H> {
             Kind::First
         } else if late {
             (flow.cutoff, flow.tail) = (None, Some(now));
-            self.counts.rerouted += u64::from(other != flow.path);
+            self.counters.rerouted += u64::from(other != flow.path);
             Kind::Tail
         } else {
             flow.tail.map_or(Kind::Data, Kind::Rerouted)
@@ -270,18 +273,16 @@ impl<H: Clone> ConWeave<H> {
         if kind == Kind::Tail {
             flow.path = other;
         }
-        if let Some((_, shim)) = packet.header.transport() {
-            *shim = Some(tag);
-        }
+        packet.shim = Some(tag);
         self.pass(packet, asic);
     }
 
     /// along the path in its tag
-    fn pass<X: Asic<H, Self>>(&mut self, mut packet: PacketOf<H, Self>, asic: &mut X) {
-        let hops = asic.next_hops(packet.dst);
+    fn pass<H, X: Asic<H, Self>>(&mut self, mut packet: Tagged, asic: &mut X) {
+        let hops = asic.next_hops(packet.dst());
         let choices = hops.len() as u32;
-        match packet.header.transport() {
-            Some((_, Some(tag))) if choices > 0 => {
+        match &mut packet.shim {
+            Some(tag) if choices > 0 => {
                 let port = hops[(tag.ahead % choices) as usize];
                 tag.ahead /= choices;
                 asic.send(port, packet);
@@ -291,11 +292,10 @@ impl<H: Clone> ConWeave<H> {
     }
 
     /// at the ToR of the receiver
-    fn arrive<X: Asic<H, Self>>(&mut self, tag: Tag, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn arrive<H, X: Asic<H, Self>>(&mut self, tag: Tag, packet: Tagged, asic: &mut X) {
         let (now, config, key) = (asic.now(), self.config, FlowKey::of(&packet));
-        let over = |flow: &Receiving<H>| {
-            flow.held.is_empty() && now - flow.active > config.inactive.times(2)
-        };
+        let over =
+            |flow: &Receiving| flow.held.is_empty() && now - flow.active > config.inactive.times(2);
         let flow = self.receiving.get(key, over, || Receiving {
             active: now,
             epoch: 0,
@@ -314,7 +314,7 @@ impl<H: Clone> ConWeave<H> {
             (flow.epoch, flow.rerouted, flow.old) = (tag.epoch, false, None);
         }
         let mut reply = |signal| answer(config, Message { flow: key, signal }, asic);
-        if packet.ecn == Ecn::Ce {
+        if packet.ecn() == Ecn::Ce {
             reply(Signal::Notify { path: tag.path });
         }
         let epoch = tag.epoch;
@@ -331,13 +331,13 @@ impl<H: Clone> ConWeave<H> {
         // the first packet to be held sets the timer, and later ones over the old path do
         let waits = early == flow.held.is_empty();
         if early {
-            self.counts.held += 1;
+            self.counters.held += 1;
             flow.held.push(packet);
         } else {
             asic.forward(packet);
         }
         if tag.kind == Kind::Tail {
-            self.counts.cleared += u64::from(!flow.held.is_empty());
+            self.counters.cleared += u64::from(!flow.held.is_empty());
             flow.release(asic);
         } else if waits {
             let expected = match flow.old {
@@ -346,13 +346,13 @@ impl<H: Clone> ConWeave<H> {
                 None => now + config.resume_default,
             };
             flow.resume = expected + config.resume_extra;
-            flow.wait(key, &mut self.counts, asic);
+            flow.wait(key, &mut self.counters, asic);
         }
     }
 }
 
 /// `message` on its way to the ToR of its flow's sender
-fn answer<H: Clone, X: Asic<H, ConWeave<H>>>(config: Config, message: Message, asic: &mut X) {
+fn answer<H, X: Asic<H, ConWeave>>(config: Config, message: Message, asic: &mut X) {
     let count = asic.next_hops(message.flow.src).len() as u64;
     if count > 0 {
         let pick = asic.random().below(count) as usize;
@@ -361,8 +361,8 @@ fn answer<H: Clone, X: Asic<H, ConWeave<H>>>(config: Config, message: Message, a
     }
 }
 
-impl<H: Clone> Receiving<H> {
-    fn release<X: Asic<H, ConWeave<H>>>(&mut self, asic: &mut X) {
+impl Receiving {
+    fn release<H, X: Asic<H, ConWeave>>(&mut self, asic: &mut X) {
         self.rerouted = true;
         for packet in self.held.drain(..) {
             asic.forward(packet);
@@ -370,10 +370,15 @@ impl<H: Clone> Receiving<H> {
     }
 
     /// holds packets until `resume`
-    fn wait<X: Asic<H, ConWeave<H>>>(&mut self, key: FlowKey, counts: &mut Counts, asic: &mut X) {
+    fn wait<H, X: Asic<H, ConWeave>>(
+        &mut self,
+        key: FlowKey,
+        counters: &mut Counters,
+        asic: &mut X,
+    ) {
         let now = asic.now();
         if self.resume <= now {
-            counts.timed_out += 1;
+            counters.timed_out += 1;
             self.release(asic);
         } else if self.timer.is_none_or(|timer| timer > self.resume) {
             self.timer = Some(self.resume);
@@ -382,7 +387,7 @@ impl<H: Clone> Receiving<H> {
     }
 }
 
-impl<H: Clone> Program<H> for ConWeave<H> {
+impl<H> Program<H> for ConWeave {
     /// none outside the way from ToR to ToR, and for what is not balanced
     type Shim = Option<Tag>;
     type Message = Message;
@@ -390,19 +395,18 @@ impl<H: Clone> Program<H> for ConWeave<H> {
     type Timer = FlowKey;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const EVENTS: Events = Events::NONE.ingress();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, mut packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Tagged, asic: &mut X) {
         let here = asic.switch();
-        let tag = packet.header.transport().and_then(|(_, tag)| *tag);
-        match tag {
-            Some(tag) if packet.dst.switch() == here => self.arrive(tag, packet, asic),
+        match packet.shim {
+            Some(tag) if packet.dst().switch() == here => self.arrive(tag, packet, asic),
             Some(_) => self.pass(packet, asic),
-            None if packet.src.switch() == here
-                && packet.dst.switch() != here
-                && self.config.classes >> packet.class & 1 == 1 =>
+            None if packet.src().switch() == here
+                && packet.dst().switch() != here
+                && self.config.classes >> packet.class() & 1 == 1 =>
             {
                 self.depart(packet, asic)
             }
@@ -410,7 +414,7 @@ impl<H: Clone> Program<H> for ConWeave<H> {
         }
     }
 
-    fn message<X: Asic<H, Self>>(&mut self, _: u32, message: Message, asic: &mut X) {
+    fn message<X: Asic<H, Self>>(&mut self, _: Source, message: Message, asic: &mut X) {
         let (now, key) = (asic.now(), message.flow);
         if key.src.switch() != asic.switch() {
             return answer(self.config, message, asic);
@@ -438,7 +442,7 @@ impl<H: Clone> Program<H> for ConWeave<H> {
         {
             flow.timer = None;
             if !flow.held.is_empty() {
-                flow.wait(key, &mut self.counts, asic);
+                flow.wait(key, &mut self.counters, asic);
             }
         }
     }

@@ -85,7 +85,9 @@ fn main() -> Result<(), Fail> {
     let places: BTreeMap<_, _> = nodes.hosts[1..].iter().copied().zip(0..).collect();
     let mut acknowledged = vec![Time::MAX; starts.len()];
     for (time, node, record) in &trace {
-        if let (Record::Transport(Told::Done { .. }), Some(place)) = (record, places.get(node)) {
+        if let (Record::Transport(Told::Completion { .. }), Some(place)) =
+            (record, places.get(node))
+        {
             acknowledged[*place] = *time;
         }
     }

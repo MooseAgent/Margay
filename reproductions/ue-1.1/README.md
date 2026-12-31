@@ -93,10 +93,10 @@ Section 5.2.2 of the standard says what happens on a cable longer than expected:
 | --- | --- | --- | --- | --- |
 | 2 to 150 m | 100% | 100% | 0 | 0 |
 | 200 m | 100% | 100% | 35 | 0 |
-| 300 m | 100% | 73.7% | 31,508 | 0 |
-| 500 m | 100% | 45.8% | 81,869 | 0 |
+| 300 m | 100% | 71.5% | 31,508 | 0 |
+| 500 m | 100% | 45.0% | 81,869 | 0 |
 
-The throughput under CBFC is what the credits last for. At 500 m the credits of a packet return after 5,292 ns, and 256 kB of credits are 58 packets, or 2,424 ns on the wire: 45.8%. `tests/cbfc.rs` checks margay against this arithmetic to the picosecond.
+The throughput under CBFC is what the credits last for. At 500 m the credits of a packet return after 5,392 ns, 100 of them because each end takes 50 ns to count credits, and 256 kB of credits are 58 packets, or 2,424 ns on the wire: 45.0%. `tests/cbfc.rs` checks margay against this arithmetic to the picosecond.
 
 ## Differences
 

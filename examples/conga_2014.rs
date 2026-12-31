@@ -17,8 +17,10 @@ use margay::model::program::Program;
 use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
-use margay::model::tcp::{self, Repathing, Segment, Tcp};
-use margay::model::{Application, Flow, Host, HostId, Link, Network, Record, Speed, SwitchId};
+use margay::model::tcp::{self, Header, Repathing, Tcp};
+use margay::model::{
+    Application, Flow, Host, Link, Network, ReceivedFlow, Record, Speed, SwitchId,
+};
 use options::Options;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -42,7 +44,7 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, _: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Receive>>(&mut self, ReceivedFlow { id, .. }: ReceivedFlow, host: &mut H) {
         host.record(|| id);
     }
 }
@@ -68,10 +70,7 @@ fn link(speed: Speed) -> Link {
 impl Scenario {
     fn run<S>(&self, program: S) -> Result<(), Fail>
     where
-        S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
-        S::Shim: Send,
-        S::Record: Send,
-        S::PortState: Send,
+        S: Program<Header, Message = Infallible, Timer = Infallible, Input = Infallible>,
     {
         let mut network = Network::with_program(self.seed, program);
         let mut switches = |count| -> Vec<SwitchId> {

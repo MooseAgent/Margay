@@ -129,7 +129,7 @@ impl Topology {
     ) -> Result<Vec<Option<HostId>>, NetworkError>
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
-        A: Application,
+        A: Application<S::Message>,
         S: Program<<T as Transport>::Header>,
     {
         let switches: Vec<Option<SwitchId>> = (self.switches.iter())

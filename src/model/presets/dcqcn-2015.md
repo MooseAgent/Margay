@@ -13,4 +13,4 @@ Zhu, Eran, Firestone, Guo, Lipshteyn, Liron, Padhye, Raindel, Haj Yahia and Zhan
 | `DCQCN.hyper_increase`, `min_rate` | 400 Mb/s and 10 Mb/s | margay's choice |
 | `MARKING` | 5 kB, 200 kB and 1% | Figure 14 |
 | `BUFFER` | 12 MB, 22.4 kB of headroom for each of 8 classes of 32 ports, β of 8 | Section 4. Its threshold for a pause is β / 8 of what is free |
-| `BUFFER.pfc.resume` | 3 kB below | margay's choice, two packets |
+| `BUFFER.pfc.xon_offset` | 3 kB below | margay's choice, two packets |

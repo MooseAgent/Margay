@@ -29,7 +29,7 @@ pub(super) struct Plan {
     pub(super) ahead: Vec<u64>,
     /// the thread, which is one for all of a node, and the place among the parts there. a
     /// thread visits those of a phase in the order of their places
-    pub(super) home: Vec<(u32, u32)>,
+    pub(super) placement: Vec<(u32, u32)>,
 }
 
 impl Plan {
@@ -37,7 +37,7 @@ impl Plan {
     pub(super) fn is_safe<N: Node>(&self, sealed: &Sealed<N>) -> bool {
         let is_safe = |from: usize, to: usize, delay| {
             let (visit, next) = (self.visits[from], self.visits[to]);
-            let ((thread, place), (other, later)) = (self.home[from], self.home[to]);
+            let ((thread, place), (other, later)) = (self.placement[from], self.placement[to]);
             // threads hand over what they send at the beginning of a phase
             let after = visit.phase < next.phase
                 || visit.phase == next.phase && thread == other && place < later;
@@ -67,11 +67,11 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Plan {
     let thread = graph.threads(&cluster, threads);
     graph.begin(step, &thread);
     let mut phase = graph.phases(&thread);
-    let (mut home, mut places) = (vec![(0, 0); parts], vec![0; threads]);
+    let (mut placement, mut places) = (vec![(0, 0); parts], vec![0; threads]);
     for part in graph.turns(&cluster) {
         let at = part as usize;
         let place = &mut places[thread[at] as usize];
-        home[at] = (thread[at], *place);
+        placement[at] = (thread[at], *place);
         *place += 1;
     }
     if let Some(lag) = graph.one_phase(step, &thread) {
@@ -91,7 +91,7 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Plan {
         step,
         ahead,
         visits: phase.into_iter().zip(graph.lag).map(visit).collect(),
-        home,
+        placement,
     }
 }
 

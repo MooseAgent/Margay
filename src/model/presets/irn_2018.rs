@@ -54,7 +54,7 @@ pub const LOSSLESS: Buffer = Buffer {
     pfc: Some(Pfc {
         classes: 1 << 1,
         xoff: Xoff::Bytes(2 * BDP - BDP / 6),
-        resume: 0,
+        xon_offset: 0,
     }),
     ..Buffer::new((2 * BDP + 5_000) * FABRIC.k as u64)
 };

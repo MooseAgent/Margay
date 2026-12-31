@@ -46,6 +46,11 @@ impl<'a, M: Copy, B, T, R> Effects<'a, M, B, T, R> {
         Effects { now, timers, out }
     }
 
+    #[inline(always)]
+    pub(crate) fn now(&self) -> Time {
+        self.now
+    }
+
     /// `delay` at least the edge's minimum, arrival no earlier than the edge's last
     #[inline(always)]
     pub fn send(&mut self, edge: OutEdge, delay: Duration, message: M, body: Option<Slot>) {
@@ -80,21 +85,21 @@ impl<'a, M: Copy, B, T, R> Effects<'a, M, B, T, R> {
 
 /// a handler as a node
 #[derive(Clone)]
-pub struct Events<H: Handler> {
+pub struct HandlerNode<H: Handler> {
     pub handler: H,
     timers: Timers<H::Timer>,
 }
 
-impl<H: Handler> Events<H> {
-    pub fn new(handler: H) -> Events<H> {
-        Events {
+impl<H: Handler> HandlerNode<H> {
+    pub fn new(handler: H) -> HandlerNode<H> {
+        HandlerNode {
             handler,
             timers: Timers::default(),
         }
     }
 }
 
-impl<H: Handler> Node for Events<H> {
+impl<H: Handler> Node for HandlerNode<H> {
     type Message = H::Message;
     type Body = H::Body;
     type Input = H::Input;

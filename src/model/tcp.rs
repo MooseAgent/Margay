@@ -30,8 +30,9 @@ pub use reno::{Increase, Reno};
 pub use repath::Repathing;
 pub use vegas::Vegas;
 
-use super::directory::HostId;
-use super::host::{Flow, MessageHandler, Nic, Transport};
+use super::app::ReceivedFlow;
+use super::directory::{HostId, Source};
+use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
 use repath::AckEntropy;
@@ -216,18 +217,17 @@ pub enum Reduction {
 /// flow's packets until it moves to another path
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
+pub enum Header {
     Data {
         flow: u32,
         /// first payload byte carried
         seq: u64,
-        len: u32,
+        len: u16,
+        flags: Flags,
         /// when it left the sender, as the timestamp option carries
         ts: Time,
-        /// it carries the last byte of the flow
-        fin: bool,
-        /// cwnd was reduced for ECE, and this is the first new segment since (`EcnMode::Classic`)
-        cwr: bool,
+        /// `Flow::tag`
+        tag: u64,
     },
     Ack {
         flow: u32,
@@ -244,6 +244,29 @@ pub enum Segment {
         /// in use at the receiver
         tdn: Tdn,
     },
+}
+
+/// of a data segment, where RFC 9293 has them
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct Flags(u8);
+
+impl Flags {
+    const FIN: u8 = 1;
+    const CWR: u8 = 1 << 7;
+
+    pub const fn new(fin: bool, cwr: bool) -> Flags {
+        Flags((fin as u8 * Flags::FIN) | (cwr as u8 * Flags::CWR))
+    }
+
+    /// it carries the last byte of the flow
+    pub const fn fin(self) -> bool {
+        self.0 & Flags::FIN != 0
+    }
+
+    /// cwnd was reduced for ECE, and this is the first new segment since (`EcnMode::Classic`)
+    pub const fn cwr(self) -> bool {
+        self.0 & Flags::CWR != 0
+    }
 }
 
 /// one of `Config::tdns` networks, from 0 on. a program that sends it to a host says that
@@ -284,7 +307,7 @@ pub enum Record {
     CwndRestored { flow: u32, cwnd: u64 },
     /// the last byte of a flow is acknowledged
     #[non_exhaustive]
-    Done {
+    Completion {
         flow: u32,
         dst: HostId,
         size: u64,
@@ -415,6 +438,10 @@ impl<C: CongestionControl> Tcp<C> {
             "a flow must send at once"
         );
         assert!(
+            config.mss <= u16::MAX.into(),
+            "a packet has 65,535 bytes at most"
+        );
+        assert!(
             config.tdns == 1 || config.tdns > 1 && config.recovery == Recovery::Rack,
             "a flow has one TDN, or with Recovery::Rack more"
         );
@@ -543,7 +570,7 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
 fn send_ack<C: CongestionControl>(
     config: &Config,
     (src, entropy): (Address, u32),
-    ack: Segment,
+    ack: Header,
     nic: &mut impl Nic<Tcp<C>>,
 ) {
     let packet = Packet {
@@ -560,24 +587,24 @@ impl Receiver {
     fn on_data<C: CongestionControl, N: Nic<Tcp<C>>>(
         &mut self,
         config: &Config,
-        packet: &Packet<Segment>,
+        packet: &Packet<Header>,
         tdn: Tdn,
         nic: &mut N,
     ) -> bool {
-        let Segment::Data {
+        let Header::Data {
             flow,
             seq,
             len,
+            flags,
             ts,
-            fin,
-            cwr,
+            ..
         } = packet.header
         else {
             return false;
         };
         let (marked, end) = (packet.ecn == Ecn::Ce, seq + u64::from(len));
         let is_classic = matches!(config.ecn, EcnMode::Classic(_));
-        self.ece = is_classic && (marked || self.ece && !cwr);
+        self.ece = is_classic && (marked || self.ece && !flags.cwr());
         let ce = marked || self.ece;
         let before = self.rcv_nxt;
         let duplicate = self.has(seq, end);
@@ -586,7 +613,7 @@ impl Receiver {
         }
         let to = (packet.src, self.acks.value);
         let send_ack = |nic: &mut N, (ack, sack), ts_echo, ece| {
-            let ack = Segment::Ack {
+            let ack = Header::Ack {
                 flow,
                 ack,
                 sack,
@@ -600,7 +627,7 @@ impl Receiver {
             return false;
         }
         let known = self.fin == Some(before);
-        if fin {
+        if flags.fin() {
             self.fin = Some(end);
         }
         let in_order = seq == before && self.ooo.is_empty();
@@ -655,7 +682,7 @@ impl Receiver {
         let Some(delayed) = self.delayed.take_if(|delayed| delayed.due <= now) else {
             return false;
         };
-        let ack = Segment::Ack {
+        let ack = Header::Ack {
             flow,
             ack: self.rcv_nxt,
             sack: (0, 0),
@@ -669,8 +696,11 @@ impl Receiver {
 }
 
 impl<C: CongestionControl> Tcp<C> {
-    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Segment>, nic: &mut N) {
-        let Segment::Data { flow, seq, ts, .. } = packet.header else {
+    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Header>, nic: &mut N) {
+        let Header::Data {
+            flow, seq, ts, tag, ..
+        } = packet.header
+        else {
             return;
         };
         let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
@@ -679,7 +709,7 @@ impl<C: CongestionControl> Tcp<C> {
             Entry::Vacant(new) => match self.arrived.get_mut(&key) {
                 Some(Arrived { size, acks }) => {
                     acks.duplicate(config);
-                    let ack = Segment::Ack {
+                    let ack = Header::Ack {
                         flow,
                         ack: *size,
                         sack: dsack(*size, seq),
@@ -700,21 +730,20 @@ impl<C: CongestionControl> Tcp<C> {
             self.arrived.insert(key, arrived);
         }
         if complete && let Some(src) = nic.directory().host(packet.src) {
-            nic.received(src, flow);
+            nic.received(ReceivedFlow::new(src, flow, tag));
         }
     }
 }
 
 impl<C: CongestionControl> Transport for Tcp<C> {
-    type Header = Segment;
+    type Header = Header;
     type Timer = Timer;
     type Record = Record;
 
     const FLOW_CLASSES: bool = true;
 
     fn start<N: Nic<Tcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let congestion = self.congestion.clone();
         let mut sender = Sender::new(&self.config, congestion, (flow, dst), nic.now());
         if let Some(kept) = self.idle.remove(&flow.dst) {
@@ -725,16 +754,16 @@ impl<C: CongestionControl> Transport for Tcp<C> {
         self.senders.insert(flow.id, Box::new(sender));
     }
 
-    fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         match packet.header {
-            Segment::Data { .. } => self.on_data(packet, nic),
-            ack @ Segment::Ack { flow, .. } => {
+            Header::Data { .. } => self.on_data(packet, nic),
+            ack @ Header::Ack { flow, .. } => {
                 let Some(sender) = self.senders.get_mut(&flow) else {
                     return;
                 };
                 sender.use_tdn(self.tdn);
                 if sender.on_ack(&self.config, ack, nic) {
-                    let done = Record::Done {
+                    let done = Record::Completion {
                         flow,
                         dst: sender.flow.dst,
                         size: sender.flow.size,
@@ -787,10 +816,11 @@ impl<C: CongestionControl> Transport for Tcp<C> {
 
 impl<C: CongestionControl> MessageHandler<Tdn> for Tcp<C> {
     /// a sender goes over to it when its next ACK or timer comes, as that of the paper does
-    fn message<N: Nic<Tcp<C>>>(&mut self, _: u32, tdn: Tdn, _: &mut N) {
+    fn message<N: Nic<Tcp<C>>>(&mut self, _: Source, tdn: Tdn, _: &mut N) -> Option<Tdn> {
         if tdn.0 < self.config.tdns {
             self.tdn = tdn;
         }
+        None
     }
 }
 

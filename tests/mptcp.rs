@@ -9,8 +9,8 @@ use margay::model::app::{Application, Host};
 use margay::model::tcp::mptcp::{Config, Record as Told};
 use margay::model::tcp::{self, Algorithm, Recovery};
 use margay::model::{
-    Device, Flow, HostId, HostNode, Link, LossModel, Mptcp, Network, Queue, Record, Speed,
-    WhileDown,
+    Device, Flow, HostId, HostNode, Link, LossModel, Mptcp, Network, Queue, ReceivedFlow, Record,
+    Speed, WhileDown,
 };
 use std::convert::Infallible;
 
@@ -41,8 +41,8 @@ impl Application for Receive {
     fn timer<H: Host<Receive>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
-    fn received<H: Host<Receive>>(&mut self, src: HostId, id: u32, host: &mut H) {
-        host.record(|| (src, id));
+    fn received<H: Host<Receive>>(&mut self, flow: ReceivedFlow, host: &mut H) {
+        host.record(|| (flow.src, flow.id));
     }
 }
 
@@ -109,7 +109,7 @@ fn send(network: &mut Net, (from, dst): (u32, u32), id: u32, size: u64) {
 /// the FCT of each flow, by the end
 fn done(trace: &Trace) -> Vec<(u32, Duration)> {
     let of = |(_, record): &(Time, _)| match record {
-        Record::Transport(Told::Done { flow, fct, .. }) => Some((*flow, *fct)),
+        Record::Transport(Told::Completion { flow, fct, .. }) => Some((*flow, *fct)),
         _ => None,
     };
     trace.iter().filter_map(of).collect()

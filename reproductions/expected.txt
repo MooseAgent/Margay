@@ -29,8 +29,8 @@ meters  PFC, 1 sender  drops at 7:1  CBFC, 1 sender  drops at 7:1
    100         100.0%             0          100.0%             0
    150         100.0%             0          100.0%             0
    200         100.0%            35          100.0%             0
-   300         100.0%         31508           73.7%             0
-   500         100.0%         81869           45.8%             0
+   300         100.0%         31508           71.5%             0
+   500         100.0%         81869           45.0%             0
 $ mrc_2026 ports >ports && tail -n 6 ports
 2.1 ms   381.7  381.7  EVs retired 0
 2.2 ms   381.4  381.4  EVs retired 0
@@ -373,7 +373,7 @@ size flows mean p99
 all: 300 2.10 4.8
 to 10 kB: 8 1.02 1.1
 to 100 kB: 65 1.63 3.1
-to 1 MB: 227 2.27 4.8
+to 1 MB: 227 2.28 4.8
 size flows mean p99
 all: 300 1.69 3.4
 to 10 kB: 8 1.04 1.2
@@ -504,3 +504,6 @@ FCT slowdown             flows  median    mean     99%
 RDMA, bursts               288   11.46   11.65   26.25
 TCP, up to 100 kB           76    0.76    1.06    8.13
 TCP, from 1 MB              34    1.48    1.82    5.45
+$ printf 'num_ranks 2\nrank 0 {\nl1: calc 1000\nl2: send 8b to 1 tag 0\nl2 requires l1\n}\nrank 1 {\nl1: recv 8b from 0 tag 0\nl2: calc 500\nl2 requires l1\n}\n' >two.goal; atlahs_2025 two.goal
+Host 0: 2500
+Host 1: 7000

@@ -5,8 +5,9 @@
 //! on a host with several ports, the entropy value of a packet picks one that leads to the
 //! receiver
 
+use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -30,9 +31,12 @@ pub struct OpenLoop {
     /// bit `p`: port `p` has packets of ours and calls `port_idle` once they have left.
     /// while a flow waits, the port of its next packet is one of these
     busy: u64,
-    /// by sender and `Flow::id`: what has arrived, and how many packets the flow has once
-    /// its last one says so
-    received: BTreeMap<(HostId, u32), (Received, Option<u32>)>,
+    /// by sender and `Flow::id`, the place of a flow in `arrived`
+    places: BTreeMap<(HostId, u32), u32>,
+    /// what has arrived of each flow, and how many packets it has once its last one says so
+    arrived: Vec<(Received, Option<u32>)>,
+    /// flow and place of the packet before: the next is often of the same
+    latest: Option<((HostId, u32), u32)>,
 }
 
 /// a flow not yet sent in full
@@ -45,20 +49,26 @@ struct Waiting {
     began: Time,
     /// that lead to its receiver, by bit
     ports: u64,
-    /// where port 0 of its receiver attaches: read once, since most hosts have one port
+    /// where its receiver attaches for port 0, if that is one of them: read once, since most hosts
+    /// have one port
     first: Address,
 }
 
 /// header of a packet. `flow` is `Flow::id`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Segment {
+pub struct Header {
     src: HostId,
     flow: u32,
-    payload: u32,
-    /// on the last packet of a flow, how many it has
-    packets: Option<u32>,
+    /// a packet has 65,535 bytes at most
+    payload: u16,
+    /// the last packet of its flow
+    last: bool,
+    /// of the flow
+    packets: u32,
     /// `Transport::start` of its flow
     began: Time,
+    /// `Flow::tag`
+    tag: u64,
 }
 
 /// what has arrived of one flow
@@ -77,7 +87,7 @@ pub struct Received {
 /// written by a receiver when every packet of a flow has arrived whole
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub src: HostId,
     pub size: u64,
@@ -88,18 +98,41 @@ pub struct Done {
 impl OpenLoop {
     pub fn new(config: Config) -> OpenLoop {
         assert!(config.mss > 0, "a full packet has payload");
+        assert!(
+            config.mss <= u16::MAX.into(),
+            "a packet has 65,535 bytes at most"
+        );
         OpenLoop {
             config,
             waiting: VecDeque::new(),
             sent: 0,
             busy: 0,
-            received: BTreeMap::new(),
+            places: BTreeMap::new(),
+            arrived: Vec::new(),
+            latest: None,
         }
     }
 
     /// of flow `flow` from `src`, complete or not
     pub fn received(&self, src: HostId, flow: u32) -> Received {
-        (self.received.get(&(src, flow))).map_or_else(Received::default, |(arrived, _)| *arrived)
+        let place = self.places.get(&(src, flow));
+        place.map_or_else(Received::default, |place| self.arrived[*place as usize].0)
+    }
+
+    #[inline(always)]
+    fn place(&mut self, flow: (HostId, u32)) -> usize {
+        if let Some((latest, place)) = self.latest
+            && latest == flow
+        {
+            return place as usize;
+        }
+        let next = self.arrived.len() as u32;
+        let place = *self.places.entry(flow).or_insert(next);
+        if place == next {
+            self.arrived.push(Default::default());
+        }
+        self.latest = Some((flow, place));
+        place as usize
     }
 
     /// entropy value of the next packet of `flow`, and the port it picks
@@ -136,7 +169,7 @@ impl OpenLoop {
             }
             let dst = match port {
                 0 => first,
-                port => resolve(flow.dst, port, nic),
+                port => resolve(nic, port, flow.dst),
             };
             let Config {
                 mss, header, class, ..
@@ -145,12 +178,14 @@ impl OpenLoop {
             let payload = (*left).min(u64::from(mss)) as u32;
             *left -= u64::from(payload);
             let last = *left == 0;
-            let segment = Segment {
+            let segment = Header {
                 src: nic.host(),
                 flow: flow.id,
-                payload,
-                packets: last.then_some(packets),
+                payload: payload as u16,
+                last,
+                packets,
                 began,
+                tag: flow.tag,
             };
             let packet = Packet {
                 entropy,
@@ -180,26 +215,26 @@ impl OpenLoop {
     }
 }
 
-fn resolve<N: Nic<OpenLoop>>(host: HostId, port: u32, nic: &N) -> Address {
-    (nic.directory().address(host, port))
-        .unwrap_or_else(|| panic!("a flow to host {}, which has no port {port}", host.0))
-}
-
 impl Transport for OpenLoop {
-    type Header = Segment;
+    type Header = Header;
     type Timer = ();
-    type Record = Done;
+    type Record = Completion;
 
     const FLOW_CLASSES: bool = true;
+    const FLOW_PORTS: bool = true;
+    const USES_ALL_PORTS: bool = true;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");
-        let first = resolve(flow.dst, 0, nic);
-        let ports = match nic.ports() {
-            1 => 1,
-            _ => {
-                (nic.directory().ports(nic.host(), flow.dst)).fold(0, |bits, port| bits | 1 << port)
-            }
+        let ports: u64 = match (nic.ports(), flow.port) {
+            (1, _) => 1,
+            (_, Some(_)) => 1 << port_of(&flow, nic),
+            _ => (ports_to(nic, flow.dst).iter()).fold(0, |bits, port| bits | 1 << port),
+        };
+        let first = match ports.trailing_zeros() {
+            // no port leads there, which `resolve` says
+            0 | u64::BITS => resolve(nic, 0, flow.dst),
+            _ => Address::LINK,
         };
         self.waiting.push_back(Waiting {
             flow,
@@ -220,18 +255,21 @@ impl Transport for OpenLoop {
         }
     }
 
-    fn receive<N: Nic<OpenLoop>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
-        let Segment {
+    fn receive<N: Nic<OpenLoop>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
+        let Header {
             src,
             flow,
             payload,
+            last,
             packets,
             began,
+            tag,
         } = packet.header;
-        let (arrived, total) = self.received.entry((src, flow)).or_default();
+        let place = self.place((src, flow));
+        let (arrived, total) = &mut self.arrived[place];
         arrived.latest = nic.now();
-        if packets.is_some() {
-            *total = packets;
+        if last {
+            *total = Some(packets);
         }
         if packet.trim.is_trimmed() {
             arrived.trimmed += 1;
@@ -242,13 +280,13 @@ impl Transport for OpenLoop {
         if total.is_some_and(|total| arrived.packets == u64::from(total)) {
             let fct = nic.now() - began;
             let size = arrived.bytes;
-            nic.record(|| Done {
+            nic.record(|| Completion {
                 flow,
                 src,
                 size,
                 fct,
             });
-            nic.received(src, flow);
+            nic.received(ReceivedFlow::new(src, flow, tag));
         }
     }
 

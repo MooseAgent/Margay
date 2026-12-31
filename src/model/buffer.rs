@@ -6,8 +6,10 @@
 
 use super::NO_PORT;
 use super::cbfc::Cbfc;
+use super::packet::Frame;
 use super::port::Port;
-use crate::kernel::Time;
+use crate::bits::ones;
+use crate::kernel::{Duration, Group, Time};
 use std::collections::VecDeque;
 
 /// the buffer every switch has
@@ -21,6 +23,9 @@ pub struct Buffer {
     /// for other classes than PFC. each port has room of its own for the packets its credits
     /// stand for, and the rest of `size` is shared
     pub cbfc: Option<Cbfc>,
+    /// the switch keeps the most bytes that it has held, for `Switch::buffer_watermark`. a run is
+    /// slower with it
+    pub watermark: bool,
 }
 
 impl Buffer {
@@ -31,6 +36,7 @@ impl Buffer {
             alpha: None,
             pfc: None,
             cbfc: None,
+            watermark: false,
         }
     }
 
@@ -59,7 +65,7 @@ pub struct Pfc {
     pub classes: u32,
     pub xoff: Xoff,
     /// the pause is lifted once the port holds this many bytes less than `xoff`, or none
-    pub resume: u64,
+    pub xon_offset: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,7 +93,7 @@ pub(super) struct Shared {
     used: u64,
     /// used of what is set aside
     credited: u64,
-    /// most it ever held
+    /// most it ever held, if `Buffer::watermark` asks for it
     peak: u64,
     /// ports that PFC has paused, each class for itself
     paused: u32,
@@ -112,7 +118,7 @@ pub(super) const SENT: u64 = u64::MAX;
 const NOWHERE: u32 = u32::MAX;
 
 impl Shared {
-    pub(super) fn new(buffer: Buffer, ports: &[Port]) -> Shared {
+    pub(super) fn new<G: Copy>(buffer: Buffer, ports: &[Port<G>]) -> Shared {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
         let paused = buffer.pfc.map_or(0, |pfc| pfc.classes);
         let credited = buffer.cbfc.map_or(0, |cbfc| cbfc.classes);
@@ -142,17 +148,21 @@ impl Shared {
         }
     }
 
-    pub(super) fn peak(&self) -> u64 {
-        self.peak
+    pub(super) fn watermark(&self) -> Option<u64> {
+        self.buffer.watermark.then_some(self.peak)
     }
 
     /// whether it holds what `ports` have queued, and knows of each lossless packet there
-    pub(super) fn counts(&self, ports: &[Port]) -> bool {
+    pub(super) fn counts<G: Copy>(&self, ports: &[Port<G>]) -> bool {
         let queued: u64 = ports.iter().map(Port::queue_length).sum();
-        let knows = |(number, port): (u32, &Port)| {
+        let knows = |(number, port): (u32, &Port<G>)| {
             let mut lossless =
                 (0..port.classes() as u8).filter(|class| self.lossless(*class).is_some());
-            lossless.all(|class| self.queued[self.slot(number, class)].len() == port.packets(class))
+            lossless.all(|class| {
+                let queued = &self.queued[self.slot(number, class)];
+                let bytes = queued.iter().map(|(_, bytes)| u64::from(*bytes)).sum();
+                (queued.len(), bytes) == (port.packets(class), port.class_queue_length(class))
+            })
         };
         self.used + self.credited == queued && (0..).zip(ports).all(knows)
     }
@@ -162,9 +172,21 @@ impl Shared {
         (pfc.classes >> class & 1 != 0).then_some(pfc)
     }
 
+    /// PFC keeps `class` lossless
+    pub(super) fn is_paused_by_pfc(&self, class: u8) -> bool {
+        self.lossless(class).is_some()
+    }
+
+    /// the classes for which room is set aside, a bit each
+    #[inline(always)]
+    pub(super) fn credited(&self) -> u32 {
+        self.buffer.cbfc.map_or(0, |cbfc| cbfc.classes)
+    }
+
     /// room for `class` is set aside
+    #[inline(always)]
     fn is_credited(&self, class: u8) -> bool {
-        self.buffer.cbfc.is_some_and(|cbfc| cbfc.is_lossless(class))
+        self.credited() >> class & 1 != 0
     }
 
     /// bytes that no queue has, of what they share
@@ -209,7 +231,8 @@ impl Shared {
             Xoff::Bytes(bytes) => most <= bytes,
             Xoff::Free(alpha) => within(alpha),
         };
-        self.buffer.cbfc.is_none()
+        let has_windows = |cbfc: Cbfc| cbfc.latency > Duration::ZERO && !self.buffer.watermark;
+        self.buffer.cbfc.is_none_or(has_windows)
             && self.paused == 0
             && most <= self.size
             && self.buffer.alpha.is_none_or(within)
@@ -219,10 +242,48 @@ impl Shared {
     /// `changed`, in such a visit
     #[inline(always)]
     pub(super) fn count(&mut self, (now, place): (Time, u64), before: u64, after: u64) {
-        if after != before {
-            self.used = self.used + after - before;
+        self.used = self.used + after - before;
+        if self.buffer.watermark && after != before {
             self.changes
                 .push((now, place, after as i64 - before as i64));
+        }
+    }
+
+    /// `count`, `stored` and `released` for all that port `number` has done in such a visit. it held
+    /// `before` bytes, and all of `arrivals` came. not for a buffer with a watermark
+    #[inline(always)]
+    pub(super) fn count_all<G: Copy>(
+        &mut self,
+        (number, port): (u32, &Port<G>),
+        before: u64,
+        arrivals: &Group<Frame<G>>,
+    ) {
+        self.used = self.used + port.queue_length() - before;
+        let Some(pfc) = self.buffer.pfc else {
+            return;
+        };
+        let classes = self.classes;
+        for class in ones(pfc.classes.into()).filter(|class| *class < classes) {
+            let came = match arrivals.kinds() >> class & 1 {
+                0 => &[][..],
+                _ => arrivals.keys(class),
+            };
+            let (slot, class) = (self.slot(number, class as u8), class as u8);
+            let (there, after) = (self.queued[slot].len(), port.packets(class));
+            if there + after == 0 {
+                continue;
+            }
+            // first in, first out
+            let left = (there + came.len() - after).min(there);
+            for _ in 0..left {
+                self.released(number, class);
+            }
+            let stay = after - (there - left);
+            for key in &came[came.len() - stay..] {
+                let from = arrivals.from(key.place()).0;
+                let (frame, _) = arrivals.message(key.place());
+                self.stored((from, class), (number, class), frame.bytes());
+            }
         }
     }
 
@@ -284,7 +345,8 @@ impl Shared {
         let xoff = self.xoff(pfc);
         let ingress = self.ingress.get_mut(from as usize)?;
         ingress.bytes -= u64::from(bytes);
-        let resume = ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.resume <= xoff);
+        let resume =
+            ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.xon_offset <= xoff);
         ingress.paused &= !resume;
         self.paused -= u32::from(resume);
         let classes = self.classes as u32;

@@ -1,9 +1,9 @@
 //! which class of a port sends next, where strict priority alone does not say: classes that
-//! take turns, and classes behind a token bucket
+//! take drr, and classes behind a token bucket
 
+use super::drr::Drr;
 use super::port::Queue;
 use super::rate::Rate;
-use super::turns::Turns;
 use crate::kernel::Time;
 
 /// token bucket: a packet leaves once the bucket holds its bytes. it begins full
@@ -16,10 +16,10 @@ pub struct Shaper {
 
 #[derive(Clone)]
 pub(super) struct Scheduler {
-    turns: Option<Turns>,
+    drr: Option<Drr>,
     /// by class
     buckets: Box<[Option<Bucket>]>,
-    /// bit `c`: the far end has paused class `c`, which has a bucket
+    /// bit `c`: someone holds class `c` (`HeldBy`)
     pub(super) paused: u32,
 }
 
@@ -49,8 +49,8 @@ impl Bucket {
 impl Scheduler {
     /// `None` if strict priority is all there is
     pub(super) fn new(queues: &[Queue]) -> Option<Scheduler> {
-        let turns = Turns::new(queues);
-        if turns.is_none() && queues.iter().all(|queue| queue.shaper.is_none()) {
+        let drr = Drr::new(queues);
+        if drr.is_none() && queues.iter().all(|queue| queue.shaper.is_none()) {
             return None;
         }
         let bucket = |queue: &Queue| {
@@ -60,7 +60,7 @@ impl Scheduler {
             })
         };
         Some(Scheduler {
-            turns,
+            drr,
             buckets: queues.iter().map(bucket).collect(),
             paused: 0,
         })
@@ -71,10 +71,6 @@ impl Scheduler {
         let bits = (0..).zip(&self.buckets);
         bits.map(|(class, bucket)| u32::from(bucket.is_some()) << class)
             .sum()
-    }
-
-    pub(super) fn shapes(&self, class: u8) -> bool {
-        self.buckets[usize::from(class)].is_some()
     }
 
     /// the class that sends now, if one can. `waiting`: a bit for each that has packets. `held`: a
@@ -98,8 +94,8 @@ impl Scheduler {
         if ready == 0 {
             return None;
         }
-        let class = match &mut self.turns {
-            Some(turns) => turns.pick(ready, &first),
+        let class = match &mut self.drr {
+            Some(drr) => drr.pick(ready, &first),
             None => ready.trailing_zeros() as usize,
         };
         if let Some(bucket) = &mut self.buckets[class] {

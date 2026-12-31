@@ -20,7 +20,7 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::app::Done;
+use margay::model::app::Completion;
 use margay::model::presets::mrc_2026::{
     self, FABRIC_LINK_DELAY, HEADER, HOST_LINK_DELAY, LATENCY, MSS, base_rtt,
 };
@@ -234,7 +234,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut trace = Vec::new();
             run.run(Time::MAX, &mut trace)?;
             let took = trace.iter().filter_map(|(_, _, record)| match record {
-                Record::App(Done { took, .. }) => Some(*took),
+                Record::App(Completion { cct, .. }) => Some(*cct),
                 _ => None,
             });
             let took: Vec<_> = took.collect();

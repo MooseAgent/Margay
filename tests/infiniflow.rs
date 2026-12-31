@@ -30,7 +30,7 @@ const fn config(channels: u32, packets: u32) -> Config {
     }
 }
 
-type Net = Network<OpenLoop, (), InfiniFlow<open_loop::Segment>>;
+type Net = Network<OpenLoop, (), InfiniFlow>;
 
 /// a host behind a NIC of its own at `switch`
 fn host(network: &mut Net, switch: SwitchId, link: Link) -> HostId {
@@ -46,7 +46,7 @@ fn host(network: &mut Net, switch: SwitchId, link: Link) -> HostId {
 }
 
 struct Ran {
-    run: Both<Device<OpenLoop, (), InfiniFlow<open_loop::Segment>>>,
+    run: Both<Device<OpenLoop, (), InfiniFlow>>,
     switches: Vec<NodeId>,
     /// when the last byte of each flow came
     done: Vec<Time>,
@@ -69,7 +69,7 @@ fn finish(network: Net, until: Time) -> Ran {
 }
 
 impl Ran {
-    fn program(&self, switch: SwitchId) -> &InfiniFlow<open_loop::Segment> {
+    fn program(&self, switch: SwitchId) -> &InfiniFlow {
         let node = self.run.node(self.switches[switch.0 as usize]);
         node.switch().unwrap().program()
     }

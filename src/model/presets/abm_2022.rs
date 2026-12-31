@@ -6,7 +6,7 @@ use crate::model::buffer::Alpha;
 use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, Queue, RoundRobin, Speed};
 use crate::model::program::abm::Config;
-use crate::model::tcp::Segment;
+use crate::model::tcp::Header;
 use std::sync::Arc;
 
 /// the paper
@@ -40,12 +40,12 @@ pub const BASE_RTT: Duration = Duration::from_us(80);
 pub const BUFFER_SIZE: u64 = 3_932_160;
 
 /// for TCP with ACKs in class 0 and data in class 1
-pub fn abm() -> Config<Segment> {
+pub fn abm() -> Config<Header> {
     Config {
         alphas: Arc::new([Alpha(1, 2); 2]),
         is_unscheduled: |segment| match segment {
-            Segment::Data { seq, .. } => *seq < 100_000,
-            Segment::Ack { .. } => true,
+            Header::Data { seq, .. } => *seq < 100_000,
+            Header::Ack { .. } => true,
         },
         unscheduled_alpha: Alpha(64, 1),
         interval: BASE_RTT,

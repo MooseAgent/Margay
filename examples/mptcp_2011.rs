@@ -205,7 +205,7 @@ fn short(options: &Options) -> Result<(), Fail> {
     let mut trace = Vec::new();
     run.run(until, &mut trace)?;
     let done = |(_, _, record): &(Time, NodeId, _)| match record {
-        Record::Transport(Told::Done { fct, .. }) => Some(fct.as_ps() as f64 / 1e9),
+        Record::Transport(Told::Completion { fct, .. }) => Some(fct.as_ps() as f64 / 1e9),
         _ => None,
     };
     let fcts: Vec<f64> = trace.iter().filter_map(done).collect();

@@ -120,7 +120,7 @@ pub mod roce {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 8)),
-            resume: 2 * 4_194,
+            xon_offset: 2 * 4_194,
         }),
         ..Buffer::new(165_200_000)
     };

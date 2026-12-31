@@ -44,7 +44,7 @@ pub struct FatTreeIds {
 
 impl FatTree<'_> {
     /// `host` makes the transport and the application of each host from its number
-    pub fn build<T: Transport, A: Application, S: Program<T::Header>>(
+    pub fn build<T: Transport, A: Application<S::Message>, S: Program<T::Header>>(
         &self,
         network: &mut Network<T, A, S>,
         mut host: impl FnMut(u32) -> (T, A),

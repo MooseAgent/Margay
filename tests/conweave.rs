@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
-use margay::model::program::conweave::{ConWeave, Config, Counts};
+use margay::model::program::conweave::{ConWeave, Config, Counters};
 use margay::model::roce::control::FixedRate;
 use margay::model::roce::{self, Roce};
 use margay::model::{
@@ -40,7 +40,7 @@ const CONFIG: Config = Config {
 type Start = (Duration, usize, usize, u64);
 
 struct Fabric<T: Transport> {
-    run: Both<Device<T, (), ConWeave<T::Header>>>,
+    run: Both<Device<T, (), ConWeave>>,
     leaves: [NodeId; 2],
     trace: Vec<(Time, T::Record)>,
 }
@@ -73,7 +73,7 @@ fn fabric<T>(
     flows: &[Start],
 ) -> Fabric<T>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send + Clone + PartialEq + Debug>,
+    T: Transport<Record: Clone + PartialEq + Debug>,
     T: Clone + Send,
 {
     let mut network = Network::with_program(seed, ConWeave::new(CONFIG));
@@ -108,7 +108,7 @@ where
 
 impl<T> Fabric<T>
 where
-    T: Transport<Header: Send, Timer: Send, Record: Send + Clone + PartialEq + Debug>,
+    T: Transport<Record: Clone + PartialEq + Debug>,
     T: Clone + Send,
 {
     fn run(&mut self, until: Time) {
@@ -129,11 +129,11 @@ where
         [(); 2].map(|()| ports.next().unwrap().counters().packets)
     }
 
-    fn counts(&self) -> [Counts; 2] {
-        self.leaves.map(|leaf| self.program(leaf).counts())
+    fn counters(&self) -> [Counters; 2] {
+        self.leaves.map(|leaf| self.program(leaf).counters())
     }
 
-    fn program(&self, leaf: NodeId) -> &ConWeave<T::Header> {
+    fn program(&self, leaf: NodeId) -> &ConWeave {
         self.run.node(leaf).switch().unwrap().program()
     }
 
@@ -178,7 +178,7 @@ fn a_flow_stays_where_its_rtt_is_short() {
     let mut sent = fabric.sent();
     sent.sort_unstable();
     assert_eq!(sent, [0, 1_000]);
-    assert_eq!(fabric.counts(), [Counts::default(); 2]);
+    assert_eq!(fabric.counters(), [Counters::default(); 2]);
 }
 
 /// the first packet more than 8 us after the first is the TAIL. the 50 of the next 4.04 us come
@@ -187,7 +187,7 @@ fn a_flow_stays_where_its_rtt_is_short() {
 fn packets_wait_for_the_tail() {
     let mut fabric = over_the_slow_path(SLOW);
     fabric.run(Time::MAX);
-    let [first, last] = fabric.counts();
+    let [first, last] = fabric.counters();
     assert_eq!(first.rerouted, 1);
     assert_eq!((last.held, last.cleared, last.timed_out), (50, 1, 0));
     assert_eq!(fabric.sent(), [102, 898]);
@@ -203,11 +203,11 @@ fn packets_do_not_wait_for_a_lost_tail_forever() {
     let loss = LossModel::Every(NonZeroU64::new(102).unwrap());
     let mut fabric = over_the_slow_path(Link { loss, ..SLOW });
     fabric.run(ns(31_359));
-    assert_eq!((fabric.held(), fabric.counts()[1].timed_out), (250, 0));
+    assert_eq!((fabric.held(), fabric.counters()[1].timed_out), (250, 0));
     fabric.run(ns(31_360));
-    assert_eq!((fabric.held(), fabric.counts()[1].timed_out), (0, 1));
+    assert_eq!((fabric.held(), fabric.counters()[1].timed_out), (0, 1));
     fabric.run(Time::MAX);
-    assert_eq!(fabric.counts()[1].held, 250);
+    assert_eq!(fabric.counters()[1].held, 250);
 }
 
 /// a flow at line rate, and a packet that got in its way: from then on a queue of 1 packet, and
@@ -228,7 +228,7 @@ fn flows_keep_off_a_path_with_marks() {
     let mut marked = fabric(1, go_back_n, (LINK, Some(marking)), &flows);
     let others = |fabric: &mut Fabric<_>| {
         fabric.run(ns(1_100_000));
-        assert_eq!(fabric.counts()[0].rerouted, 0);
+        assert_eq!(fabric.counters()[0].rerouted, 0);
         fabric.sent().into_iter().min().unwrap()
     };
     let (quiet, marked) = (others(&mut quiet), others(&mut marked));
@@ -247,11 +247,11 @@ fn hosts_see_all_in_order() {
     let flows: Vec<_> = (0..200).map(flow).collect();
     let mut fabric = fabric(1, go_back_n, (SLOW, None), &flows);
     fabric.run(Time::MAX);
-    let [first, last] = fabric.counts();
+    let [first, last] = fabric.counters();
     assert!(first.rerouted > 100, "{first:?}");
     assert!(last.held > 1_000 && last.timed_out == 0, "{last:?}");
     let again = fabric.trace.iter().map(|(_, record)| match record {
-        roce::Record::Done { retransmits, .. } => *retransmits,
+        roce::Record::Completion { retransmits, .. } => *retransmits,
         other => panic!("{other:?}"),
     });
     assert_eq!((again.clone().count(), again.sum::<u32>()), (200, 0));

@@ -60,7 +60,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [LinkGuardian](linkguardian-2023/README.md), SIGCOMM 2023 | testbed of 2 Tofino switches | speed of a link that corrupts packets within 2% at 100 Gb/s, goodput of CUBIC over it within 0.1% |
 | [ABM](abm-2022/README.md), SIGCOMM 2022 | the authors' ns-3, 64 hosts | 99th percentile FCT slowdown of incast flows under ABM of 10.0 to 10.5, and 10.1 to 10.3 in ns-3. Dynamic thresholds have 106 to 219, and 116 to 214 in ns-3 |
 | | the paper, 256 hosts | ABM lowers it by 90% and 92% at 40% and 80% load, and by 90% and 94% in the paper |
-| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 1.00. Under bursts of RDMA Reverie has 45% to 57% fewer PFC pauses than SONiC, and 44% to 53% in ns-3. Bursts of TCP finish 18% to 27% sooner, 19% to 30% in ns-3 with one error corrected, and 33.7% in the paper |
+| [Reverie](reverie-2024/README.md), NSDI 2024 | the authors' ns-3, 256 hosts with RoCEv2 and TCP | median FCT ratio of 1.00, with one error of the ns-3 corrected. At the paper's rate of queries Reverie has 57% fewer PFC pauses than SONiC under bursts of RDMA, and 60% in the paper. Up to 60% load bursts of TCP finish 33% sooner, and 33.7% in the paper |
 
 ## Optical circuits
 
@@ -73,6 +73,12 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 22% more throughput than CUBIC, and 24% on the testbed |
 | [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.92x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |
+
+## Applications
+
+| Paper | Compared with | Agreement |
+| --- | --- | --- |
+| [GOAL schedules](atlahs-2025/README.md), as in ATLAHS, SC 2025 | LogGOPSim, 17 collectives and 2,000 random schedules | every rank ends at the same ns |
 
 ## TCP
 

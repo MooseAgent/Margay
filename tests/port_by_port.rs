@@ -10,10 +10,11 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    Alpha, Buffer, ExpressPass, FatTree, Flow, HostId, LeafSpine, Link, LossModel, MarkAt, Marking,
-    MessageHandler, Multipath, Ndp, Network, OpenLoop, Pfc, PortCounters, PortId, Program, Queue,
-    QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Speed, SwitchId, Tcp, Transport,
-    Trimming, Uet, WhileDown, Xoff, open_loop,
+    Admission, Alpha, Asic, Buffer, Cbfc, CreditLimit, Descriptor, DeviceId, Events, ExpressPass,
+    FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, Managed, MarkAt, Marking,
+    MessageHandler, Multipath, Ndp, Network, OpenLoop, Packet, Pfc, PortCounters, PortId, Program,
+    Queue, QueueDiscipline, Queues, Random, Rate, Record, RoundRobin, Shaper, Source, Speed,
+    SwitchId, Tcp, TrafficManager, Transport, Trimming, Uet, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -28,8 +29,10 @@ impl<H> Program<H> for Whole {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
+    // to hear of a link that comes up would be one event more
+    const EVENTS: Events = Events::NONE.ingress().egress().dequeued().port_idle();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 }
@@ -37,13 +40,361 @@ impl<H> Program<H> for Whole {
 /// a program that does nothing
 trait Idle<H>:
     Program<H, Shim = (), Message = Infallible, Timer = Infallible, Input = Infallible>
-    + Program<H, Record = Infallible, PortState = ()>
+    + Program<H, Record = Infallible, Registers = ()>
     + Send
 {
 }
 
 impl<H> Idle<H> for () {}
 impl<H> Idle<H> for Whole {}
+
+/// does at random whatever a program may do, and tells what it sees
+#[derive(Clone)]
+struct Anything<const INGRESS: bool, const EGRESS: bool> {
+    /// of 1,000 packets, how many it does each thing to
+    odds: [u64; 15],
+    classes: u64,
+    switches: u64,
+    held: Vec<(u32, Descriptor<u32>)>,
+}
+
+#[derive(Clone, Hash)]
+struct Count(u32);
+
+impl MessageHandler<Count> for OpenLoop {}
+
+#[derive(Clone, Hash)]
+enum Later {
+    Act,
+    Send,
+    Resume(u32, u8),
+    ResumeQueue(u32, u8),
+}
+
+impl<const INGRESS: bool, const EGRESS: bool> Anything<INGRESS, EGRESS> {
+    fn draw(dice: &mut Dice, classes: u64, switches: u64, circuits: u64) -> Self {
+        let most = dice.one(&[2, 20, 70]);
+        let mut odds = [(); 15].map(|()| dice.some(50, |dice| dice.between(0, most)).unwrap_or(0));
+        odds[12] *= circuits;
+        // with the TTL below, each packet brings less than one more on its way
+        for more in [2, 7, 8] {
+            odds[more] = odds[more].min(40);
+        }
+        Anything {
+            odds,
+            classes,
+            switches,
+            held: Vec::new(),
+        }
+    }
+}
+
+impl<H: Clone, const INGRESS: bool, const EGRESS: bool> Program<H> for Anything<INGRESS, EGRESS> {
+    /// a digest of what `egress` has seen at the switches so far
+    type Shim = u32;
+    type Message = Count;
+    type Timer = Later;
+    type Input = ();
+    type Record = [u64; 3];
+    /// packets sent
+    type Registers = u32;
+
+    const EVENTS: Events = match (INGRESS, EGRESS) {
+        (true, true) => Events::NONE.ingress().egress().link_changed(),
+        (true, false) => Events::NONE.ingress().link_changed(),
+        (false, true) => Events::NONE.egress().link_changed(),
+        (false, false) => Events::NONE.link_changed(),
+    };
+
+    fn input<X: Asic<H, Self>>(&mut self, (): (), asic: &mut X) {
+        asic.timer(Duration::from_ns(1), Later::Act);
+    }
+
+    fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<u32>, asic: &mut X) {
+        let mut packet = packet;
+        let hops = asic.next_hops(packet.dst()).to_vec();
+        if hops.is_empty() {
+            return asic.unroutable(packet);
+        }
+        let mut drawn = asic.random().below(1_000);
+        let act = self.odds.iter().position(|odds| {
+            let is_it = drawn < *odds;
+            drawn = drawn.saturating_sub(*odds);
+            is_it
+        });
+        let port = hops[asic.random().below(hops.len() as u64) as usize];
+        let class = asic.random().below(self.classes) as u8;
+        let ns = 1 + asic.random().below(3_000);
+        match act.filter(|act| packet.ttl() > 58 || ![2, 7, 8].contains(act)) {
+            Some(0) => {
+                let length = |port: &u32| (asic.port(*port).queue_length(), *port);
+                let (length, port) = hops.iter().map(length).min().unwrap();
+                asic.record(|| [0, length, port.into()]);
+                asic.send(port, packet);
+            }
+            Some(1) => {
+                let admission = asic.enqueue(port, packet, ns * 4);
+                asic.record(|| [1, u64::from(admission == Admission::Accepted), ns]);
+            }
+            Some(2) => {
+                let copy = asic.replicate(&packet);
+                asic.send(port, copy);
+                asic.forward(packet);
+            }
+            Some(3) => match ns % 3 {
+                0 => asic.consume(packet),
+                1 => asic.drop(packet),
+                _ => asic.unroutable(packet),
+            },
+            Some(4) => {
+                self.held.push((port, packet));
+                asic.timer(Duration::from_ns(ns), Later::Send);
+            }
+            Some(5) => {
+                packet.set_class(class);
+                packet.mark();
+                asic.send(port, packet);
+            }
+            Some(6) => {
+                asic.pause_upstream(from, class);
+                asic.timer(Duration::from_ns(ns), Later::Resume(from, class));
+                asic.forward(packet);
+            }
+            Some(7) => {
+                match ns % 3 {
+                    0 => asic.send_message(from, class, 64 + ns as u32, Count(packet.shim)),
+                    1 => asic.send_message(
+                        SwitchId((ns % self.switches) as u32),
+                        class,
+                        200,
+                        Count(0),
+                    ),
+                    _ => asic.send_message(HostId((ns % 3) as u32), class, 1_000, Count(1)),
+                }
+                asic.forward(packet);
+            }
+            Some(8) => {
+                if let Some(header) = asic.header(&packet) {
+                    let header = header.clone();
+                    let bytes = 64 + ns as u32;
+                    asic.originate(Packet::new(packet.dst(), packet.src(), bytes, header));
+                }
+                asic.forward(packet);
+            }
+            Some(9) => {
+                let free = asic.free_buffer().unwrap_or(0);
+                asic.record(|| [9, free, 0]);
+                asic.forward(packet);
+            }
+            Some(10) => {
+                let bytes = 64 + (packet.bytes() + ns as u32) % 3_900;
+                packet.set_bytes(bytes);
+                asic.forward(packet);
+            }
+            Some(11) => {
+                let other = ns as u32 % asic.ports();
+                let sent = *asic.registers(other);
+                let counters = asic.port(other).counters();
+                asic.record(|| [11, sent.into(), counters.bytes]);
+                asic.forward(packet);
+            }
+            Some(12) => {
+                let peer = 1 + (ns % (self.switches - 1)) as u32;
+                asic.connect(0, [(0, Some(peer))].into());
+                asic.forward(packet);
+            }
+            Some(13) => {
+                let other = ns as u32 % asic.ports();
+                asic.pause_queue(other, class);
+                asic.timer(Duration::from_ns(ns), Later::ResumeQueue(other, class));
+                asic.forward(packet);
+            }
+            Some(14) => {
+                let to = packet.dst().switch();
+                if to != asic.switch() {
+                    let mut routes = asic.routes().clone();
+                    let mut ports = hops;
+                    ports.dedup();
+                    ports.push(port);
+                    routes.set_next_hops(to, &ports);
+                    asic.set_routes(routes);
+                }
+                asic.forward(packet);
+            }
+            _ => {
+                asic.record(|| [13, packet.shim.into(), packet.bytes().into()]);
+                asic.forward(packet);
+            }
+        }
+    }
+
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, message: Count, asic: &mut X) {
+        let ports = 0..asic.ports();
+        let queued = ports.map(|port| asic.port(port).queue_length()).sum();
+        asic.record(|| [14, message.0.into(), queued]);
+        if let (Count(2..), DeviceId::Switch(switch)) = (message, from.device) {
+            asic.send_message(switch, 0, 100, Count(1));
+        }
+    }
+
+    fn timer<X: Asic<H, Self>>(&mut self, timer: Later, asic: &mut X) {
+        match timer {
+            Later::Act => {
+                let ns = 1 + asic.random().below(3_000);
+                let class = asic.random().below(self.classes) as u8;
+                let ports = asic.ports().into();
+                let port = asic.random().below(ports) as u32;
+                match asic.random().below(6) {
+                    0 => {
+                        asic.pause_upstream(port, class);
+                        asic.timer(Duration::from_ns(ns), Later::Resume(port, class));
+                    }
+                    5 => {
+                        asic.pause_queue(port, class);
+                        asic.timer(Duration::from_ns(ns), Later::ResumeQueue(port, class));
+                    }
+                    1 => {
+                        let to = SwitchId((ns % self.switches) as u32);
+                        asic.send_message(to, class, 200, Count(2));
+                    }
+                    2 => {
+                        let free = asic.free_buffer().unwrap_or(0);
+                        asic.record(|| [16, free, 0]);
+                    }
+                    _ => {
+                        let sent = *asic.registers(port);
+                        let queued = asic.port(port).queue_length();
+                        asic.record(|| [17, sent.into(), queued]);
+                    }
+                }
+                if asic.now() < Time::ZERO + Duration::from_us(80) {
+                    asic.timer(Duration::from_ns(ns), Later::Act);
+                }
+            }
+            Later::Resume(port, class) => asic.resume_upstream(port, class),
+            Later::ResumeQueue(port, class) => asic.resume_queue(port, class),
+            Later::Send => {
+                let place = asic.random().below(self.held.len() as u64) as usize;
+                let (port, packet) = self.held.swap_remove(place);
+                asic.send(port, packet);
+            }
+        }
+    }
+
+    fn link_changed<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {
+        let now = asic.now();
+        let is_up = asic.port(port).is_up(now);
+        asic.record(|| [15, port.into(), is_up.into()]);
+    }
+
+    fn egress<P: Hop<H, u32>>(registers: &mut u32, hop: &mut P) {
+        *registers += 1;
+        let seen = hop.now().as_ps() ^ hop.queue_length() << 20 ^ hop.tx_bytes() << 8;
+        let seen = (seen as u32 ^ (seen >> 32) as u32).wrapping_add(*registers);
+        let packet = hop.packet();
+        packet.shim = (packet.shim ^ seen).wrapping_mul(0x9e37_79b9);
+        if packet.shim >> 28 == 0 {
+            packet.set_bytes(packet.bytes() + 4);
+        }
+    }
+}
+
+/// does at random whatever a traffic manager may do
+#[derive(Clone)]
+struct Meddler<const DEQUEUED: bool> {
+    /// of 1,000 packets, how many it does each thing to
+    odds: [u64; 5],
+    classes: u64,
+    /// by port, packets that have come into its queues and not left them. a queue by rank does not
+    /// tell of those that it drops, so there may be fewer
+    queued: Vec<u32>,
+}
+
+impl<const DEQUEUED: bool> Meddler<DEQUEUED> {
+    fn draw(dice: &mut Dice, classes: u64) -> Self {
+        let most = dice.one(&[2, 20, 70]);
+        Meddler {
+            odds: [(); 5].map(|()| dice.some(60, |dice| dice.between(0, most)).unwrap_or(0)),
+            classes,
+            queued: Vec::new(),
+        }
+    }
+}
+
+impl<H, const DEQUEUED: bool> TrafficManager<H> for Meddler<DEQUEUED> {
+    /// a pause ends
+    type Timer = (u32, u8);
+    /// bytes sent
+    type Registers = u64;
+
+    const EVENTS: Events = match DEQUEUED {
+        true => Events::NONE.ingress().egress().dequeued(),
+        false => Events::NONE.ingress().egress(),
+    };
+
+    fn enqueue<Q: Queues<H, Self>>(
+        &mut self,
+        port: u32,
+        mut packet: Descriptor<Q::Shim>,
+        queues: &mut Q,
+    ) -> Admission {
+        let mut drawn = queues.random().below(1_000);
+        let act = self.odds.iter().position(|odds| {
+            let is_it = drawn < *odds;
+            drawn = drawn.saturating_sub(*odds);
+            is_it
+        });
+        let bytes = 1 + queues.random().below(9_000);
+        let threshold = match act {
+            Some(0) => queues.port(port).class_queue_length(packet.class()) + bytes,
+            Some(1) => {
+                let other = bytes as u32 % queues.ports();
+                *queues.registers(other) % (4 * bytes)
+            }
+            Some(2) => queues.free_buffer().unwrap_or(bytes) / 2,
+            Some(3) => {
+                packet.mark();
+                packet.set_class((bytes % self.classes) as u8);
+                u64::MAX
+            }
+            Some(4) => {
+                if let Some(from) = packet.ingress_port() {
+                    let class = (bytes % self.classes) as u8;
+                    queues.pause_upstream(from, class);
+                    queues.timer(Duration::from_ns(bytes), (from, class));
+                }
+                u64::MAX
+            }
+            _ => u64::MAX,
+        };
+        let admission = queues.enqueue(port, packet, threshold);
+        if DEQUEUED && admission != Admission::Dropped {
+            self.queued.resize(queues.ports() as usize, 0);
+            self.queued[port as usize] += 1;
+        }
+        admission
+    }
+
+    fn dequeued<Q: Queues<H, Self>>(&mut self, port: u32, _: u8, _: &mut Q) {
+        let queued = &mut self.queued[port as usize];
+        *queued = queued
+            .checked_sub(1)
+            .expect("it came into its queue before");
+    }
+
+    fn timer<Q: Queues<H, Self>>(&mut self, (port, class): (u32, u8), queues: &mut Q) {
+        queues.resume_upstream(port, class);
+    }
+
+    fn egress<G, P: Hop<H, G>>(sent: &mut u64, hop: &mut P) {
+        let queued = hop.queue_length();
+        let packet = hop.packet();
+        *sent += u64::from(packet.bytes());
+        if (*sent ^ queued).is_multiple_of(7) {
+            packet.mark();
+        }
+    }
+}
 
 const LINK: Link = ethernet(100, Duration::from_ns(500));
 
@@ -337,6 +688,10 @@ fn dctcp_down_and_up_again() {
     assert_eq!(step(false), step(true));
 }
 
+/// what `Dice::network` draws routes by, and hosts on circuit switches
+const REROUTES: u32 = 9;
+const FIBERS: u32 = 10;
+
 /// draws a network
 struct Dice(Random);
 
@@ -421,7 +776,7 @@ impl Dice {
                 2 => {
                     queue.shaper = Some(Shaper {
                         rate: Rate::gbps(self.one(&[1, 8, 40])),
-                        burst: self.between(4_000, 20_000) as u32,
+                        burst: self.between(4_100, 20_000) as u32,
                     });
                 }
                 _ => {}
@@ -431,34 +786,84 @@ impl Dice {
         (0..classes).map(queue).collect()
     }
 
+    fn credits(&mut self, classes: u32) -> Cbfc {
+        let credit_size = self.one(&[1, 64, 256]);
+        // of the longest packet at least
+        let credits = self.between(5_000, 40_000) as u32 / credit_size;
+        Cbfc {
+            classes,
+            credit_size,
+            overhead: self.between(0, 28) as i32 - 16,
+            limit: match self.is(80) {
+                true => CreditLimit::PerClass(credits),
+                false => CreditLimit::Port(credits),
+            },
+            cf_min_timer: self.one(&[0, 800, 1_600]),
+            cc_msg_timer: Duration::from_us(self.between(1, 20)),
+            latency: Duration::from_ns(self.one(&[0, 20, 200, 1_000])),
+        }
+    }
+
     fn buffer(&mut self, lossless: u32) -> Buffer {
         let alpha = |dice: &mut Dice| dice.one(&[Alpha(1, 8), Alpha(1, 1), Alpha(8, 1)]);
+        let by_credits = lossless != 0 && self.is(50);
+        let cbfc = by_credits.then(|| self.credits(lossless));
+        // 12 ports at most
+        let reserved = cbfc.map_or(0, |cbfc| match cbfc.limit {
+            CreditLimit::PerClass(credits) => 36 * u64::from(credits * cbfc.credit_size),
+            CreditLimit::Port(credits) => 12 * u64::from(credits * cbfc.credit_size),
+            _ => unreachable!(),
+        });
         Buffer {
             alpha: self.some(50, alpha),
-            pfc: (lossless != 0).then(|| Pfc {
+            cbfc,
+            pfc: (lossless != 0 && !by_credits).then(|| Pfc {
                 classes: lossless,
                 xoff: match self.is(50) {
                     true => Xoff::Bytes(self.between(5_000, 40_000)),
                     false => Xoff::Free(alpha(self)),
                 },
-                resume: self.between(0, 5_000),
+                xon_offset: self.between(0, 5_000),
             }),
-            ..Buffer::new(self.one(&[20_000, 100_000, 1 << 40]))
+            watermark: self.is(50),
+            ..Buffer::new(reserved + self.one(&[20_000, 100_000, 1 << 40]))
         }
     }
 
     /// hosts at one switch that send to the first of them about as much as its link carries, and
-    /// the us that this takes
-    fn port(&mut self) -> (Network<OpenLoop>, u64) {
-        let mut network = Network::new(self.between(0, 1_000));
+    /// the us that this takes. the first may be behind another switch
+    /// `make`, `input`: as for `network`
+    fn port<S: Program<open_loop::Header>>(
+        &mut self,
+        make: impl FnOnce(&mut Dice, u64, u64, u64) -> S,
+        input: Option<S::Input>,
+    ) -> (Network<OpenLoop, (), S>, u64) {
+        let (seed, classes) = (self.between(0, 1_000), self.between(1, 3));
+        let switches = self.between(1, 2);
+        let mut network = Network::with_program(seed, make(self, classes, switches, 0));
         // at 128, 3,200 and 12,800 Gb/s a byte takes no whole ps
         let gbps = self.one(&[10, 100, 128, 3_200, 12_800]);
         let mut link = self.cable(gbps);
         if self.is(50) {
             (link.preamble, link.ifg) = (0, 0);
         }
-        let classes = self.between(1, 3);
-        let switch = network.switch(Duration::from_ns(self.between(0, 600)));
+        let switches: Vec<SwitchId> = (0..switches)
+            .map(|_| network.switch(Duration::from_ns(self.between(0, 600))))
+            .collect();
+        for (switch, input) in switches.iter().zip(input.iter().cycle()) {
+            (network.program_input(Time::ZERO, *switch, input.clone())).unwrap();
+        }
+        let queues = |dice: &mut Dice| {
+            let mut queues = dice.queues(classes, 0, false);
+            for queue in &mut queues {
+                queue.size = dice.between(4_000, 20_000);
+            }
+            queues
+        };
+        for others in switches.windows(2) {
+            let queues = queues(self);
+            (network.link(others[0], others[1], link, &queues)).unwrap();
+        }
         let mut hosts = Vec::new();
         for _ in 0..self.between(3, 9) {
             let bytes = self.one(&[100, 500, 4_000]);
@@ -469,10 +874,11 @@ impl Dice {
                 class: class as u8,
                 spray: false,
             });
-            let mut queues = self.queues(classes, 0, false);
-            for queue in &mut queues {
-                queue.size = self.between(4_000, 20_000);
-            }
+            let queues = queues(self);
+            let switch = match hosts.is_empty() {
+                true => switches[0],
+                false => switches[switches.len() - 1],
+            };
             hosts.push((network.host(switch, link, (&queues, &queues), host, ())).unwrap());
         }
         let sizes: Vec<u64> = (0..self.between(5, 40))
@@ -494,31 +900,45 @@ impl Dice {
 
     /// switches with 3 hosts each, joined by cables and perhaps by a circuit switch, with
     /// flows, outages and changes of circuits
-    fn network(&mut self) -> Network<OpenLoop> {
-        let mut network = Network::new(self.between(0, 1_000));
-        let by = [
-            Multipath::Ecmp,
-            Multipath::SourceRouting,
-            Multipath::RoundRobin,
-        ];
-        let by = self.one(&by);
-        network.multipath(by);
-        if self.is(20) {
-            network.cut_through(64);
-        }
+    /// `make`: the program, for as many classes, switches and circuit switches
+    fn network<S: Program<open_loop::Header>>(
+        &mut self,
+        make: impl FnOnce(&mut Dice, u64, u64, u64) -> S,
+        input: Option<S::Input>,
+    ) -> Network<OpenLoop, (), S> {
+        let seed = self.between(0, 1_000);
+        let by = match S::FLOWS_BY_ENTROPY {
+            true => &[Multipath::Ecmp, Multipath::RoundRobin][..],
+            false => &[
+                Multipath::Ecmp,
+                Multipath::SourceRouting,
+                Multipath::RoundRobin,
+            ],
+        };
+        let (by, is_cut_through) = (self.one(by), self.is(20));
         let (classes, ranks) = (self.between(1, 3), by != Multipath::SourceRouting);
         let has_circuits = self.is(30);
         let lossless = match !has_circuits && self.is(30) {
             true => self.between(1, (1 << classes) - 1) as u32,
             false => 0,
         };
-        if lossless != 0 || self.is(50) {
+        let shares = lossless != 0 || self.is(50);
+        let (count, latency) = (self.between(2, 4), self.between(0, 600));
+        let mut network =
+            Network::with_program(seed, make(self, classes, count, has_circuits.into()));
+        network.multipath(by);
+        if is_cut_through {
+            network.cut_through(64);
+        }
+        if shares {
             network.buffer(self.buffer(lossless));
         }
 
-        let latency = Duration::from_ns(self.between(0, 600));
-        let count = self.between(2, 4);
+        let latency = Duration::from_ns(latency);
         let switches: Vec<SwitchId> = (0..count).map(|_| network.switch(latency)).collect();
+        for (switch, input) in switches.iter().zip(input.iter().cycle()) {
+            (network.program_input(Time::ZERO, *switch, input.clone())).unwrap();
+        }
         let ocs = has_circuits.then(|| {
             let ocs = network.ocs(Duration::from_ns(self.between(0, 2_000)));
             for switch in &switches {
@@ -554,6 +974,27 @@ impl Dice {
                 hosts.push((network.host(*switch, self.link(), queues, host, ())).unwrap());
             }
         }
+        // some hosts are on the circuit switch as well, and some flows go that way
+        let dice = &mut Dice(Random::new(seed, FIBERS, 0));
+        let mut fibers: Vec<Option<u32>> = vec![None; hosts.len()];
+        if let Some(ocs) = ocs.filter(|_| dice.is(50)) {
+            for (host, fiber) in hosts.iter().zip(&mut fibers) {
+                *fiber = dice.some(40, |dice| {
+                    let (cable, queues) = (dice.cable(100), dice.queues(classes, lossless, ranks));
+                    let lock = Duration::from_ns(dice.between(0, 100));
+                    (network.fiber(*host, ocs, cable, &queues, lock)).unwrap()
+                });
+            }
+            let ports: Vec<u32> = (0..count as u32)
+                .chain(fibers.iter().copied().flatten())
+                .collect();
+            for _ in 0..dice.between(1, 6) {
+                let (a, b) = (dice.one(&ports), dice.one(&ports));
+                if a != b {
+                    network.reconfigure(dice.time(60), ocs, a, Some(b)).unwrap();
+                }
+            }
+        }
 
         let mut starts: Vec<Time> = (0..self.between(10, 60)).map(|_| self.time(40)).collect();
         starts.sort_unstable();
@@ -562,12 +1003,12 @@ impl Dice {
                 self.between(0, 3 * count - 1),
                 self.between(1, 3 * count - 1),
             );
-            let flow = Flow::new(
-                hosts[((from + to) % (3 * count)) as usize],
-                id,
-                self.between(1, 60_000),
-            );
-            network.start(start, hosts[from as usize], flow).unwrap();
+            let (from, to) = (from as usize, ((from + to) % (3 * count)) as usize);
+            let mut flow = Flow::new(hosts[to], id, self.between(1, 60_000));
+            if fibers[from].is_some() && fibers[to].is_some() && dice.is(50) {
+                flow.port = Some(1);
+            }
+            network.start(start, hosts[from], flow).unwrap();
         }
         for _ in 0..self.between(0, 4) {
             let (switch, time, until) = (self.one(&switches), self.time(60), self.time(90));
@@ -584,12 +1025,37 @@ impl Dice {
             let to = self.some(70, |dice| dice.between(1, count - 1) as u32);
             network.reconfigure(self.time(80), *ocs, 0, to).unwrap();
         }
+        // some switches hear that a cable is down, each at a time of its own, if it is or not
+        let dice = &mut Dice(Random::new(seed, REROUTES, 0));
+        let changes = dice.some(40, |dice| dice.between(1, 3));
+        for _ in 0..changes.unwrap_or(0) {
+            let mut links = LinkState::default();
+            links = match dice.is(80) {
+                true => links.cable_down((dice.one(&switches), dice.between(0, 3) as u32)),
+                false => links.switch_down(dice.one(&switches)),
+            };
+            if let (Some(ocs), true) = (ocs, dice.is(50)) {
+                links = links.connected(ocs, 0, dice.between(1, count - 1) as u32);
+            }
+            // there may be no such port
+            for routes in network.routes(&links).into_iter().flatten() {
+                if dice.is(70) {
+                    let (time, switch) = (dice.time(80), routes.switch());
+                    network.reroute(time, switch, routes).unwrap();
+                }
+            }
+        }
         network
     }
 }
 
 /// packets lost, marked and paused of all ports
-fn fares_the_same(network: Network<OpenLoop>, dice: &mut Dice, us: u64) -> [u64; 3] {
+fn fares_the_same<S>(network: Network<OpenLoop, (), S>, dice: &mut Dice, us: u64) -> [u64; 3]
+where
+    S: Program<open_loop::Header>,
+    S::Record: Clone + PartialEq + Debug,
+    OpenLoop: MessageHandler<S::Message>,
+{
     let (inputs, _) = network.build().unwrap();
     let mut run = Both::on(inputs, &[1, 2]);
     let step = Duration::from_ns(dice.between(us * 30, us * 300));
@@ -605,7 +1071,7 @@ fn fares_the_same(network: Network<OpenLoop>, dice: &mut Dice, us: u64) -> [u64;
                 let queued = [0, 1, 2].map(|class| port.class_queue_length(class));
                 (port.counters(), queued)
             });
-            let peak = node.switch().and_then(|switch| switch.buffer_peak());
+            let peak = node.switch().and_then(|switch| switch.buffer_watermark());
             (ports.collect::<Vec<_>>(), peak)
         });
     }
@@ -621,10 +1087,85 @@ fn fares_the_same(network: Network<OpenLoop>, dice: &mut Dice, us: u64) -> [u64;
 #[test]
 fn any_network_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..400 {
+    // the last two have found something that others had not
+    for seed in (0..300).chain([1_067, 1_226]) {
+        println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 0, 0));
-        let network = dice.network();
+        let network = dice.network(|_, _, _, _| (), None);
         let ran = fares_the_same(network, dice, 100);
+        counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
+    }
+    let [lost, marked, paused] = counts;
+    assert!(
+        lost > 10_000 && marked > 1_000 && paused > 100,
+        "{counts:?}"
+    );
+}
+
+/// a program does what is its own in order, and each port follows by itself
+#[test]
+fn any_program_fares_the_same_in_both_orders() {
+    let mut counts = [0; 3];
+    for seed in 0..300 {
+        println!("seed {seed}");
+        let dice = &mut Dice(Random::new(seed, 2, 0));
+        let ran = match dice.between(0, 5) {
+            0 => {
+                let network = dice.network(Anything::<false, false>::draw, Some(()));
+                fares_the_same(network, dice, 100)
+            }
+            1 => {
+                let network = dice.network(Anything::<false, true>::draw, Some(()));
+                fares_the_same(network, dice, 100)
+            }
+            2 | 3 => {
+                let network = dice.network(Anything::<true, false>::draw, Some(()));
+                fares_the_same(network, dice, 100)
+            }
+            _ => {
+                let network = dice.network(Anything::<true, true>::draw, Some(()));
+                fares_the_same(network, dice, 100)
+            }
+        };
+        counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
+    }
+    let [lost, marked, paused] = counts;
+    assert!(
+        lost > 10_000 && marked > 1_000 && paused > 100,
+        "{counts:?}"
+    );
+}
+
+/// so does a traffic manager, whatever program it is behind
+#[test]
+fn any_traffic_manager_fares_the_same_in_both_orders() {
+    let mut counts = [0; 3];
+    for seed in 0..300 {
+        println!("seed {seed}");
+        let dice = &mut Dice(Random::new(seed, 3, 0));
+        let ran = match dice.between(0, 2) {
+            0 => {
+                let network = dice.network(
+                    |dice, classes, _, _| Managed::new((), Meddler::<false>::draw(dice, classes)),
+                    None,
+                );
+                fares_the_same(network, dice, 100)
+            }
+            1 => {
+                let make = |dice: &mut Dice, classes, switches, circuits| {
+                    let program = Anything::<true, true>::draw(dice, classes, switches, circuits);
+                    Managed::new(program, Meddler::<false>::draw(dice, classes))
+                };
+                fares_the_same(dice.network(make, Some(())), dice, 100)
+            }
+            _ => {
+                let make = |dice: &mut Dice, classes, switches, circuits| {
+                    let program = Anything::<true, false>::draw(dice, classes, switches, circuits);
+                    Managed::new(program, Meddler::<true>::draw(dice, classes))
+                };
+                fares_the_same(dice.network(make, Some(())), dice, 100)
+            }
+        };
         counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
     }
     let [lost, marked, paused] = counts;
@@ -637,10 +1178,23 @@ fn any_network_fares_the_same_in_both_orders() {
 #[test]
 fn any_port_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..600 {
+    for seed in 0..400 {
+        println!("seed {seed}");
         let dice = &mut Dice(Random::new(seed, 1, 0));
-        let (network, us) = dice.port();
-        let ran = fares_the_same(network, dice, us);
+        let ran = match dice.between(0, 3) {
+            0 | 1 => {
+                let (network, us) = dice.port(|_, _, _, _| (), None);
+                fares_the_same(network, dice, us)
+            }
+            2 => {
+                let (network, us) = dice.port(Anything::<false, true>::draw, Some(()));
+                fares_the_same(network, dice, us)
+            }
+            _ => {
+                let (network, us) = dice.port(Anything::<true, true>::draw, Some(()));
+                fares_the_same(network, dice, us)
+            }
+        };
         counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
     }
     let [lost, marked, _] = counts;

@@ -8,7 +8,7 @@ use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, Queue, RoundRobin, Speed};
 use crate::model::program::mmu::{Config, Sharing};
 use crate::model::roce::{self, dcqcn};
-use crate::model::tcp::{self, Recovery, Segment};
+use crate::model::tcp::{self, Header, Recovery};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -61,7 +61,7 @@ pub fn reverie<H>() -> Config<H> {
             gamma: 0.999,
             congested: 20_480,
         },
-        resume: 2_496,
+        xon_offset: 2_496,
         xon: 1_248,
     }
 }
@@ -76,8 +76,8 @@ pub fn sonic<H>() -> Config<H> {
 
 /// what the authors' program gives `unscheduled_alpha` under Reverie, and the paper does not
 /// mention: the first 100 packets of a TCP flow
-pub fn is_unscheduled(segment: &Segment) -> bool {
-    matches!(segment, Segment::Data { seq, .. } if *seq < 100_000)
+pub fn is_unscheduled(segment: &Header) -> bool {
+    matches!(segment, Header::Data { seq, .. } if *seq < 100_000)
 }
 
 /// RoCEv2 and its DCQCN

@@ -45,9 +45,9 @@ pub struct Progress {
 }
 
 /// of one flow. an algorithm with timers works out what they did when it is next asked
-pub trait RateControl: Clone {
+pub trait RateControl: Clone + Send {
     /// what a data packet collects on its way and its ACK brings back
-    type Telemetry: Clone + Hash + Default + TelemetryHeader;
+    type Telemetry: Clone + Hash + Default + Send + TelemetryHeader;
 
     /// what a data packet leaves with
     #[inline(always)]

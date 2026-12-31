@@ -1,27 +1,58 @@
 //! what crosses a link: a packet's description, not its bytes
 
+use super::NO_PORT;
 use super::cbfc::{CreditCounts, CreditUpdate};
 use super::port::WhileDown;
-use crate::kernel::Time;
+use crate::kernel::{Slot, Time};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU16;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 /// a packet switch, in the order they were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SwitchId(pub u32);
 
-/// a host, by the switch port it attaches to. the switch in the upper half
+/// a host, or the management port of an optical circuit switch, by the switch port it attaches
+/// to. or a switch itself. the switch in the upper half
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Address(u32);
 
+/// in place of the port, for the switch itself
+const OWN: u32 = 0xffff;
+
 impl Address {
-    /// panics for a switch or a port above 65,535. a `Network` has none
+    /// what is at the far end of a link, as the link-local addresses of IEEE 802.1 name it
+    pub(super) const LINK: Address = Address::link_local(OWN);
+
+    /// that of the link at `port` of the sender
+    pub(super) const fn link_local(port: u32) -> Address {
+        Address(OWN << 16 | port)
+    }
+
+    pub(super) const fn is_link_local(self) -> bool {
+        self.switch().0 == OWN
+    }
+
+    /// panics for a switch or a port above 65,534. a `Network` has none
     pub const fn new(switch: SwitchId, port: u32) -> Address {
         let SwitchId(switch) = switch;
-        assert!(switch | port <= 0xffff, "65,536 of them at most");
+        assert!(switch < OWN && port < OWN, "65,535 of them at most");
         Address(switch << 16 | port)
+    }
+
+    /// `switch` itself: its program gets what is sent there
+    pub const fn of(switch: SwitchId) -> Address {
+        let SwitchId(switch) = switch;
+        assert!(switch < OWN, "65,535 of them at most");
+        Address(switch << 16 | OWN)
+    }
+
+    /// of a switch itself
+    #[inline(always)]
+    pub(super) const fn is_own(self) -> bool {
+        self.port() == OWN
     }
 
     #[inline(always)]
@@ -94,22 +125,87 @@ pub struct Packet<H> {
     pub header: H,
 }
 
-/// a packet as links and queues have it: 20 bytes, beside a slot for its headers. that of a
-/// message with its time is then half a line of the cache
+/// what links carry of a packet and switches read of it: 20 bytes, and the shim of the switches'
+/// program. its headers stay where they are. as a message with its time that is half a line of the
+/// cache
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Descriptor {
+pub struct Fields<Shim = ()> {
     dst: Address,
     src: Address,
     entropy: u32,
     rank: u32,
     bytes: u16,
     state: State,
+    /// what one switch tells the next. a transport sees what `Program::signal` makes of it
+    pub shim: Shim,
+}
+
+/// a packet at the program of a switch: its `Fields`, where its headers are, and where it came in. a
+/// program sends, drops or consumes each once. a clone is for the copy of a run, and
+/// `Asic::replicate` makes another packet
+#[must_use]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Descriptor<Shim = ()> {
+    pub(super) fields: Fields<Shim>,
+    pub(super) headers: Slot,
+    /// a port, and the class it had there. `NOWHERE` for a packet of the switch's own
+    pub(super) from: (u32, u8),
+}
+
+pub(super) const NOWHERE: (u32, u8) = (NO_PORT, 0);
+
+impl<G> Descriptor<G> {
+    /// the port that it came in at. none for a packet that the switch made
+    #[inline(always)]
+    pub fn ingress_port(&self) -> Option<u32> {
+        self.ingress().map(|(port, _)| port)
+    }
+
+    #[inline(always)]
+    pub(super) fn ingress(&self) -> Option<(u32, u8)> {
+        Some(self.from).filter(|from| *from != NOWHERE)
+    }
+}
+
+/// a packet in a queue
+#[derive(Clone, Debug)]
+pub(super) struct Queued<Shim> {
+    pub fields: Fields<Shim>,
+    pub headers: Slot,
+}
+
+impl<G> Deref for Queued<G> {
+    type Target = Fields<G>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Fields<G> {
+        &self.fields
+    }
+}
+
+impl<G> Deref for Descriptor<G> {
+    type Target = Fields<G>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Fields<G> {
+        &self.fields
+    }
+}
+
+impl<G> DerefMut for Descriptor<G> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Fields<G> {
+        &mut self.fields
+    }
 }
 
 /// from the lowest bit on: 5 for the class, 2 for ECN, 2 for trimming, and 7 for the TTL,
 /// which is not 0
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct State(NonZeroU16);
+
+/// in place of ECN, of what is not of a transport
+const MESSAGE: u16 = 3;
 
 const ECN: u32 = 5;
 const TRIM: u32 = 7;
@@ -136,7 +232,7 @@ impl State {
     }
 }
 
-impl Descriptor {
+impl<G> Fields<G> {
     #[inline(always)]
     pub fn dst(&self) -> Address {
         self.dst
@@ -153,17 +249,34 @@ impl Descriptor {
     }
 
     #[inline(always)]
+    pub fn set_bytes(&mut self, bytes: u32) {
+        self.bytes = u16::try_from(bytes).expect("a packet has 65,535 bytes at most");
+    }
+
+    #[inline(always)]
     pub fn class(&self) -> u8 {
         (self.state.0.get() & 0x1f) as u8
     }
 
     #[inline(always)]
+    pub fn set_class(&mut self, class: u8) {
+        assert!(class < 1 << ECN, "a class below 32");
+        self.state = self.state.with(0x1f, class.into());
+    }
+
+    #[inline(always)]
     pub fn ecn(&self) -> Ecn {
         match self.state.0.get() >> ECN & 3 {
-            0 => Ecn::NotEct,
             1 => Ecn::Ect,
-            _ => Ecn::Ce,
+            2 => Ecn::Ce,
+            _ => Ecn::NotEct,
         }
+    }
+
+    /// it has a `Program::Message` or a command to a circuit switch, and no transport header
+    #[inline(always)]
+    pub fn is_message(&self) -> bool {
+        self.state.0.get() >> ECN & 3 == MESSAGE
     }
 
     #[inline(always)]
@@ -182,22 +295,31 @@ impl Descriptor {
     }
 
     #[inline(always)]
-    pub(super) fn rank(&self) -> u32 {
+    pub fn rank(&self) -> u32 {
         self.rank
     }
 
+    /// entropy value: what switches hash for ECMP
     #[inline(always)]
-    pub(super) fn entropy(&mut self) -> &mut u32 {
+    pub fn entropy(&self) -> u32 {
+        self.entropy
+    }
+
+    #[inline(always)]
+    pub fn entropy_mut(&mut self) -> &mut u32 {
         &mut self.entropy
     }
 
     /// what a queue by rank tells flows apart by
-    pub(super) fn flow(&self) -> impl PartialEq + use<> {
+    pub(super) fn flow(&self) -> (Address, Address, u32) {
         (self.src, self.dst, self.entropy)
     }
 
-    pub(super) fn mark(&mut self) {
-        self.state = self.state.with(3 << ECN, (Ecn::Ce as u16) << ECN);
+    /// ECN CE. what is not ECN-capable stays as it is
+    pub fn mark(&mut self) {
+        if self.ecn() == Ecn::Ect {
+            self.state = self.state.with(3 << ECN, (Ecn::Ce as u16) << ECN);
+        }
     }
 
     /// to `bytes` at most, in `class` from here on
@@ -240,33 +362,46 @@ impl Descriptor {
     }
 }
 
-/// that of the packet
-impl Hash for Descriptor {
-    fn hash<S: Hasher>(&self, state: &mut S) {
-        self.with(()).hash(state);
-    }
-}
-
-/// the headers of a packet on a link
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Headers<H, G, M> {
-    /// `shim`: of the switches' program, which writes there what one switch tells the next. a
-    /// transport sees what `Program::signal` makes of it
-    Transport { header: H, shim: G },
-    /// of a message from the program at one end of the link to what is at the other
-    Message(M),
-    /// of a command to an optical circuit switch
-    Connect(Connections),
-}
-
-impl<H, G, M> Headers<H, G, M> {
-    /// the transport's header, and the shim. none for a message
-    pub fn transport(&mut self) -> Option<(&mut H, &mut G)> {
-        match self {
-            Headers::Transport { header, shim } => Some((header, shim)),
-            _ => None,
+impl Fields {
+    #[inline(always)]
+    pub(super) fn with_shim<G>(self, shim: G) -> Fields<G> {
+        let Fields {
+            dst,
+            src,
+            entropy,
+            rank,
+            bytes,
+            state,
+            shim: (),
+        } = self;
+        Fields {
+            dst,
+            src,
+            entropy,
+            rank,
+            bytes,
+            state,
+            shim,
         }
     }
+}
+
+/// that of the packet, and the shim
+impl<G: Hash> Hash for Fields<G> {
+    fn hash<S: Hasher>(&self, state: &mut S) {
+        self.with(()).hash(state);
+        self.shim.hash(state);
+    }
+}
+
+/// what a packet has beside its `Fields`
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Headers<H, M> {
+    Transport(H),
+    /// `Program::Message`
+    Message(M),
+    /// a command to an optical circuit switch
+    Connect(Connections),
 }
 
 impl<H> Packet<H> {
@@ -306,23 +441,18 @@ impl<H> Packet<H> {
 
     /// what links and queues have of it, and its header
     #[inline(always)]
-    pub(super) fn split(self) -> (Descriptor, H) {
+    pub(super) fn split(self) -> (Fields, H) {
         let state = State::new(self.class, self.ecn, self.trim, self.ttl);
-        let descriptor = Descriptor {
+        let fields = Fields {
             dst: self.dst,
             src: self.src,
             entropy: self.entropy,
             rank: self.rank,
             bytes: u16::try_from(self.bytes).expect("a packet has 65,535 bytes at most"),
             state: state.expect("a class below 32 and a TTL from 1 to 127"),
+            shim: (),
         };
-        (descriptor, self.header)
-    }
-
-    /// the packet as switches see it, before any has
-    #[inline(always)]
-    pub(super) fn seal<G, M>(self, shim: G) -> Packet<Headers<H, G, M>> {
-        self.map(|header| Headers::Transport { header, shim })
+        (fields, self.header)
     }
 
     /// the same packet with what `change` makes of its header
@@ -355,11 +485,22 @@ impl<H> Packet<H> {
     }
 }
 
+impl<H, M> Packet<Headers<H, M>> {
+    /// `split`, where what is not of a transport is a message
+    pub(super) fn describe(self) -> (Fields, Headers<H, M>) {
+        let (mut fields, headers) = self.split();
+        if !matches!(headers, Headers::Transport(_)) {
+            fields.state = fields.state.with(3 << ECN, MESSAGE << ECN);
+        }
+        (fields, headers)
+    }
+}
+
 /// what a link carries
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Frame {
+pub enum Frame<Shim = ()> {
     /// its `Headers` are in the store of the run
-    Packet(Descriptor),
+    Packet(Fields<Shim>),
     Control(Control),
 }
 
@@ -377,27 +518,41 @@ pub enum Control {
     Credits(CreditUpdate, CreditCounts),
     /// from an optical circuit switch: light is gone from this link, and is back at `until`.
     /// what a port does with its packets meanwhile goes with it
-    LossOfSignal { until: Halves, packets: WhileDown },
+    LossOfSignal {
+        until: PackedTime,
+        packets: WhileDown,
+    },
 }
 
 /// a time in 2 words of 4 bytes, for a frame without gaps
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Halves(u32, u32);
+pub struct PackedTime(u32, u32);
 
-impl From<Time> for Halves {
-    fn from(time: Time) -> Halves {
-        Halves((time.as_ps() >> u32::BITS) as u32, time.as_ps() as u32)
+impl From<Time> for PackedTime {
+    fn from(time: Time) -> PackedTime {
+        PackedTime((time.as_ps() >> u32::BITS) as u32, time.as_ps() as u32)
     }
 }
 
-impl From<Halves> for Time {
-    fn from(Halves(high, low): Halves) -> Time {
+impl From<PackedTime> for Time {
+    fn from(PackedTime(high, low): PackedTime) -> Time {
         Time::from_ps(u64::from(high) << u32::BITS | u64::from(low))
     }
 }
 
 // with its time, its slot and its edge half a line of the cache
 const _: () = assert!(size_of::<Frame>() == 20);
+
+impl<H, M> Headers<H, M> {
+    /// none for a message
+    #[inline(always)]
+    pub(super) fn transport(&mut self) -> Option<&mut H> {
+        match self {
+            Headers::Transport(header) => Some(header),
+            _ => None,
+        }
+    }
+}
 
 /// ports of an optical circuit switch, each with the one to connect it to, or nothing. all
 /// at once
@@ -406,7 +561,7 @@ pub type Connections = Arc<[(u32, Option<u32>)]>;
 /// bytes of a pause frame, of a CC_Update, and of a command without its connections
 pub(super) const CONTROL: u32 = 64;
 
-impl Frame {
+impl<G> Frame<G> {
     pub fn bytes(&self) -> u32 {
         match self {
             Frame::Packet(packet) => packet.bytes(),
@@ -417,10 +572,10 @@ impl Frame {
     }
 }
 
-impl<H: Hash, G: Hash, M: Hash> Hash for Headers<H, G, M> {
+impl<H: Hash, M: Hash> Hash for Headers<H, M> {
     fn hash<S: Hasher>(&self, state: &mut S) {
         match self {
-            Headers::Transport { header, shim } => (header, shim).hash(state),
+            Headers::Transport(header) => header.hash(state),
             Headers::Message(message) => (u64::MAX, message).hash(state),
             Headers::Connect(connections) => (u64::MAX - 1, connections).hash(state),
         }
@@ -432,8 +587,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_descriptor_has_all_of_a_packet() {
-        let (dst, src) = ((65_535, 65_535), (0, 1));
+    fn fields_have_all_of_a_packet() {
+        let (dst, src) = ((65_534, 65_534), (0, 1));
         let [dst, src] = [dst, src].map(|(switch, port)| Address::new(SwitchId(switch), port));
         for class in [0, 1, 31] {
             for ecn in [Ecn::NotEct, Ecn::Ect, Ecn::Ce] {
@@ -453,34 +608,62 @@ mod tests {
                             ttl,
                             ..Packet::new(dst, src, 65_535, ())
                         };
-                        let (mut descriptor, ()) = packet.split();
-                        assert_eq!(descriptor.with(()), packet);
-                        descriptor.mark();
-                        descriptor.cut(64, 3, Trim::Trimmed);
+                        let (mut fields, ()) = packet.split();
+                        assert_eq!(fields.with(()), packet);
+                        fields.mark();
+                        fields.cut(64, 3, Trim::Trimmed);
                         let cut = Packet {
                             bytes: 64,
                             class: 3,
-                            ecn: Ecn::Ce,
+                            ecn: if ecn == Ecn::Ect { Ecn::Ce } else { ecn },
                             trim: Trim::Trimmed,
                             ..packet
                         };
-                        assert_eq!(descriptor.with(()), cut);
-                        assert_eq!(descriptor.goes_on(), ttl > 1);
+                        assert_eq!(fields.with(()), cut);
+                        assert_eq!(fields.goes_on(), ttl > 1);
                         if ttl > 1 {
                             assert_eq!(
-                                descriptor.with(()),
+                                fields.with(()),
                                 Packet {
                                     ttl: ttl - 1,
                                     ..cut
                                 }
                             );
-                            descriptor.stays();
+                            fields.stays();
                         }
-                        assert_eq!(descriptor.with(()), cut);
+                        assert_eq!(fields.with(()), cut);
                     }
                 }
             }
         }
+    }
+
+    /// a store has places of 32 bytes for headers, 2 to a line of the cache
+    #[test]
+    fn headers_take_as_few_places_as_they_can() {
+        use crate::model::tcp::Algorithm;
+        use crate::model::*;
+        use std::convert::Infallible;
+        fn places<T: Transport>() -> usize {
+            size_of::<Option<Headers<T::Header, Infallible>>>().div_ceil(32)
+        }
+        assert_eq!(
+            [places::<OpenLoop>(), places::<Ndp>(), places::<Tcp>()],
+            [1; 3]
+        );
+        let two = [
+            places::<Uet>(),
+            places::<Roce<roce::dcqcn::Dcqcn>>(),
+            places::<Mptcp<Algorithm>>(),
+            places::<Homa>(),
+            places::<Phost>(),
+            places::<Dcpim>(),
+            places::<ExpressPass>(),
+            places::<Fastpass>(),
+            places::<RotorLb>(),
+            places::<Negotiator>(),
+        ];
+        assert_eq!(two, [2; 10]);
     }
 
     #[test]

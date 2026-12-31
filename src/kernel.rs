@@ -1,15 +1,15 @@
 //! orders and delivers events. knows no protocol: see docs/design.md
 
 mod bounds;
+mod bulk;
 mod calendar;
-mod cells;
 mod checksum;
 mod edges;
 mod error;
 mod handler;
 mod inbox;
 mod inputs;
-mod many;
+mod mailboxes;
 mod node;
 mod parallel;
 mod plan;
@@ -23,8 +23,8 @@ mod wheel;
 
 pub use checksum::Checksum;
 pub use error::{InputError, Rule, Violation};
-pub use handler::{Effects, EffectsOf, Events, Handler, handle};
-pub use inbox::{Delivery, Due, Group, InOrder, Inbox, Origin, Place, Sort};
+pub use handler::{Effects, EffectsOf, Handler, HandlerNode, handle};
+pub use inbox::{Bucket, Delivery, Group, Groups, Inbox, Key, Origin, Place, SortedGroup};
 pub use inputs::Inputs;
 pub use node::{InEdge, InboxOf, Node, NodeId, OutEdge, Outbox, OutboxOf, Part};
 pub use parallel::Parallel;

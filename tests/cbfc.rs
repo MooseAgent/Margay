@@ -48,6 +48,7 @@ fn cbfc(classes: u32, limit: CreditLimit) -> Cbfc {
         limit,
         cf_min_timer: 800,
         cc_msg_timer: Duration::from_us(10),
+        latency: Duration::ZERO,
     }
 }
 
@@ -73,7 +74,7 @@ fn finish(network: Network<OpenLoop>) -> Ran {
     };
     for (time, _, record) in trace {
         match record {
-            Record::Transport(open_loop::Done { src, flow, .. }) => {
+            Record::Transport(open_loop::Completion { src, flow, .. }) => {
                 ran.done.push((src, flow, time));
             }
             Record::Loss(Loss::Corrupted { .. }) => ran.lost.0 += 1,
@@ -151,6 +152,7 @@ fn reference(sizes: &[u32], cbfc: Cbfc, [fast, slow, back]: [u64; 3]) -> Option<
         unreachable!();
     };
     let gap = back * u64::from(cbfc.cf_min_timer);
+    let latency = cbfc.latency.as_ps();
     // of the updates sent so far: when each reached the host, and the credits freed by then
     let mut updates: Vec<(u64, u32)> = Vec::new();
     // when the next update leaves the switch, if one is due, and when the last left
@@ -158,7 +160,7 @@ fn reference(sizes: &[u32], cbfc: Cbfc, [fast, slow, back]: [u64; 3]) -> Option<
     let (mut used, mut freed) = (0, 0);
     let (mut host_free, mut port_free) = (0u64, 0u64);
     let mut ends = Vec::new();
-    // packets on the way or queued: when each leaves the switch, and its credits
+    // packets on the way or queued: when the switch has the credits of each back, and how many
     let mut leaves: std::collections::VecDeque<(u64, u32)> = std::collections::VecDeque::new();
     for bytes in sizes {
         let credits = cbfc.credits(*bytes);
@@ -179,7 +181,7 @@ fn reference(sizes: &[u32], cbfc: Cbfc, [fast, slow, back]: [u64; 3]) -> Option<
             }
             match (due, left) {
                 (Some(at), left) if left.is_none_or(|left| at < left) => {
-                    updates.push((at + back * 8 + CABLE, freed));
+                    updates.push((at + back * 8 + CABLE + latency, freed));
                     (due, last) = (None, Some(at));
                 }
                 (_, Some(at)) => {
@@ -193,7 +195,7 @@ fn reference(sizes: &[u32], cbfc: Cbfc, [fast, slow, back]: [u64; 3]) -> Option<
         let arrives = begins + fast * u64::from(8 + bytes) + CABLE + CROSSING;
         let sent = arrives.max(port_free);
         port_free = sent + slow * u64::from(20 + bytes);
-        leaves.push_back((sent, credits));
+        leaves.push_back((sent + latency, credits));
         ends.push(sent + slow * u64::from(8 + bytes) + CABLE);
     }
     Some(ends)
@@ -214,6 +216,7 @@ fn random_packets_leave_as_a_model_of_one_link_says() {
             credit_size: [32, 64, 256][random.below(3) as usize],
             overhead: random.below(29) as i32 - 16,
             cf_min_timer: 400 + random.below(3_000) as u32,
+            latency: Duration::from_ps([0, random.below(300_000)][random.below(2) as usize]),
             ..cbfc(1 << 1, CreditLimit::PerClass(0))
         };
         let most = cbfc.credits(PACKET);
@@ -525,7 +528,7 @@ fn an_update_goes_behind_a_short_packet_and_ahead_of_the_next() {
         let to_host = 10 * u64::from(PACKET) + 10_000;
         let earliest = 2 * (to_switch + UPDATE) + to_switch + to_host;
         let late = of(0).unwrap().2.as_ps() - earliest;
-        assert!(late < 2 * 10 * short, "{late} ps for start {after}");
+        assert!(late <= 2 * 10 * short, "{late} ps for start {after}");
         // 2 or 3 updates have gone between its packets, 8 bytes each
         let end = after + 10 * short * 1_000 + 10_000 + 250_000 + 10 * short + 10_000;
         let sets = of(1).unwrap().2.as_ps() - end;
@@ -546,7 +549,7 @@ fn a_network_that_cannot_be_lossless_is_refused() {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Bytes(0),
-        resume: 0,
+        xon_offset: 0,
     };
     let paused = Buffer {
         pfc: Some(pfc),

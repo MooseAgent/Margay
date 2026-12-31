@@ -9,8 +9,9 @@
 //! simplified: an RTS or an ACK that is lost is not sent again. in the simulator of the authors
 //! nothing does
 
+use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use super::random::Random;
@@ -53,9 +54,9 @@ pub struct Config {
 /// header of a dcPIM packet
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Segment {
+pub enum Header {
     /// the sender has this flow
-    Rts(Announced),
+    Rts(Rts),
     /// a receiver asks a sender for channels
     Request(Offer),
     /// a sender grants them
@@ -73,22 +74,19 @@ pub enum Segment {
         void: Time,
     },
     /// a packet for token `number`
-    Data {
-        flow: Announced,
-        number: u32,
-        packet: u32,
-    },
+    Data { flow: Rts, number: u32, packet: u32 },
     /// all of the flow has arrived
     Ack { flow: u32 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub struct Announced {
+pub struct Rts {
     pub src: HostId,
-    /// `Flow::id`, and `Flow::size`
+    /// `Flow::id`, `Flow::size` and `Flow::tag`
     pub id: u32,
     pub size: u64,
+    pub tag: u64,
     /// when it was started
     pub began: Time,
 }
@@ -109,7 +107,7 @@ pub struct Offer {
 /// written by the sender of a flow when its ACK comes
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
-pub struct Done {
+pub struct Completion {
     pub flow: u32,
     pub dst: HostId,
     pub size: u64,
@@ -257,7 +255,7 @@ impl Dcpim {
         &mut self,
         dst: Address,
         (bytes, class): (u32, u8),
-        header: Segment,
+        header: Header,
         nic: &mut N,
     ) {
         self.sent = self.sent.wrapping_add(1);
@@ -269,7 +267,7 @@ impl Dcpim {
         nic.send(0, packet);
     }
 
-    fn control<N: Nic<Dcpim>>(&mut self, dst: Address, header: Segment, nic: &mut N) {
+    fn control<N: Nic<Dcpim>>(&mut self, dst: Address, header: Header, nic: &mut N) {
         self.packet(dst, (self.config.control_size, 0), header, nic);
     }
 
@@ -289,13 +287,14 @@ impl Dcpim {
             } = *sending;
             let mss = u64::from(self.config.mss);
             let payload = (flow.size - u64::from(packet) * mss).min(mss) as u32;
-            let flow = Announced {
+            let flow = Rts {
                 src: nic.host(),
                 id,
                 size: flow.size,
+                tag: flow.tag,
                 began,
             };
-            let data = Segment::Data {
+            let data = Header::Data {
                 flow,
                 number,
                 packet,
@@ -309,7 +308,7 @@ impl Dcpim {
     }
 
     /// the receiver of a flow hears of it
-    fn announce<N: Nic<Dcpim>>(&mut self, from: Address, flow: Announced, nic: &mut N) {
+    fn announce<N: Nic<Dcpim>>(&mut self, from: Address, flow: Rts, nic: &mut N) {
         let Config {
             short,
             slot,
@@ -404,7 +403,7 @@ impl Dcpim {
         let grants = std::mem::take(&mut self.grants);
         let taken: u32 = self.next_matched.iter().map(|sender| sender.channels).sum();
         for (to, offer) in self.choose(grants, round, self.config.channels - taken) {
-            let accept = Segment::Accept {
+            let accept = Header::Accept {
                 matching: round / self.config.rounds,
                 channels: offer.channels,
             };
@@ -467,7 +466,7 @@ impl Dcpim {
             let flow = &self.receiving[&(src, id)];
             let needs = u64::from(flow.left).div_ceil(each.max(1)) as u32;
             if needs > has {
-                let request = Segment::Request(Offer {
+                let request = Header::Request(Offer {
                     from: nic.host(),
                     round,
                     channels: (needs - has).min(channels - taken),
@@ -487,7 +486,7 @@ impl Dcpim {
         let free = self.config.channels.saturating_sub(self.accepted);
         for (to, offer) in self.choose(requests, round, free) {
             let from = nic.host();
-            self.control(to, Segment::Grant(Offer { from, ..offer }), nic);
+            self.control(to, Header::Grant(Offer { from, ..offer }), nic);
         }
     }
 
@@ -518,7 +517,7 @@ impl Dcpim {
             flow.used = flow.tokens + 1 - window;
         }
         let packet = flow.arrived.missing(flow.next, flow.packets);
-        let token = Segment::Token {
+        let token = Header::Token {
             flow: id,
             number: flow.tokens,
             packet,
@@ -556,7 +555,7 @@ impl Dcpim {
     fn arrive<N: Nic<Dcpim>>(
         &mut self,
         from: Address,
-        flow: Announced,
+        flow: Rts,
         (number, packet): (u32, u32),
         nic: &mut N,
     ) {
@@ -579,8 +578,8 @@ impl Dcpim {
                     self.complete.insert(key);
                 }
                 self.receiving.remove(&key);
-                self.control(from, Segment::Ack { flow: flow.id }, nic);
-                return nic.received(flow.src, flow.id);
+                self.control(from, Header::Ack { flow: flow.id }, nic);
+                return nic.received(ReceivedFlow::new(flow.src, flow.id, flow.tag));
             }
             self.waiting.insert(order(left - 1));
         }
@@ -591,13 +590,12 @@ impl Dcpim {
 }
 
 impl Transport for Dcpim {
-    type Header = Segment;
+    type Header = Header;
     type Timer = Timer;
-    type Record = Done;
+    type Record = Completion;
 
     fn start<N: Nic<Dcpim>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let (began, packets) = (nic.now(), flow.packets(self.config.mss));
         let sending = Sending {
             flow,
@@ -610,20 +608,21 @@ impl Transport for Dcpim {
             let token = |packet| (1, packets, flow.id, packet, packet, Time::MAX);
             self.tokens.extend((0..packets).map(token));
         }
-        let rts = Segment::Rts(Announced {
+        let rts = Header::Rts(Rts {
             src: nic.host(),
             id: flow.id,
             size: flow.size,
+            tag: flow.tag,
             began,
         });
         self.control(dst, rts, nic);
         self.send(nic);
     }
 
-    fn receive<N: Nic<Dcpim>>(&mut self, _: u32, packet: Packet<Segment>, nic: &mut N) {
+    fn receive<N: Nic<Dcpim>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
         let (from, now) = (packet.src, nic.now());
         match packet.header {
-            Segment::Rts(flow) => {
+            Header::Rts(flow) => {
                 let key = (flow.src, flow.id);
                 if self.complete.contains(&key) {
                     return;
@@ -633,7 +632,7 @@ impl Transport for Dcpim {
                 }
                 self.receiving.get_mut(&key).expect("it is there").announced = true;
             }
-            Segment::Request(offer) => {
+            Header::Request(offer) => {
                 let matching = offer.round / self.config.rounds;
                 if matching > self.matching {
                     (self.matching, self.accepted) = (matching, 0);
@@ -649,17 +648,17 @@ impl Transport for Dcpim {
                     }
                 }
             }
-            Segment::Grant(offer) => {
+            Header::Grant(offer) => {
                 if offer.round == self.round_at(now) {
                     self.grants.push((from, offer));
                 }
             }
-            Segment::Accept { matching, channels } => {
+            Header::Accept { matching, channels } => {
                 if matching == self.matching {
                     self.accepted += channels;
                 }
             }
-            Segment::Token {
+            Header::Token {
                 flow,
                 number,
                 packet,
@@ -671,14 +670,14 @@ impl Transport for Dcpim {
                     self.send(nic);
                 }
             }
-            Segment::Data {
+            Header::Data {
                 flow,
                 number,
                 packet,
             } => self.arrive(from, flow, (number, packet), nic),
-            Segment::Ack { flow } => {
+            Header::Ack { flow } => {
                 if let Some(Sending { flow, began, .. }) = self.sending.remove(&flow) {
-                    let done = Done {
+                    let done = Completion {
                         flow: flow.id,
                         dst: flow.dst,
                         size: flow.size,

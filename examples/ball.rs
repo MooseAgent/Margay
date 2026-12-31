@@ -1,7 +1,7 @@
 //! two nodes pass a ball over 2 m of cable
 
 use margay::kernel::{
-    Delivery, Duration, EffectsOf, Events, Handler, Inputs, OutEdge, Sequential, Time,
+    Delivery, Duration, EffectsOf, Handler, HandlerNode, Inputs, OutEdge, Sequential, Time,
 };
 use std::convert::Infallible;
 use std::error::Error;
@@ -46,8 +46,8 @@ impl Handler for Player {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut inputs = Inputs::new();
-    let a = inputs.node(Events::new(Player { passes_left: 2 }))?;
-    let b = inputs.node(Events::new(Player { passes_left: 1 }))?;
+    let a = inputs.node(HandlerNode::new(Player { passes_left: 2 }))?;
+    let b = inputs.node(HandlerNode::new(Player { passes_left: 1 }))?;
     inputs.edge(a, b, CABLE)?;
     inputs.edge(b, a, CABLE)?;
     inputs.event(Time::ZERO, a, Ball)?;

@@ -3,7 +3,7 @@
 use super::port::{Queue, RoundRobin};
 
 #[derive(Clone)]
-pub(super) struct Turns {
+pub(super) struct Drr {
     first: usize,
     /// `first` and the classes after it: what each sends in a turn, and its deficit, in bytes
     /// or in packets
@@ -32,9 +32,9 @@ impl RoundRobin {
     }
 }
 
-impl Turns {
+impl Drr {
     /// `None` if no class takes turns
-    pub(super) fn new(queues: &[Queue]) -> Option<Turns> {
+    pub(super) fn new(queues: &[Queue]) -> Option<Drr> {
         let first = (queues.iter()).position(|queue| queue.round_robin.is_some())?;
         let turns = queues[first..].iter().map_while(|queue| queue.round_robin);
         let mut classes: Box<[_]> = turns.map(|turn| (turn, 0)).collect();
@@ -48,7 +48,7 @@ impl Turns {
             "a class with a quantum of 0 never sends"
         );
         classes[0].1 = classes[0].0.quantum();
-        Some(Turns {
+        Some(Drr {
             first,
             classes,
             turn: 0,
@@ -99,13 +99,13 @@ mod tests {
     use crate::model::Random;
 
     /// no turns for a class with a quantum of 0
-    fn turns(quanta: &[u32]) -> Turns {
+    fn drr(quanta: &[u32]) -> Drr {
         let queue = |quantum: &u32| Queue {
             round_robin: (*quantum > 0).then_some(RoundRobin::Deficit(*quantum)),
             ..Queue::new(1)
         };
         let queues: Vec<Queue> = quanta.iter().map(queue).collect();
-        Turns::new(&queues).expect("some have a quantum")
+        Drr::new(&queues).expect("some have a quantum")
     }
 
     /// the bound of the paper: while both have packets, what two classes have sent in units of
@@ -114,12 +114,12 @@ mod tests {
     fn classes_send_by_their_quanta_whatever_their_packets() {
         const MAX: u32 = 9_000;
         let quanta = [0, 20_000, 1_000, 5_000];
-        let (mut turns, mut dice) = (turns(&quanta), Random::new(1, 0, 0));
+        let (mut drr, mut dice) = (drr(&quanta), Random::new(1, 0, 0));
         let mut size = || 64 + dice.below(u64::from(MAX) - 63) as u32;
         let mut next = [(); 4].map(|()| size());
         let mut sent = [0u64; 4];
         for _ in 0..10_000 {
-            let class = turns.pick(0b1110, |class| next[class]);
+            let class = drr.pick(0b1110, |class| next[class]);
             sent[class] += u64::from(next[class]);
             next[class] = size();
             for (a, b) in [(1, 2), (1, 3), (2, 3)] {
@@ -133,11 +133,11 @@ mod tests {
 
     #[test]
     fn a_class_that_cannot_send_saves_nothing() {
-        let mut turns = turns(&[1_000, 1_000]);
+        let mut drr = drr(&[1_000, 1_000]);
         for _ in 0..50 {
-            assert_eq!(turns.pick(0b10, |_| 1_000), 1);
+            assert_eq!(drr.pick(0b10, |_| 1_000), 1);
         }
-        let both = [(); 6].map(|()| turns.pick(0b11, |_| 1_000));
+        let both = [(); 6].map(|()| drr.pick(0b11, |_| 1_000));
         assert_eq!(both, [0, 1, 0, 1, 0, 1]);
     }
 
@@ -153,17 +153,17 @@ mod tests {
             queue(RoundRobin::Packet),
             queue(RoundRobin::Deficit(2_000)),
         ];
-        let mut turns = Turns::new(&queues).expect("all take turns");
+        let mut drr = Drr::new(&queues).expect("all take turns");
         let sizes = [60, 9_000, 1_000];
-        let sent = [(); 8].map(|()| turns.pick(0b111, |class| sizes[class]));
+        let sent = [(); 8].map(|()| drr.pick(0b111, |class| sizes[class]));
         assert_eq!(sent, [0, 1, 2, 2, 0, 1, 2, 2]);
     }
 
     /// a turn that goes from class to class, and adds the quantum of each
-    fn by_steps(turns: &mut Turns, next: impl Fn(usize) -> Option<u32>) -> usize {
+    fn by_steps(drr: &mut Drr, next: impl Fn(usize) -> Option<u32>) -> usize {
         loop {
-            let class = turns.first + turns.turn as usize;
-            let (turn, deficit) = &mut turns.classes[turns.turn as usize];
+            let class = drr.first + drr.turn as usize;
+            let (turn, deficit) = &mut drr.classes[drr.turn as usize];
             match next(class).map(|bytes| turn.cost(bytes)) {
                 Some(cost) if cost <= *deficit => {
                     *deficit -= cost;
@@ -172,8 +172,8 @@ mod tests {
                 Some(_) => {}
                 None => *deficit = 0,
             }
-            turns.turn = (turns.turn + 1) % turns.classes.len() as u32;
-            let (turn, deficit) = &mut turns.classes[turns.turn as usize];
+            drr.turn = (drr.turn + 1) % drr.classes.len() as u32;
+            let (turn, deficit) = &mut drr.classes[drr.turn as usize];
             *deficit = deficit.saturating_add(turn.quantum());
         }
     }
@@ -192,8 +192,8 @@ mod tests {
                     ..Queue::new(1)
                 })
                 .collect();
-            let mut turns = Turns::new(&queues).expect("all but the first take turns");
-            let mut steps = turns.clone();
+            let mut drr = Drr::new(&queues).expect("all but the first take turns");
+            let mut steps = drr.clone();
             for _ in 0..5_000 {
                 // few or many are ready
                 let few = dice.below(1 << 32) as u32 & dice.below(1 << 32) as u32;
@@ -206,7 +206,7 @@ mod tests {
                 }
                 let bytes = 1 + dice.below(9_000) as u32;
                 let next = |class: usize| bytes / (1 + class as u32) + 1;
-                let class = turns.pick(ready, next);
+                let class = drr.pick(ready, next);
                 let is_ready = |class: usize| (ready >> class & 1 != 0).then(|| next(class));
                 assert_eq!(class, by_steps(&mut steps, is_ready));
             }
@@ -216,6 +216,6 @@ mod tests {
     #[test]
     #[should_panic = "next to each other"]
     fn classes_that_take_turns_are_neighbours() {
-        turns(&[1_000, 0, 1_000]);
+        drr(&[1_000, 0, 1_000]);
     }
 }

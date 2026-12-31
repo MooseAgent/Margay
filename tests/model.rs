@@ -7,9 +7,9 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Device, FatTree, Flow, HostId, Link, Loss, LossModel, MarkAt, Marking, Network,
-    NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed, SwitchId, Trimming, cable,
-    open_loop,
+    Address, Device, FatTree, Flow, HostId, Link, LinkState, Loss, LossModel, MarkAt, Marking,
+    Network, NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed, SwitchId,
+    Trimming, cable, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -47,7 +47,7 @@ fn burst(spray: bool) -> OpenLoop {
     OpenLoop::new(open_loop::Config { spray, ..OPEN_LOOP })
 }
 
-type Trace = Vec<(Time, NodeId, Record<open_loop::Done>)>;
+type Trace = Vec<(Time, NodeId, Record<open_loop::Completion>)>;
 
 struct Ran {
     run: Both<Device<OpenLoop>>,
@@ -79,10 +79,11 @@ impl Ran {
 
     /// flows that have arrived: when, from where, their ids and FCTs
     fn received(&self) -> Vec<(Time, HostId, u32, Duration)> {
-        let received = |(time, _, record): &(Time, NodeId, Record<open_loop::Done>)| match record {
-            Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
-            _ => None,
-        };
+        let received =
+            |(time, _, record): &(Time, NodeId, Record<open_loop::Completion>)| match record {
+                Record::Transport(done) => Some((*time, done.src, done.flow, done.fct)),
+                _ => None,
+            };
         self.trace.iter().filter_map(received).collect()
     }
 
@@ -622,13 +623,15 @@ fn a_network_repeats_and_its_seed_counts() {
     };
     assert_eq!(checksum(5), checksum(5));
     assert_ne!(checksum(5), checksum(6));
-    assert_eq!(checksum(5).to_string(), "2a378ab747e14eef");
+    assert_eq!(checksum(5).to_string(), "6a2bbaba170f53ec");
 }
 
 #[test]
 fn a_frame_for_nowhere_is_recorded() {
     let (mut network, hosts) = star(1, &[CONTROL, data(1 << 20)]);
-    let island = network.switch(LATENCY);
+    let (near, island) = (SwitchId(0), network.switch(LATENCY));
+    let queues = [CONTROL, data(1 << 20)];
+    network.link(near, island, LINK, &queues).unwrap();
     let far = network
         .host(
             island,
@@ -638,6 +641,9 @@ fn a_frame_for_nowhere_is_recorded() {
             (),
         )
         .unwrap();
+    let mut routes = network.routes(&LinkState::default()).unwrap().remove(0);
+    routes.set_next_hops(island, &[]);
+    network.reroute(Time::ZERO, near, routes).unwrap();
     network
         .start(Time::ZERO, hosts[0], Flow::new(far, 0, 1))
         .unwrap();
@@ -686,9 +692,9 @@ fn a_description_is_checked() {
     assert!(matches!(network.build(), Err(NetworkError::Input(error)) if error == zero));
 }
 
-/// an address in a packet has 16 bits for the switch, and 16 for its port
+/// an address in a packet has 16 bits for the switch and 16 for its port, less one value of each
 #[test]
-fn addresses_have_room_for_65536_switches_and_ports() {
+fn addresses_have_room_for_65535_switches_and_ports() {
     let refused = |switches, hosts| {
         let mut network = Network::new(1);
         let first = network.switch(LATENCY);
@@ -702,9 +708,9 @@ fn addresses_have_room_for_65536_switches_and_ports() {
             None => network.build().err(),
         }
     };
-    let too_many = Some(NetworkError::TooMany(65_537));
-    assert_eq!(refused(65_537, 1), too_many);
-    assert_eq!(refused(1, 65_537), too_many);
+    let too_many = Some(NetworkError::TooMany(65_536));
+    assert_eq!(refused(65_536, 1), too_many);
+    assert_eq!(refused(1, 65_536), too_many);
 }
 
 /// what cannot work is refused where it is set up, and not found later as odd results

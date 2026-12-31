@@ -1,10 +1,10 @@
 //! messages that a node sends over one edge, many at a time
 
 use super::bounds::is_from;
-use super::cells::Cells;
 use super::edges::{EdgeState, Edges};
 use super::error::Rule;
-use super::inbox::{Due, Group, Item, Place};
+use super::inbox::{Group, Item, Key, Place};
+use super::mailboxes::Mailboxes;
 use super::node::{At, OutEdge, Outbox};
 use super::store::Slot;
 use super::time::{Duration, Time};
@@ -14,17 +14,17 @@ use std::borrow::Borrow;
 const MANY: usize = 64;
 
 /// an edge, the memory that is left where its last message went, and how many are there
-type Near<'a, M> = (&'a mut EdgeState, &'a mut [Item<M>], &'a mut usize);
+type OpenList<'a, M> = (&'a mut EdgeState, &'a mut [Item<M>], &'a mut usize);
 
 #[inline(always)]
-fn near<'a, M: Copy, B>(
+fn open_list<'a, M: Copy, B>(
     edges: &'a mut Edges,
-    cells: &'a mut Cells<M, B>,
+    mailboxes: &'a mut Mailboxes<M, B>,
     (at, edge): (&At, OutEdge),
     most: usize,
-) -> Option<Near<'a, M>> {
+) -> Option<OpenList<'a, M>> {
     let edge = edges.open(at, edge)?;
-    let (room, count) = cells.room(edge.slot, most)?;
+    let (room, count) = mailboxes.room(edge.slot, most)?;
     Some((edge, room, count))
 }
 
@@ -62,27 +62,57 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         self.send_items(edge, messages.map(item))
     }
 
-    /// messages of a group in this order. `when` gets the time at which one comes, and says when
-    /// it leaves and how long it takes then. if it says nothing that one stays, and all after it.
+    /// messages of a group in this order. `when` gets the time at which one comes, and says when it
+    /// leaves and how long it takes then. if it says nothing that one stays, and all after it.
     /// returns how many have left
     #[inline(always)]
     pub fn send_line(
         &mut self,
+        edge: OutEdge,
+        group: &Group<M>,
+        keys: &[Key],
+        when: impl FnMut(Time, &M) -> Option<(Time, Duration)>,
+    ) -> usize {
+        let as_it_is = |_, _: &mut M, _| Duration::ZERO;
+        self.send_each::<false>(edge, group, keys, (when, as_it_is))
+    }
+
+    /// the same, but `change` gets each that leaves, and says how long it takes
+    #[inline(always)]
+    pub fn send_line_changed(
+        &mut self,
+        edge: OutEdge,
+        group: &Group<M>,
+        keys: &[Key],
+        mut when: impl FnMut(Time, &M) -> Option<Time>,
+        change: impl FnMut(Time, &mut M, Option<Slot>) -> Duration,
+    ) -> usize {
+        let when = |came, message: &M| Some((when(came, message)?, Duration::ZERO));
+        self.send_each::<true>(edge, group, keys, (when, change))
+    }
+
+    #[inline(always)]
+    fn send_each<const CHANGES: bool>(
+        &mut self,
         number: OutEdge,
         group: &Group<M>,
-        dues: &[Due],
-        mut when: impl FnMut(Time, &M) -> Option<(Time, Duration)>,
+        keys: &[Key],
+        (mut when, mut change): (
+            impl FnMut(Time, &M) -> Option<(Time, Duration)>,
+            impl FnMut(Time, &mut M, Option<Slot>) -> Duration,
+        ),
     ) -> usize {
         let mut sent = 0;
-        while let Some(next) = dues.get(sent) {
-            let line = &dues[sent..dues.len().min(sent + MANY)];
+        while let Some(next) = keys.get(sent) {
+            let line = &keys[sent..keys.len().min(sent + MANY)];
             let nowhere = &mut [*group.item(next.place())];
+            let mut changed = None;
             // once a rule is broken nothing goes the short way
             let to = match self.has_violation() {
                 true => None,
-                false => near(
+                false => open_list(
                     &mut self.edges,
-                    &mut self.cells,
+                    &mut self.mailboxes,
                     (&self.at, number),
                     line.len(),
                 ),
@@ -97,21 +127,30 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
                 None => (0, 0, 0, 0),
             };
             let (mut here, mut elsewhere) = (0, None);
-            for (next, due) in room.iter_mut().zip(line) {
-                let (came, item) = (group.time(*due), group.item(due.place()));
-                let Some((leaves, delay)) = when(came, &item.message) else {
+            for (next, key) in room.iter_mut().zip(line) {
+                let (came, item) = (group.time(*key), group.item(key.place()));
+                let Some((leaves, mut delay)) = when(came, &item.message) else {
                     break;
                 };
-                // `Outbox::allows` and `Edges::again`
+                if CHANGES {
+                    *next = *item;
+                    delay = change(leaves, &mut next.message, next.body);
+                }
+                // `Outbox::allows` and `Edges::send_near`
                 let time = leaves.as_ps().wrapping_add(delay.as_ps());
                 let is_right =
                     is_from(came.as_ps(), leaves.as_ps()) && is_from(least, delay.as_ps());
                 if !is_right || time < last || time >= until {
+                    if CHANGES {
+                        changed = Some(*next);
+                    }
                     elsewhere = Some((came, (leaves, delay), item));
                     break;
                 }
-                // a copy of all of it takes less than one of what stays
-                *next = *item;
+                if !CHANGES {
+                    // a copy of all of it takes less than one of what stays
+                    *next = *item;
+                }
                 (next.time, next.code) = (time as u32, code);
                 last = time;
                 here += 1;
@@ -124,6 +163,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
             }
             sent += here;
             if let Some((came, times, item)) = elsewhere {
+                let item = changed.as_ref().unwrap_or(item);
                 match times.0 < came {
                     true => self.breaks(came.as_ps(), Rule::Past(times.0)),
                     false => self.send_first(times, number, &item.message, item.body),
@@ -144,7 +184,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
     ) -> usize {
         let mut sent = 0;
         loop {
-            let mut to = near(&mut self.edges, &mut self.cells, (&self.at, number), 1);
+            let mut to = open_list(&mut self.edges, &mut self.mailboxes, (&self.at, number), 1);
             let (least, mut last, until, code, room) = match &mut to {
                 Some((edge, room, _)) => {
                     let (least, last, until) = (edge.minimum, edge.last, edge.until);

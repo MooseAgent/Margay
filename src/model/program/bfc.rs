@@ -6,9 +6,9 @@
 //! a flow is what has the same addresses and entropy value.
 //! simplified: pause frames are not lost, so none is repeated
 
-use super::{Asic, PacketOf, Program};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
-use crate::model::packet::{Address, Packet};
+use crate::model::packet::Address;
 use crate::model::port::{Admission, CLASSES, Port};
 use crate::rapid;
 use std::collections::VecDeque;
@@ -73,10 +73,10 @@ impl Bfc {
     }
 
     /// place of the flow of `packet`, which leaves by `port`
-    fn entry<P>(&self, port: u32, packet: &Packet<P>) -> usize {
+    fn entry(&self, port: u32, packet: &Descriptor) -> usize {
         let address = |host: Address| u64::from(host.switch().0) << 32 | u64::from(host.port());
-        let (src, dst) = (address(packet.src), address(packet.dst));
-        let hash = rapid::hash(&[src, dst, packet.entropy.into()], 0);
+        let (src, dst) = (address(packet.src()), address(packet.dst()));
+        let hash = rapid::hash(&[src, dst, packet.entropy().into()], 0);
         let entries = self.config.entries;
         port as usize * entries + ((u128::from(hash) * entries as u128) >> 64) as usize
     }
@@ -84,18 +84,17 @@ impl Bfc {
     /// a queue of `port` that is empty and not paused, or any if there is none
     fn assign<H, X: Asic<H, Bfc>>(&self, port: u32, asic: &mut X) -> u8 {
         let first = self.config.first_class;
-        let count = asic.ports()[port as usize].classes() as u8 - first;
-        let empty = |asic: &X, class: &u8| {
-            let port = &asic.ports()[port as usize];
-            port.packets(*class) == 0 && !port.is_paused(*class)
-        };
+        let at = asic.port(port);
+        let count = at.classes() as u8 - first;
+        let empty = |at: &Port, class: &u8| at.packets(*class) == 0 && !at.is_paused(*class);
         let classes = first..first + count;
-        let spare = classes.clone().filter(|class| empty(asic, class)).count();
+        let spare = classes.clone().filter(|class| empty(at, class)).count();
         if spare == 0 {
             return first + asic.random().below(count.into()) as u8;
         }
         let pick = asic.random().below(spare as u64) as usize;
-        let mut classes = classes.filter(|class| empty(asic, class));
+        let at = asic.port(port);
+        let mut classes = classes.filter(|class| empty(at, class));
         classes.nth(pick).expect("counted")
     }
 
@@ -118,30 +117,25 @@ impl<H> Program<H> for Bfc {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
     const PICKS_NEXT_HOPS: bool = false;
 
-    fn ingress<X: Asic<H, Self>>(
-        &mut self,
-        from: u32,
-        mut packet: PacketOf<H, Self>,
-        asic: &mut X,
-    ) {
+    fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
-        if packet.class < self.config.first_class {
-            asic.send(port, packet);
-            return;
+        if packet.class() < self.config.first_class {
+            return asic.send(port, packet);
         }
         if self.table.is_empty() {
             let flows = u32::MAX << self.config.first_class;
             assert!(
-                asic.ports().iter().all(|port| port.is_fifo(flows)),
+                (0..asic.ports()).all(|port| asic.port(port).is_fifo(flows)),
                 "a queue of a flow is first in, first out, and does not trim"
             );
-            let ports = asic.ports().len();
+            let ports = asic.ports() as usize;
             self.table = vec![Entry::default(); ports * self.config.entries];
             let slots = ports * CLASSES;
             self.queued = vec![VecDeque::new(); slots];
@@ -156,14 +150,15 @@ impl<H> Program<H> for Bfc {
         let keeps = packets > 0 || asic.now() - left < self.config.sticky;
         let class = class.filter(|_| keeps);
         let class = class.unwrap_or_else(|| self.assign(port, asic));
-        let before = std::mem::replace(&mut packet.class, class);
-        match asic.send(port, packet) {
+        let before = packet.class();
+        packet.set_class(class);
+        match asic.enqueue(port, packet, u64::MAX) {
             Admission::Accepted => {}
             Admission::Dropped => return,
             Admission::Trimmed => panic!("a queue of a flow does not trim"),
         }
         let may_pause = self.config.pause_single || self.table[entry].packets > 0;
-        let pauses = may_pause && self.is_long(&asic.ports()[port as usize], class);
+        let pauses = may_pause && self.is_long(asic.port(port), class);
         let pauses = pauses.then_some(slot(from, before));
         self.table[entry].class = Some(class);
         self.table[entry].packets += 1;
@@ -171,7 +166,7 @@ impl<H> Program<H> for Bfc {
         if let Some(slot) = pauses {
             self.pauses[slot] += 1;
             if self.pauses[slot] == 1 {
-                asic.pause(from, before);
+                asic.pause_upstream(from, before);
             }
         }
     }
@@ -188,7 +183,7 @@ impl<H> Program<H> for Bfc {
             self.pauses[slot] -= 1;
             if self.pauses[slot] == 0 {
                 let (from, class) = (slot / CLASSES, slot % CLASSES);
-                asic.resume(from as u32, class as u8);
+                asic.resume_upstream(from as u32, class as u8);
             }
         }
     }

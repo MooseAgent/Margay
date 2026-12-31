@@ -7,9 +7,9 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::conga::{self, Conga};
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
-use margay::model::program::{Asic, PacketOf, Program};
+use margay::model::program::{Asic, Program};
 use margay::model::{
-    Device, Flow, LeafSpine, Link, Network, OpenLoop, Queue, Record, Speed, open_loop,
+    Descriptor, Device, Flow, LeafSpine, Link, Network, OpenLoop, Queue, Record, Speed, open_loop,
 };
 use std::convert::Infallible;
 
@@ -24,12 +24,12 @@ const OPEN_LOOP: open_loop::Config = open_loop::Config {
 /// of a packet on a link
 const SLOT: Duration = Duration::from_ns(80);
 
-type Segment = open_loop::Segment;
+type Header = open_loop::Header;
 type Node<S> = Device<OpenLoop, (), S>;
 
-type Trace<R> = Vec<(Time, NodeId, Record<open_loop::Done, Infallible, R>)>;
+type Trace<R> = Vec<(Time, NodeId, Record<open_loop::Completion, Infallible, R>)>;
 
-struct Fabric<S: Program<Segment, Message = Infallible> + Send> {
+struct Fabric<S: Program<Header, Message = Infallible> + Send> {
     run: Both<Node<S>>,
     leaves: Vec<NodeId>,
     trace: Trace<S::Record>,
@@ -38,9 +38,7 @@ struct Fabric<S: Program<Segment, Message = Infallible> + Send> {
 /// two spines, and two hosts on each of `leaves` leaves. a flow: when, from, to, packets
 fn fabric<S>(program: S, leaves: u32, flows: &[(Duration, u32, u32, u64)]) -> Fabric<S>
 where
-    S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
-    S::Shim: Send,
-    S::PortState: Send,
+    S: Program<Header, Message = Infallible, Timer = Infallible, Input = Infallible>,
     S::Record: Send + Clone + PartialEq + std::fmt::Debug,
 {
     let mut network = Network::with_program(1, program);
@@ -75,9 +73,7 @@ where
 
 impl<S> Fabric<S>
 where
-    S: Program<Segment, Message = Infallible, Timer = Infallible, Input = Infallible> + Send,
-    S::Shim: Send,
-    S::PortState: Send,
+    S: Program<Header, Message = Infallible, Timer = Infallible, Input = Infallible>,
     S::Record: Send + Clone + PartialEq + std::fmt::Debug,
 {
     /// packets that `leaf` has sent to each spine by `until`
@@ -164,14 +160,14 @@ impl<H> Program<H> for Turns {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        if asic.next_hops(packet.dst).len() < 2 {
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        if asic.next_hops(packet.dst()).len() < 2 {
             return asic.forward(packet);
         }
         let port = self.0.port(&packet, asic, |asic, before| {
-            let mut hops = asic.next_hops(packet.dst).iter().copied();
+            let mut hops = asic.next_hops(packet.dst()).iter().copied();
             hops.find(|port| Some(*port) != before).unwrap()
         });
         asic.send(port, packet);

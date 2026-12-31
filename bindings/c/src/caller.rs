@@ -1,7 +1,7 @@
 //! an application whose decisions are made on the other side of the interface
 
 use margay::kernel::{Duration, Time};
-use margay::model::{Application, Flow, Host, HostId};
+use margay::model::{Application, Flow, Host, HostId, ReceivedFlow};
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::ffi::c_void;
@@ -215,14 +215,14 @@ impl Application for Caller {
         }
     }
 
-    fn received<H: Host<Caller>>(&mut self, src: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Caller>>(&mut self, flow: ReceivedFlow, host: &mut H) {
         let (received, at, from) = {
             let desk = lock(&self.desk);
             let place = |host: HostId| desk.places[host.0 as usize];
-            (desk.received, place(host.id()), place(src))
+            (desk.received, place(host.id()), place(flow.src))
         };
         if let Some(Received { received, context }) = received {
-            self.call(host, || received(context, at, from, id));
+            self.call(host, || received(context, at, from, flow.id));
         }
     }
 }

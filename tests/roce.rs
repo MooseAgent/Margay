@@ -7,8 +7,7 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
-use margay::model::program::Hop;
-use margay::model::program::telemetry::{PathMetadata, Telemetry, TelemetryHeader};
+use margay::model::program::telemetry::{HopMetadata, PathMetadata, Telemetry, TelemetryHeader};
 use margay::model::roce::control::{Feedback, FixedRate, RateControl};
 use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
 use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp};
@@ -87,7 +86,7 @@ where
 {
     fn done(&self) -> Vec<Duration> {
         let done = |(_, record): &(Time, Record)| match record {
-            Record::Done { fct, .. } => Some(*fct),
+            Record::Completion { fct, .. } => Some(*fct),
             _ => None,
         };
         self.trace.iter().filter_map(done).collect()
@@ -96,7 +95,7 @@ where
     /// of each flow that is done
     fn retransmits(&self) -> Vec<u32> {
         let done = |(_, record): &(Time, Record)| match record {
-            Record::Done { retransmits, .. } => Some(*retransmits),
+            Record::Completion { retransmits, .. } => Some(*retransmits),
             _ => None,
         };
         self.trace.iter().filter_map(done).collect()
@@ -190,7 +189,7 @@ fn a_flow_of_a_higher_class_goes_first() {
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let fct = trace.iter().map(|(.., record)| match record {
-        model::Record::Transport(Record::Done { flow, fct, .. }) => (*flow, *fct),
+        model::Record::Transport(Record::Completion { flow, fct, .. }) => (*flow, *fct),
         _ => panic!("{record:?}"),
     });
     let fct: Vec<_> = fct.collect();
@@ -364,7 +363,7 @@ fn a_lossless_class_loses_nothing() {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Free(Alpha(1, 16)),
-        resume: 0,
+        xon_offset: 0,
     };
     let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LOSSLESS);
     let ran = run((CONFIG, FixedRate(LINE)), &flows, lossless, Time::MAX);
@@ -397,7 +396,7 @@ fn a_paused_flow_stays_in_order() {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Bytes(20_000),
-            resume: 0,
+            xon_offset: 0,
         }),
         ..Buffer::new(1 << 24)
     });
@@ -576,9 +575,8 @@ fn told<C: RateControl<Telemetry = PathMetadata>>(
 ) -> Rate {
     let now = Time::ZERO + Duration::from_us(us);
     let mut telemetry = PathMetadata::default();
-    let mut hop = Hop::new(now, 0, LINK.speed);
-    (hop.queue_length, hop.tx_bytes) = (2 * LINE.bytes(RTT), bytes);
-    telemetry.add_hop(port, &hop);
+    let queue_length = 2 * LINE.bytes(RTT);
+    telemetry.add_hop(port, HopMetadata::new(now, LINK.speed, bytes, queue_length));
     let mut feedback = Feedback::new(now + LINK.delay, &telemetry);
     (feedback.acknowledged, feedback.next) = (us * 1_000, us * 1_000);
     feedback.rtt = RTT;
@@ -647,7 +645,7 @@ impl Acks {
     fn ack(&mut self, at: u64, rtt: u64) -> f64 {
         let mut telemetry = Hops::default();
         for port in 0..3 {
-            telemetry.add_hop(port, &Hop::new(Time::ZERO, 0, LINK.speed));
+            telemetry.add_hop(port, HopMetadata::new(Time::ZERO, LINK.speed, 0, 0));
         }
         self.acknowledged += 1_000;
         let mut feedback = Feedback::new(Time::ZERO + Duration::from_ns(at), &telemetry);

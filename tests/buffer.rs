@@ -4,14 +4,14 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::open_loop::Segment;
+use margay::model::open_loop::Header;
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Network, NodeMap, OpenLoop, Pfc,
-    PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed, Trimming,
-    WhileDown, Xoff, open_loop,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Managed, Network, NodeMap, OpenLoop,
+    Pfc, PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed,
+    Trimming, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -38,7 +38,7 @@ const QUEUES: [Queue; 2] = [Queue {
     ..Queue::new(1 << 40)
 }; 2];
 
-struct Ran<S: Program<Segment, Message = Infallible> = ()> {
+struct Ran<S: Program<Header, Message = Infallible> = ()> {
     run: Both<Device<OpenLoop, (), S>>,
     nodes: NodeMap,
     /// when each flow had arrived in full
@@ -59,8 +59,8 @@ fn run_program<S>(
     until: Time,
 ) -> Ran<S>
 where
-    S: Program<Segment, Message = Infallible, Record: Copy + PartialEq + Debug + Send> + Send,
-    S: Program<Segment, Shim: Send, Timer: Send, Input: Send, PortState: Send>,
+    S: Program<Header, Message = Infallible, Record: Copy + PartialEq + Debug>,
+    S: Program<Header>,
 {
     let mut network = Network::with_program(1, program);
     network.buffer(buffer);
@@ -97,7 +97,7 @@ impl Ran {
 
     fn peak(&self) -> u64 {
         let switch = self.run.node(self.nodes.switches[0]);
-        switch.switch().unwrap().buffer_peak().unwrap()
+        switch.switch().unwrap().buffer_watermark().unwrap()
     }
 
     fn pauses(&self, host: usize) -> u64 {
@@ -115,6 +115,7 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
         for k in [1u32, 2, 4] {
             let buffer = Buffer {
                 alpha: Some(alpha),
+                watermark: true,
                 ..Buffer::new(size)
             };
             // hosts 0..k receive, two of the rest send to each
@@ -142,13 +143,14 @@ fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
 fn abm_gives_the_queues_of_a_class_what_one_would_have() {
     let (size, alpha) = (1_000_000, 0.5);
     let abm = |congested: fn(u64, u64) -> u64| {
-        Abm::new(abm::Config {
+        let abm = Abm::new(abm::Config {
             alphas: Arc::new([Alpha(1, 2); 2]),
-            is_unscheduled: |_: &Segment| false,
+            is_unscheduled: |_: &Header| false,
             unscheduled_alpha: Alpha(0, 1),
             interval: Duration::from_us(2),
             congested,
-        })
+        });
+        Managed::new((), abm)
     };
     let until = Time::ZERO + Duration::from_us(90);
     // of its link a queue fills 1,000 bytes in 1,020
@@ -199,8 +201,9 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Bytes(xoff),
-            resume: 10 * PACKET,
+            xon_offset: 10 * PACKET,
         }),
+        watermark: true,
         ..Buffer::new(1 << 20)
     };
     let ran = run(3, buffer, &[(1, 0, each), (2, 0, each)], Time::MAX);
@@ -224,13 +227,14 @@ fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Bytes(0),
-        resume: 0,
+        xon_offset: 0,
     };
     std::panic::catch_unwind(|| {
         let mut network: Network<OpenLoop> = Network::new(1);
         network.buffer(Buffer {
             cbfc: credits.then_some(cbfc),
             pfc: (!credits).then_some(pfc),
+            watermark: true,
             ..Buffer::new(1 << 20)
         });
         let switch = network.switch(LATENCY);
@@ -286,12 +290,13 @@ fn a_lossless_class_is_fifo_and_not_trimmed() {
 fn a_pause_stops_flows_that_meet_no_congestion() {
     let buffer = |pfc| Buffer {
         pfc,
+        watermark: true,
         ..Buffer::new(200 * PACKET)
     };
     let pfc = Pfc {
         classes: 1 << 1,
         xoff: Xoff::Free(Alpha(1, 8)),
-        resume: 2 * PACKET,
+        xon_offset: 2 * PACKET,
     };
     // host 1 and 2 send to 0. host 1 sends to 3 after that
     let flows = [(1, 0, 3_000), (2, 0, 3_000), (1, 3, 100)];
@@ -315,8 +320,9 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
             pfc: Some(Pfc {
                 classes: 1 << 1,
                 xoff: Xoff::Free(Alpha(1, 8)),
-                resume: 0,
+                xon_offset: 0,
             }),
+            watermark: true,
             ..Buffer::new(size)
         };
         let flows: Vec<_> = (1..=senders).map(|from| (from, 0, 9_999)).collect();
@@ -350,8 +356,9 @@ fn a_buffer_fares_the_same_in_both_orders() {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 4)),
-            resume: 20_000,
+            xon_offset: 20_000,
         }),
+        watermark: true,
         ..Buffer::new(1_500_000)
     };
     let mut network = Network::new(1);
@@ -394,7 +401,7 @@ fn a_buffer_fares_the_same_in_both_orders() {
             let ports = node
                 .ports()
                 .map(|port| (port.counters(), port.queue_length()));
-            let peak = node.switch().and_then(|switch| switch.buffer_peak());
+            let peak = node.switch().and_then(|switch| switch.buffer_watermark());
             (ports.collect::<Vec<_>>(), peak)
         });
     }
@@ -448,7 +455,10 @@ fn a_packet_on_the_wire_takes_room_in_a_later_visit() {
 #[test]
 fn a_port_without_light_gives_its_buffer_back() {
     let mut network = Network::new(1);
-    network.buffer(Buffer::new(1 << 40));
+    network.buffer(Buffer {
+        watermark: true,
+        ..Buffer::new(1 << 40)
+    });
     let queues = [Queue::new(1 << 24)];
     let ocs = network.ocs(Duration::ZERO);
     let ten = Duration::from_ns(10);
@@ -482,11 +492,11 @@ fn a_port_without_light_gives_its_buffer_back() {
             let ports = node
                 .ports()
                 .map(|port| (port.counters(), port.queue_length()));
-            let peak = node.switch().and_then(|switch| switch.buffer_peak());
+            let peak = node.switch().and_then(|switch| switch.buffer_watermark());
             (ports.collect::<Vec<_>>(), peak)
         });
         let switch = run.node(nodes.switches[0]).switch().unwrap();
-        assert_eq!(switch.buffer_peak(), Some(91 * PACKET), "at {stop} us");
+        assert_eq!(switch.buffer_watermark(), Some(91 * PACKET), "at {stop} us");
     }
     let dropped = run.node(nodes.switches[0]).ports();
     assert_eq!(dropped.map(|port| port.counters().dropped).sum::<u64>(), 85);

@@ -16,11 +16,11 @@
 mod options;
 
 use margay::kernel::{Duration, NodeId, Parallel, Time};
-use margay::model::homa::{Done, Homa};
+use margay::model::homa::{Completion, Homa};
 use margay::model::presets::homa_2018::{FABRIC, SCHEDULED_CLASSES, homa};
-use margay::model::program::{Asic, Hop, PacketOf, Program, Stages};
+use margay::model::program::{Asic, Events, Hop, Program};
 use margay::model::workload::exponential;
-use margay::model::{Application, Device, Flow, Host, HostId, Network, Random, Record};
+use margay::model::{Application, Descriptor, Device, Flow, Host, HostId, Network, Random, Record};
 use options::Options;
 use std::convert::Infallible;
 use std::error::Error;
@@ -174,19 +174,20 @@ impl<H> Program<H> for Watch {
     type Input = Infallible;
     type Record = Infallible;
     /// when the packet on the wire will have left
-    type PortState = Time;
+    type Registers = Time;
 
-    const STAGES: Stages = Stages::Pipelines;
+    const EVENTS: Events = Events::NONE.ingress().egress();
 
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: PacketOf<H, Self>, asic: &mut X) {
-        let ports = asic.next_hops(packet.dst).len() as u64;
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        let ports = asic.next_hops(packet.dst()).len() as u64;
         let pick = asic.random().below(ports) as usize;
-        let number = asic.next_hops(packet.dst)[pick];
-        let (now, port) = (asic.now(), &asic.ports()[number as usize]);
+        let number = asic.next_hops(packet.dst())[pick];
+        let (here, now) = (asic.switch(), asic.now());
         if now > self.from && now <= self.until {
-            let on_wire = asic.port_state(number).max(&now).as_ps() - now.as_ps();
+            let on_wire = asic.registers(number).max(&now).as_ps() - now.as_ps();
+            let port = asic.port(number);
             let queued = port.queue_length() + on_wire / port.speed().time(1).as_ps();
-            let tier = match (asic.switch().0 < FABRIC.spines, port.faces_host()) {
+            let tier = match (here.0 < FABRIC.spines, port.faces_host()) {
                 (true, _) => 1,
                 (false, false) => 0,
                 (false, true) => 2,
@@ -199,8 +200,9 @@ impl<H> Program<H> for Watch {
         asic.send(number, packet);
     }
 
-    fn egress(until: &mut Time, hop: &Hop, _: &mut H, (): &mut ()) {
-        *until = hop.now + hop.speed.time(u64::from(hop.bytes) + 20);
+    fn egress<P: Hop<H, ()>>(until: &mut Time, hop: &mut P) {
+        let bytes = u64::from(hop.packet().bytes()) + 20;
+        *until = hop.now() + hop.speed().time(bytes);
     }
 }
 
@@ -218,7 +220,7 @@ fn carried(run: &Run) -> u64 {
 /// moves what the trace says of messages, size and slowdown, to `slowdowns`. `first` is the
 /// node of host 0
 fn arrived(
-    trace: &mut Vec<(Time, NodeId, Record<Done, Infallible>)>,
+    trace: &mut Vec<(Time, NodeId, Record<Completion, Infallible>)>,
     (first, each): (u32, bool),
     slowdowns: &mut Vec<(u64, f32)>,
 ) {

@@ -6,8 +6,8 @@ mod common;
 
 use common::Both;
 use margay::kernel::{
-    Delivery, Duration, InboxOf, InputError, Inputs, Node, NodeId, OutEdge, OutboxOf, Parallel,
-    Part, Rule, Sort, Time, Violation,
+    Bucket, Delivery, Duration, InboxOf, InputError, Inputs, Node, NodeId, OutEdge, OutboxOf,
+    Parallel, Part, Rule, Time, Violation,
 };
 use std::convert::Infallible;
 
@@ -80,8 +80,8 @@ impl Node for Groups {
 
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
         let part = inbox.part();
-        if self.divides && inbox.can_divide() {
-            inbox.divide(GROUPS as usize, |_, token| Sort {
+        if self.divides && inbox.can_group() {
+            inbox.group_by(GROUPS as usize, |_, token| Bucket {
                 group: token.group,
                 kind: token.hops % 3,
                 size: 1,
@@ -335,14 +335,14 @@ impl Node for Line {
                 out.send((now, here), edge, &(nth, there), None);
             }
         }
-        if !self.is_last && inbox.can_divide() {
-            inbox.divide(1, |_, _| Sort {
+        if !self.is_last && inbox.can_group() {
+            inbox.group_by(1, |_, _| Bucket {
                 group: 0,
                 kind: 0,
                 size: 1,
             });
             if let Some((_, messages)) = inbox.next_group() {
-                out.send_line(edge, &messages, messages.dues(0), |came, (nth, takes)| {
+                out.send_line(edge, &messages, messages.keys(0), |came, (nth, takes)| {
                     Some((self.left(*nth, came), *takes))
                 });
             }

@@ -8,12 +8,11 @@
 //! lacks credits to give.
 //! simplified: the credits of a packet that a link loses do not come back
 
-use super::{Asic, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
+use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
-use crate::model::packet::{Headers, Packet};
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
-use std::hash::Hash;
 use std::ops::Bound::{Excluded, Unbounded};
 
 #[derive(Clone, Copy, Debug)]
@@ -51,28 +50,27 @@ pub struct Update {
 /// hosts get none
 impl<T: Transport> MessageHandler<Update> for T {}
 
-type Queued<H> = Packet<Headers<H, bool, Update>>;
 /// packets, each with the port it came in at. none: from the host of this NIC
-type Queue<H> = VecDeque<(Option<u32>, Queued<H>)>;
+type Queue = VecDeque<(Option<u32>, Descriptor<bool>)>;
 
 /// a queue: its channel, and at a NIC the entropy value of its flow
 type Place = (Channel, u32);
 
 #[derive(Clone)]
-pub struct InfiniFlow<H> {
+pub struct InfiniFlow {
     config: Config,
     /// empty until the first packet
-    ports: Vec<Port<H>>,
+    ports: Vec<Port>,
 }
 
 #[derive(Clone)]
-struct Port<H> {
+struct Port {
     /// what it has sent, and may
     sent: u32,
     limit: u32,
     sending: BTreeMap<Channel, Sending>,
     /// none is empty
-    queues: BTreeMap<Place, Queue<H>>,
+    queues: BTreeMap<Place, Queue>,
     /// that which sent last
     turn: Place,
     /// `port_idle` is to come
@@ -103,8 +101,8 @@ struct Receiving {
     unlock: bool,
 }
 
-impl<H> InfiniFlow<H> {
-    pub fn new(config: Config) -> InfiniFlow<H> {
+impl InfiniFlow {
+    pub fn new(config: Config) -> InfiniFlow {
         InfiniFlow {
             config,
             ports: Vec::new(),
@@ -135,8 +133,8 @@ impl<H> InfiniFlow<H> {
     }
 }
 
-impl<H> Port<H> {
-    fn new(buffer: u32) -> Port<H> {
+impl Port {
+    fn new(buffer: u32) -> Port {
         Port {
             sent: 0,
             limit: buffer,
@@ -166,13 +164,13 @@ impl<H> Port<H> {
         let mut turns = first.chain(after).chain(&self.queues);
         let next = turns.find(|((channel, _), packets)| {
             let (_, packet) = packets.front().expect("no queue is empty");
-            self.may_send(*channel, packet.bytes)
+            self.may_send(*channel, packet.bytes())
         });
         next.map(|(place, _)| *place)
     }
 
     /// the next packet of a queue, for the wire
-    fn take(&mut self, place: Place) -> (Option<u32>, Queued<H>) {
+    fn take(&mut self, place: Place) -> (Option<u32>, Descriptor<bool>) {
         let packets = self.queues.get_mut(&place).expect("picked");
         let (from, mut packet) = packets.pop_front().expect("no queue is empty");
         if packets.is_empty() {
@@ -180,26 +178,25 @@ impl<H> Port<H> {
         }
         let (channel, _) = place;
         let sending = self.sending.get_mut(&channel).expect("it has packets");
-        sending.sent = sending.sent.wrapping_add(packet.bytes);
-        self.sent = self.sent.wrapping_add(packet.bytes);
+        sending.sent = sending.sent.wrapping_add(packet.bytes());
+        self.sent = self.sent.wrapping_add(packet.bytes());
         if channel.is_some() {
             self.turn = place;
         }
-        if let Some((_, tells)) = packet.header.transport() {
-            *tells = std::mem::take(&mut sending.tell);
-        }
+        packet.shim = std::mem::take(&mut sending.tell);
         (from, packet)
     }
 }
 
-impl<H: Clone + Hash> InfiniFlow<H> {
+impl InfiniFlow {
     /// gives `port` a packet, if its wire is free
-    fn serve<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {
+    fn serve<H, X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {
         let at = &mut self.ports[port as usize];
         if at.busy {
             return;
         }
-        if !asic.ports()[port as usize].is_idle(asic.now()) {
+        let now = asic.now();
+        if !asic.port(port).is_idle(now) {
             at.busy = true;
             return asic.notify_idle(port);
         }
@@ -208,7 +205,7 @@ impl<H: Clone + Hash> InfiniFlow<H> {
         };
         at.busy = true;
         let (from, packet) = at.take(place);
-        let (channel, bytes) = (place.0, packet.bytes);
+        let (channel, bytes) = (place.0, packet.bytes());
         asic.send(port, packet);
         asic.notify_idle(port);
         if let Some(from) = from {
@@ -217,7 +214,7 @@ impl<H: Clone + Hash> InfiniFlow<H> {
     }
 
     /// `bytes` that came in at port `from` have left, which has room for `buffer`
-    fn release<X: Asic<H, Self>>(
+    fn release<H, X: Asic<H, Self>>(
         &mut self,
         (from, channel, bytes): (u32, Channel, u32),
         buffer: u32,
@@ -239,24 +236,19 @@ impl<H: Clone + Hash> InfiniFlow<H> {
     }
 }
 
-impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
+impl<H> Program<H> for InfiniFlow {
     /// the packet is the first since the limit of its channel moved
     type Shim = bool;
     type Message = Update;
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const EVENTS: Events = Events::NONE.ingress().port_idle();
     const PICKS_NEXT_HOPS: bool = false;
 
-    fn ingress<X: Asic<H, Self>>(
-        &mut self,
-        from: u32,
-        mut packet: PacketOf<H, Self>,
-        asic: &mut X,
-    ) {
+    fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor<bool>, asic: &mut X) {
         let Config {
             channels,
             buffer,
@@ -264,11 +256,11 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
             ..
         } = self.config;
         if self.ports.is_empty() {
-            self.ports = vec![Port::new(buffer); asic.ports().len()];
+            self.ports = vec![Port::new(buffer); asic.ports() as usize];
         }
-        let channel = (packet.class != priority_class).then_some(packet.entropy % channels);
-        let bytes = packet.bytes;
-        let from = (packet.src.switch() != asic.switch()).then_some(from);
+        let channel = (packet.class() != priority_class).then_some(packet.entropy() % channels);
+        let bytes = packet.bytes();
+        let from = (packet.src().switch() != asic.switch()).then_some(from);
         if let Some(from) = from {
             let port = &mut self.ports[from as usize];
             port.received = port.received.wrapping_add(bytes);
@@ -279,9 +271,9 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
             );
             let receiving = port.receiving.entry(channel).or_default();
             receiving.queued += bytes;
-            receiving.unlock |= packet.header.transport().is_some_and(|(_, tells)| *tells);
+            receiving.unlock |= packet.shim;
         }
-        if packet.dst.switch() == asic.switch() {
+        if packet.dst().switch() == asic.switch() {
             asic.forward(packet);
             if let Some(from) = from {
                 self.release((from, channel, bytes), u32::MAX / 2, asic);
@@ -299,17 +291,17 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
             locked: false,
             tell: false,
         });
-        let flow = if from.is_none() { packet.entropy } else { 0 };
+        let flow = if from.is_none() { packet.entropy() } else { 0 };
         let packets = at.queues.entry((channel, flow)).or_default();
         packets.push_back((from, packet));
         self.serve(port, asic);
     }
 
-    fn message<X: Asic<H, Self>>(&mut self, from: u32, update: Update, asic: &mut X) {
+    fn message<X: Asic<H, Self>>(&mut self, from: Source, update: Update, asic: &mut X) {
         let Config {
             buffer, qmin, qmax, ..
         } = self.config;
-        let port = &mut self.ports[from as usize];
+        let port = &mut self.ports[from.port as usize];
         port.limit = update.limit;
         let sending = port.sending.get_mut(&update.channel).expect("it has sent");
         sending.left = update.left;
@@ -325,7 +317,7 @@ impl<H: Clone + Hash> Program<H> for InfiniFlow<H> {
         if let Some(limit) = limit.filter(|_| !sending.locked) {
             (sending.limit, sending.locked, sending.tell) = (limit, true, true);
         }
-        self.serve(from, asic);
+        self.serve(from.port, asic);
     }
 
     fn port_idle<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {

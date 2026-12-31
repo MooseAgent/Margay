@@ -105,7 +105,7 @@ where
     let mut paths: BTreeMap<u32, Vec<_>> = BTreeMap::new();
     let mut ended = 0;
     for (_, _, record) in trace {
-        let Record::Transport(roce::Record::Done {
+        let Record::Transport(roce::Record::Completion {
             flow, size, fct, ..
         }) = record
         else {

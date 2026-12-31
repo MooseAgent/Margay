@@ -2,7 +2,7 @@ use super::super::packet::{Address, SwitchId};
 use super::*;
 use crate::kernel::Store;
 use crate::model::presets::ieee_802_3dj_2026::ethernet;
-use crate::model::{CreditUpdate, Packet, Rate};
+use crate::model::{Packet, Rate};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -16,6 +16,8 @@ struct Log {
 }
 
 impl Wire for Log {
+    type Shim = ();
+
     fn send(&mut self, _: (Time, Duration), _: OutEdge, _: &Frame, number: Option<Slot>) {
         if let Some(number) = number {
             self.sent.push(self.numbers.take(number));
@@ -24,10 +26,6 @@ impl Wire for Log {
 
     fn due(&mut self, at: Time, _: u32) {
         self.dues.push(at);
-    }
-
-    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
-        unreachable!("no credits here");
     }
 
     fn lost(&mut self, _: Time, _: impl Fn() -> Loss) {
@@ -40,12 +38,12 @@ impl Wire for Log {
 }
 
 fn enqueue(port: &mut Port, now: Time, packet: Packet<u32>, log: &mut Log) -> Admission {
-    let (packet, number) = packet.split();
+    let (mut packet, number) = packet.split();
     let headers = log.numbers.put(number);
     port.admit(
         now,
         packet.class(),
-        (&packet, headers),
+        (&mut packet, headers),
         |_, _| u64::MAX,
         log,
     )
@@ -134,15 +132,59 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     port.control(us(0), pause, None, &mut log);
     assert_eq!(log.dues, [us(1), us(1) + Duration::from_ns(64)]);
     assert!(!port.tx_done(us(1), &mut log));
-    port.pause(us(1), 0, true, &mut log);
+    port.pause(us(1), HeldBy::FarEnd, (0, true), &mut log);
     assert!(port.tx_done(us(1) + Duration::from_ns(64), &mut log));
     assert_eq!(log.sent, [0]);
     enqueue(&mut port, us(2), packet(0, 0, 2), &mut log);
     assert_eq!((log.sent.len(), port.queue_length()), (1, 2_000));
-    port.pause(us(3), 0, false, &mut log);
+    port.pause(us(3), HeldBy::FarEnd, (0, false), &mut log);
     assert!(port.tx_done(us(4), &mut log));
     assert_eq!(log.sent, [0, 1, 2]);
     assert_eq!(port.counters().pauses, 1);
+}
+
+/// the queue of a paused class has room for one packet, and what is cut goes to another class
+/// a class that several hold goes on once the last lets it go
+#[test]
+fn a_class_goes_on_once_nobody_holds_it() {
+    let (mut port, mut log) = (port(1 << 20), Log::default());
+    let us = |us| Time::ZERO + Duration::from_us(us);
+    let by = [HeldBy::FarEnd, HeldBy::Program, HeldBy::Credits];
+    for by in by {
+        port.pause(us(1), by, (0, true), &mut log);
+    }
+    enqueue(&mut port, us(2), packet(0, 0, 7), &mut log);
+    for (at, by) in (3..).zip(by) {
+        assert!(port.is_paused(0) && log.sent.is_empty());
+        port.pause(us(at), by, (0, false), &mut log);
+    }
+    assert!(!port.is_paused(0));
+    assert_eq!(log.sent, [7]);
+    // the counter is for PFC
+    assert_eq!(port.counters().pauses, 1);
+}
+
+#[test]
+fn a_trimmed_packet_does_not_wait_for_the_class_it_came_in() {
+    let trimming = Some(Trimming {
+        bytes: 64,
+        class: 0,
+        newest: false,
+        last_hop: false,
+    });
+    let data = Queue {
+        trimming,
+        ..Queue::new(1_000)
+    };
+    let link = Link::new(Speed::gbps(8), Duration::from_ns(1));
+    let (mut port, mut log) = (made(link, &[Queue::new(1_000), data]), Log::default());
+    port.pause(Time::ZERO, HeldBy::FarEnd, (1, true), &mut log);
+    let admissions = [0, 1].map(|number| {
+        let packet = numbered(number, 1, 1_000);
+        enqueue(&mut port, Time::ZERO, packet, &mut log)
+    });
+    assert_eq!(admissions, [Admission::Accepted, Admission::Trimmed]);
+    assert_eq!((log.sent, port.queue_length()), (vec![1], 1_000));
 }
 
 /// a pause ends while a packet of another class is on the wire: what waited goes next, and
@@ -157,11 +199,11 @@ fn a_class_goes_on_after_the_packet_of_another() {
         class: 1,
         ..packet(0, 0, 0)
     };
-    port.pause(ns(0), 1, true, &mut log);
+    port.pause(ns(0), HeldBy::FarEnd, (1, true), &mut log);
     enqueue(&mut port, ns(0), data, &mut log);
     enqueue(&mut port, ns(0), packet(0, 0, 1), &mut log);
     assert_eq!((log.sent.len(), log.dues.len()), (1, 0));
-    port.pause(ns(400), 1, false, &mut log);
+    port.pause(ns(400), HeldBy::FarEnd, (1, false), &mut log);
     assert_eq!(log.dues, [ns(1_000)]);
     assert!(port.tx_done(ns(1_000), &mut log));
     assert_eq!(log.sent, [1, 0]);
@@ -192,6 +234,7 @@ fn a_shaper_holds_a_class_back_and_nothing_else() {
         let (mut tokens, mut free_at) = (20 * u64::from(burst), 0);
         let mut paused = [false; 2];
         for now in 0..200_000 {
+            assert_eq!([0, 1].map(|class| port.is_paused(class)), paused);
             let mut due = timers.iter().filter(|timer| **timer == now).count();
             timers.retain(|timer| *timer > now);
             let comes = dice.below(if now % 50_000 < 25_000 { 900 } else { 2_500 }) == 0;
@@ -213,7 +256,12 @@ fn a_shaper_holds_a_class_back_and_nothing_else() {
             if dice.below(10_000) == 0 {
                 let class = dice.below(2) as usize;
                 paused[class] = !paused[class];
-                port.pause(ns(now), class as u8, paused[class], &mut log);
+                port.pause(
+                    ns(now),
+                    HeldBy::FarEnd,
+                    (class as u8, paused[class]),
+                    &mut log,
+                );
             }
             while due > 0 {
                 due -= 1;
@@ -263,6 +311,8 @@ struct Far {
 }
 
 impl Wire for Far {
+    type Shim = ();
+
     fn send(
         &mut self,
         (now, delay): (Time, Duration),
@@ -287,10 +337,6 @@ impl Wire for Far {
         self.dues.push(Reverse(at));
     }
 
-    fn credit_update(&mut self, _: Duration, _: u32, _: CreditUpdate) {
-        unreachable!("no credits here");
-    }
-
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
         if let Loss::Dropped { src, .. } = loss() {
             self.dropped.push((now.as_ps(), src.port()));
@@ -313,12 +359,12 @@ impl Port {
     fn is_told(&mut self, now: Time, told: Told, far: &mut Far) {
         match told {
             Told::Send(packet) => {
-                let (packet, number) = packet.split();
+                let (mut packet, number) = packet.split();
                 let headers = far.numbers.put(number);
                 self.admit(
                     now,
                     packet.class(),
-                    (&packet, headers),
+                    (&mut packet, headers),
                     |_, _| u64::MAX,
                     far,
                 );

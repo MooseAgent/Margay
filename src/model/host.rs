@@ -1,17 +1,16 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
-use super::app::{Application, Host};
-use super::cbfc::{CreditCounts, CreditUpdate, Credits};
+use super::app::{Application, Host, ReceivedFlow};
+use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf, after};
 use super::cuts::Cuts;
-use super::directory::{Directory, HostId};
-use super::packet::{Address, Control, Frame, Headers, Packet};
-use super::port::{Admission, Outage, Port};
+use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
+use super::packet::{Address, CONTROL, Connections, Control, Fields, Frame, Headers, Packet};
+use super::port::{Admission, HeldBy, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
-use super::{Device, Input, InputOf, Loss, PortTimer, Record, RecordOf, Wire};
+use super::{Device, Input, InputOf, Loss, Record, RecordOf, Wire};
 use crate::kernel::{Delivery, Duration, Effects, InboxOf, OutboxOf, Time, Timers};
 use std::convert::Infallible;
 use std::hash::Hash;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 /// bytes for the application at another host. it may get a field: make one with `Flow::new`
@@ -27,6 +26,11 @@ pub struct Flow {
     /// traffic class of its data, at a transport with `Transport::FLOW_CLASSES`. none: the
     /// transport's own
     pub class: Option<u8>,
+    /// port of the host that it leaves at, for a transport with `Transport::FLOW_PORTS`. none: the
+    /// transport picks
+    pub port: Option<u32>,
+    /// what it means to the applications, which get it with the flow
+    pub tag: u64,
 }
 
 impl Flow {
@@ -36,6 +40,8 @@ impl Flow {
             id,
             size,
             class: None,
+            port: None,
+            tag: 0,
         }
     }
 
@@ -44,6 +50,11 @@ impl Flow {
         assert!(
             self.class.is_none() || T::FLOW_CLASSES,
             "flow {} asks for a traffic class, and its transport picks them itself",
+            self.id
+        );
+        assert!(
+            self.port.is_none() || T::FLOW_PORTS,
+            "flow {} asks for a port, and its transport picks that itself",
             self.id
         );
     }
@@ -59,16 +70,21 @@ impl Flow {
 }
 
 /// the protocol at a host. a port is named by its number at the host
-pub trait Transport: Sized {
-    type Header: Hash + Clone;
-    type Timer: Hash + Clone;
-    type Record;
+pub trait Transport: Sized + Send {
+    type Header: Hash + Clone + Send;
+    type Timer: Hash + Clone + Send;
+    type Record: Send;
 
     /// packets between two hosts have to take the same links in both directions, if they have
     /// the same entropy value. a network where they do not is not built
     const SYMMETRIC_ROUTING: bool = false;
     /// data goes in the class that `Flow::class` names. without it a flow that names one panics
     const FLOW_CLASSES: bool = false;
+    /// a flow leaves at the port that `Flow::port` names. without it a flow that names one panics
+    const FLOW_PORTS: bool = false;
+    /// it sends and receives at every port of its host. without it it knows port 0 alone, and
+    /// `PerPort` gives each port one
+    const USES_ALL_PORTS: bool = false;
 
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache
@@ -85,10 +101,13 @@ pub trait Transport: Sized {
     fn link_changed<N: Nic<Self>>(&mut self, _port: u32, _nic: &mut N) {}
 }
 
-/// a transport that handles `M`, the messages of the switches' program to the host at the far
-/// end of a port. one that ignores them writes `impl MessageHandler<M> for T {}`
+/// a transport in a network whose programs send messages `M`. one that has nothing to do with
+/// them writes `impl MessageHandler<M> for T {}`
 pub trait MessageHandler<M>: Transport {
-    fn message<N: Nic<Self>>(&mut self, _port: u32, _message: M, _nic: &mut N) {}
+    /// a message for this host. gives it back if it is for the application
+    fn message<N: Nic<Self>>(&mut self, _from: Source, message: M, _nic: &mut N) -> Option<M> {
+        Some(message)
+    }
 }
 
 /// programs without messages
@@ -101,6 +120,11 @@ pub trait Nic<T: Transport> {
     fn ports(&self) -> u32;
     /// where `port` attaches: the source address of what it sends
     fn address(&self, port: u32) -> Address;
+    /// where `host` attaches on the network of `port`: the destination address of what is sent to
+    /// it from there. none if it does not
+    fn remote_address(&self, port: u32, host: HostId) -> Option<Address> {
+        self.directory().remote_address(self.address(port), host)
+    }
     fn directory(&self) -> &Directory;
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission;
     /// sends the answer to the packet being received, which reflects that packet's signal. in
@@ -127,37 +151,64 @@ pub trait Nic<T: Transport> {
     fn record(&mut self, record: impl Fn() -> T::Record);
     /// tells the application that the transport is done with `flow`, which it started
     fn sent(&mut self, flow: Flow);
-    /// tells the application that flow `id` from `src` has arrived in full
-    fn received(&mut self, src: HostId, id: u32);
+    /// tells the application that a flow has arrived in full
+    fn received(&mut self, flow: ReceivedFlow);
+}
+
+/// `Nic::remote_address`, where a flow needs one
+pub(super) fn resolve<T: Transport>(nic: &impl Nic<T>, port: u32, host: HostId) -> Address {
+    nic.remote_address(port, host).unwrap_or_else(|| {
+        let own = nic.host().0;
+        panic!(
+            "a flow from host {own} to host {}, which is not on the network of port {port}",
+            host.0
+        )
+    })
+}
+
+/// the port that `flow` leaves at: the one that it names, or one that leads to its destination, by its
+/// id if there are several
+pub(super) fn port_of<T: Transport>(flow: &Flow, nic: &impl Nic<T>) -> u32 {
+    match flow.port {
+        // a host with one port has no choice
+        Some(port) if nic.ports() > 1 => port,
+        _ => {
+            let ports = ports_to(nic, flow.dst);
+            let place = (flow.id as usize).checked_rem(ports.len());
+            place.map_or(0, |place| ports[place])
+        }
+    }
+}
+
+/// the ports that lead to `host`, by the numbers that the transport knows (`Directory::ports`)
+pub(super) fn ports_to<T: Transport>(nic: &impl Nic<T>, host: HostId) -> Vec<u32> {
+    match nic.ports() {
+        1 => nic.remote_address(0, host).map(|_| 0).into_iter().collect(),
+        _ => nic.directory().ports(nic.host(), host).collect(),
+    }
 }
 
 /// `T` and `A`: of the transport and of the application
 #[derive(Clone)]
 enum Timer<T, A> {
-    Credits(u32, CreditUpdate),
     Transport(T),
     App(A),
+    /// the link of this port is up again, unless another outage has come since
+    LinkUp(u32),
 }
 
-impl<T, A> PortTimer for Timer<T, A> {
-    fn credits(port: u32, update: CreditUpdate) -> Timer<T, A> {
-        Timer::Credits(port, update)
-    }
-}
-
-type TimerOf<T, A> = Timer<<T as Transport>::Timer, <A as Application>::Timer>;
+type TimerOf<T, A, M> = Timer<<T as Transport>::Timer, <A as Application<M>>::Timer>;
 
 #[derive(Clone)]
-pub struct HostNode<T: Transport, A: Application = (), S: Program<T::Header> = ()> {
-    stack: Stack<T, A>,
-    timers: Timers<TimerOf<T, A>>,
-    program: PhantomData<fn() -> S>,
+pub struct HostNode<T: Transport, A: Application<S::Message> = (), S: Program<T::Header> = ()> {
+    stack: Stack<T, A, S>,
+    timers: Timers<TimerOf<T, A, S::Message>>,
 }
 
 /// all of a host but its timers
 #[derive(Clone)]
-struct Stack<T, A> {
-    link: LinkLayer,
+struct Stack<T: Transport, A, S: Program<T::Header>> {
+    link: LinkLayer<S::Shim>,
     transport: T,
     app: A,
     flows: Flows,
@@ -165,10 +216,12 @@ struct Stack<T, A> {
 
 /// what is below the transport
 #[derive(Clone)]
-struct LinkLayer {
+struct LinkLayer<G> {
     id: HostId,
-    ports: Ports,
+    ports: Ports<G>,
     credits: Option<Box<Credits>>,
+    /// nothing comes after this before the credits have caught up, or the visit has ended
+    limit: Time,
     directory: Arc<Directory>,
     /// what the transport told the application in the call being handled
     notices: Vec<Notice>,
@@ -186,10 +239,11 @@ struct Flows {
     sent: usize,
 }
 
+/// a port of the host, and the address it has at the switch
 #[derive(Clone)]
-struct Attached {
+struct Attached<G> {
     address: Address,
-    port: Port,
+    port: Port<G>,
     /// when the transport wants `port_idle`
     notify: Notify,
 }
@@ -207,14 +261,14 @@ enum Notify {
 /// a cache miss
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
-enum Ports {
-    One(Attached),
-    Many(Box<[Attached]>),
+enum Ports<G> {
+    One(Attached<G>),
+    Many(Box<[Attached<G>]>),
 }
 
-impl Ports {
+impl<G: Copy> Ports<G> {
     #[inline(always)]
-    fn all(&self) -> &[Attached] {
+    fn all(&self) -> &[Attached<G>] {
         match self {
             Ports::One(port) => std::slice::from_ref(port),
             Ports::Many(ports) => ports,
@@ -235,18 +289,24 @@ impl Ports {
     }
 }
 
-impl std::ops::Index<u32> for Ports {
-    type Output = Attached;
+impl<G: Copy> PortsOf<G> for Ports<G> {
+    fn port(&mut self, number: u32) -> &mut Port<G> {
+        &mut self[number].port
+    }
+}
+
+impl<G: Copy> std::ops::Index<u32> for Ports<G> {
+    type Output = Attached<G>;
 
     #[inline(always)]
-    fn index(&self, port: u32) -> &Attached {
+    fn index(&self, port: u32) -> &Attached<G> {
         &self.all()[port as usize]
     }
 }
 
-impl std::ops::IndexMut<u32> for Ports {
+impl<G: Copy> std::ops::IndexMut<u32> for Ports<G> {
     #[inline(always)]
-    fn index_mut(&mut self, port: u32) -> &mut Attached {
+    fn index_mut(&mut self, port: u32) -> &mut Attached<G> {
         let ports = match self {
             Ports::One(port) => std::slice::from_mut(port),
             Ports::Many(ports) => ports,
@@ -258,34 +318,39 @@ impl std::ops::IndexMut<u32> for Ports {
 #[derive(Clone, Copy)]
 enum Notice {
     Sent(Flow),
-    Received(HostId, u32),
+    Received(ReceivedFlow),
 }
 
-type OutOf<'a, T, A, S> =
-    Effects<'a, Frame, HeadersOf<<T as Transport>::Header, S>, TimerOf<T, A>, RecordOf<T, A, S>>;
+type EffectsOf<'a, T, A, S> = Effects<
+    'a,
+    Frame<<S as Program<<T as Transport>::Header>>::Shim>,
+    HeadersOf<<T as Transport>::Header, S>,
+    TimerOf<T, A, <S as Program<<T as Transport>::Header>>::Message>,
+    RecordOf<T, A, S>,
+>;
 
-/// the host below its transport, for one call
-struct Below<'a, 'b, T: Transport, A: Application, S: Program<T::Header>> {
+/// the host as its transport sees it, for one call
+struct NicContext<'a, 'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>> {
     now: Time,
-    link: &'a mut LinkLayer,
+    link: &'a mut LinkLayer<S::Shim>,
     /// of the packet being received
     shim: S::Shim,
-    out: &'a mut OutOf<'b, T, A, S>,
+    out: &'a mut EffectsOf<'b, T, A, S>,
 }
 
-/// the host below its application, for one call
-struct Calls<'a, 'b, T: Transport, A: Application, S: Program<T::Header>> {
+/// the host as its application sees it, for one call
+struct HostContext<'a, 'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>> {
     transport: &'a mut T,
     flows: &'a mut Flows,
-    below: Below<'a, 'b, T, A, S>,
+    nic: NicContext<'a, 'b, T, A, S>,
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T, A, S> {
     /// each port with the address it attaches at. port `n` sends on outgoing edge `n` and
     /// hears incoming edge `n`
     pub(super) fn new(
         id: HostId,
-        ports: Vec<(Address, Port)>,
+        ports: Vec<(Address, Port<S::Shim>)>,
         credits: Option<Box<Credits>>,
         (transport, app): (T, A),
         directory: Arc<Directory>,
@@ -308,6 +373,7 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
                     id,
                     ports,
                     credits,
+                    limit: Time::ZERO,
                     directory,
                     notices: Vec::new(),
                     cuts: None,
@@ -317,7 +383,6 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
                 flows: Flows::default(),
             },
             timers: Timers::default(),
-            program: PhantomData,
         }
     }
 
@@ -342,11 +407,11 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
     }
 
     /// panics if the host has no such port
-    pub fn port(&self, port: u32) -> &Port {
+    pub fn port(&self, port: u32) -> &Port<S::Shim> {
         &self.stack.link.ports[port].port
     }
 
-    pub fn ports(&self) -> impl Iterator<Item = &Port> {
+    pub fn ports(&self) -> impl Iterator<Item = &Port<S::Shim>> {
         self.stack.link.ports.all().iter().map(|at| &at.port)
     }
 
@@ -359,17 +424,25 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
-        let timers = &mut self.timers;
-        let mut stack = In::<T, A, S>(&mut self.stack, PhantomData);
+        let HostNode { stack, timers } = self;
         out.bodies.fetch(inbox);
         inbox.sort();
+        stack.link.limit = inbox.until().min(stack.link.credits_due());
         // as `kernel::handle`, with the ports ahead of the timers
         loop {
-            let (port, due) = stack.0.link.ports.due();
+            let (port, due) = stack.link.ports.due();
             let (input, timer, message) = (inbox.next_input(), timers.next(), inbox.next_message());
             let now = input.min(message).min(due).min(timer);
-            if now > inbox.until() || out.has_violation() {
-                return due.min(timer);
+            if now > stack.link.limit || out.has_violation() {
+                let until = inbox.until();
+                // what was due may be so later
+                if stack
+                    .link
+                    .catch_up(now, until, &mut Effects::new(now, timers, out))
+                {
+                    continue;
+                }
+                return due.min(timer).min(stack.link.credits_due());
             }
             if now == input {
                 if let Some((_, input)) = inbox.input() {
@@ -384,18 +457,45 @@ impl<T: Transport, A: Application, S: Program<T::Header>> HostNode<T, A, S> {
                 if now == due {
                     stack.tx_done(now, port, &mut Effects::new(now, timers, out));
                 } else if let Some(timer) = timers.pop() {
-                    stack.goes_off(now, timer, &mut Effects::new(now, timers, out));
+                    stack.timer(now, timer, &mut Effects::new(now, timers, out));
                 }
             }
         }
     }
 }
 
-/// a host in a network whose switches run `S`
-struct In<'a, T, A, S>(&'a mut Stack<T, A>, PhantomData<fn() -> S>);
+impl<G: Copy> LinkLayer<G> {
+    /// when the credits have something to do
+    #[inline(always)]
+    fn credits_due(&self) -> Time {
+        let credits = self.credits.as_ref();
+        credits.map_or(Time::MAX, |credits| credits.next())
+    }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
-    fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut OutOf<T, A, S>) {
+    /// what they do has changed
+    #[inline(always)]
+    fn limit(&mut self) {
+        self.limit = self.limit.min(self.credits_due());
+    }
+
+    /// does what they had to before `now`, in a visit up to `until`. false if that was nothing
+    #[inline(always)]
+    fn catch_up(&mut self, now: Time, until: Time, out: &mut impl Wire<Shim = G>) -> bool {
+        let Some(credits) = &mut self.credits else {
+            return false;
+        };
+        let now = now.min(after(until));
+        let is_behind = credits.next() < now;
+        if is_behind {
+            credits.catch_up_all(now, &mut self.ports, out);
+        }
+        self.limit = until.min(credits.next());
+        is_behind
+    }
+}
+
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A, S> {
+    fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut EffectsOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
@@ -406,50 +506,49 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
     fn parts<'a, 'b>(
         &'a mut self,
         now: Time,
-        out: &'a mut OutOf<'b, T, A, S>,
-    ) -> (&'a mut A, Calls<'a, 'b, T, A, S>) {
-        let stack = &mut *self.0;
-        let below = Below {
+        out: &'a mut EffectsOf<'b, T, A, S>,
+    ) -> (&'a mut A, HostContext<'a, 'b, T, A, S>) {
+        let nic = NicContext {
             now,
-            link: &mut stack.link,
+            link: &mut self.link,
             shim: S::Shim::default(),
             out,
         };
-        let calls = Calls {
-            transport: &mut stack.transport,
-            flows: &mut stack.flows,
-            below,
+        let host = HostContext {
+            transport: &mut self.transport,
+            flows: &mut self.flows,
+            nic,
         };
-        (&mut stack.app, calls)
+        (&mut self.app, host)
     }
 
     /// tells the application what the transport reported, and what that led to in turn
     #[inline(always)]
-    fn settle(&mut self, now: Time, out: &mut OutOf<T, A, S>) {
-        if !self.0.link.notices.is_empty() {
+    fn settle(&mut self, now: Time, out: &mut EffectsOf<T, A, S>) {
+        if !self.link.notices.is_empty() {
             self.report(now, out);
         }
     }
 
     #[inline(never)]
-    fn report(&mut self, now: Time, out: &mut OutOf<T, A, S>) {
+    fn report(&mut self, now: Time, out: &mut EffectsOf<T, A, S>) {
         let mut next = 0;
-        while let Some(notice) = self.0.link.notices.get(next).copied() {
+        while let Some(notice) = self.link.notices.get(next).copied() {
             next += 1;
-            let (app, mut calls) = self.parts(now, out);
+            let (app, mut host) = self.parts(now, out);
             match notice {
                 Notice::Sent(flow) => {
-                    calls.flows.sent += 1;
-                    app.sent(flow, &mut calls);
+                    host.flows.sent += 1;
+                    app.sent(flow, &mut host);
                 }
-                Notice::Received(src, id) => app.received(src, id, &mut calls),
+                Notice::Received(flow) => app.received(flow, &mut host),
             }
         }
-        self.0.link.notices.clear();
+        self.link.notices.clear();
     }
 
     #[inline(always)]
-    fn receive(&mut self, delivery: &Delivery<Frame>, out: &mut OutOf<T, A, S>)
+    fn receive(&mut self, delivery: &Delivery<Frame<S::Shim>>, out: &mut EffectsOf<T, A, S>)
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
@@ -458,27 +557,32 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
             return self.receive_control(delivery, out);
         };
         let headers = out.bodies().take(headers);
-        let LinkLayer { cuts, ports, .. } = &self.0.link;
+        let LinkLayer { cuts, ports, .. } = &self.link;
         if let Some(cuts) = cuts
-            && cuts.matter(now)
+            && cuts.may_hit(now)
             && cuts.hit(now, &ports[port].port, port, packet.bytes())
         {
             return out.lost(now, || Loss::corrupted(packet));
         }
-        let (_, mut calls) = self.parts(now, out);
-        calls.below.arrives(port, packet.class(), packet.bytes());
+        let (_, mut host) = self.parts(now, out);
+        host.nic.arrives(port, packet.class(), packet.bytes());
+        let dst = packet.dst();
         match headers {
+            _ if host.nic.link.ports[port].address != dst && !dst.is_link_local() => {
+                return host.nic.out.lost(now, || Loss::Unroutable { dst });
+            }
             Headers::Message(message) => {
-                calls.transport.message(port, message, &mut calls.below);
+                let device = host.nic.link.directory.device(packet.src());
+                let from = Source { port, device };
+                if let Some(message) = host.transport.message(from, message, &mut host.nic) {
+                    let (app, mut host) = self.parts(now, out);
+                    app.message(from, message, &mut host);
+                }
             }
-            _ if calls.below.link.ports[port].address != packet.dst() => {
-                let dst = packet.dst();
-                return calls.below.out.lost(now, || Loss::Unroutable { dst });
-            }
-            Headers::Transport { header, shim } => {
-                calls.below.shim = shim;
+            Headers::Transport(header) => {
+                host.nic.shim = packet.shim;
                 let packet = packet.with(header);
-                calls.transport.receive(port, packet, &mut calls.below);
+                host.transport.receive(port, packet, &mut host.nic);
             }
             Headers::Connect(_) => {}
         }
@@ -487,22 +591,31 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
 
     /// what is no packet
     #[inline(never)]
-    fn receive_control(&mut self, delivery: &Delivery<Frame>, out: &mut OutOf<T, A, S>) {
+    fn receive_control(
+        &mut self,
+        delivery: &Delivery<Frame<S::Shim>>,
+        out: &mut EffectsOf<T, A, S>,
+    ) {
         let (now, port) = (delivery.time, delivery.from.0);
-        let (_, mut calls) = self.parts(now, out);
+        if let Frame::Control(Control::LossOfSignal { until, packets }) = delivery.message {
+            let until = until.into();
+            return self.link_down(now, port, Outage::Disabled { until, packets }, out);
+        }
+        let (_, mut host) = self.parts(now, out);
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
-                let at = &mut calls.below.link.ports[port];
-                let queue = at.port.queue_of(class);
-                at.port.pause(now, queue, paused, calls.below.out);
+                let pause = (host.nic.link.ports[port].port.queue_of(class), paused);
+                host.nic.serve(port, |port, wire| {
+                    port.pause(now, HeldBy::FarEnd, pause, wire);
+                });
+                let at = &mut host.nic.link.ports[port];
                 if at.notify != Notify::Never {
-                    at.port.call_back(now, calls.below.out);
+                    at.port.call_back(now, host.nic.out);
                 }
             }
             Frame::Control(Control::Credits(update, counts)) => {
-                calls.below.credits(port, update, counts, calls.transport);
+                host.nic.credits(port, update, counts, host.transport);
             }
-            // no host has a fiber to an optical circuit switch
             Frame::Control(Control::Connect(_) | Control::LossOfSignal { .. })
             | Frame::Packet(_) => {}
         }
@@ -512,92 +625,130 @@ impl<T: Transport, A: Application, S: Program<T::Header>> In<'_, T, A, S> {
         self.settle(now, out);
     }
 
-    fn goes_off(&mut self, now: Time, timer: TimerOf<T, A>, out: &mut OutOf<T, A, S>) {
-        let (app, mut calls) = self.parts(now, out);
+    fn timer(&mut self, now: Time, timer: TimerOf<T, A, S::Message>, out: &mut EffectsOf<T, A, S>) {
+        let (app, mut host) = self.parts(now, out);
         match timer {
-            Timer::Transport(timer) => calls.transport.timer(timer, &mut calls.below),
-            Timer::App(timer) => app.timer(timer, &mut calls),
-            Timer::Credits(port, update) => calls.below.due(port, update),
+            Timer::Transport(timer) => host.transport.timer(timer, &mut host.nic),
+            Timer::App(timer) => app.timer(timer, &mut host),
+            Timer::LinkUp(port) => {
+                if host.nic.link.ports[port].port.up_at() == now {
+                    app.link_changed(port, &mut host);
+                }
+            }
         }
         self.settle(now, out);
     }
 
     #[inline(always)]
-    fn tx_done(&mut self, now: Time, port: u32, out: &mut OutOf<T, A, S>) {
-        let (_, mut calls) = self.parts(now, out);
-        calls.below.sent(port, calls.transport);
-        let freed = calls
-            .below
-            .serve(port, |port, wire| port.tx_done(now, wire));
-        calls.below.freed(port, freed, calls.transport);
+    fn tx_done(&mut self, now: Time, port: u32, out: &mut EffectsOf<T, A, S>) {
+        let (_, mut host) = self.parts(now, out);
+        host.nic.sent(port, host.transport);
+        let freed = host.nic.serve(port, |port, wire| port.tx_done(now, wire));
+        host.nic.freed(port, freed, host.transport);
         self.settle(now, out);
     }
 
-    fn start(&mut self, now: Time, input: A::Input, out: &mut OutOf<T, A, S>) {
-        let (app, mut calls) = self.parts(now, out);
-        app.input(input, &mut calls);
+    fn start(&mut self, now: Time, input: A::Input, out: &mut EffectsOf<T, A, S>) {
+        let (app, mut host) = self.parts(now, out);
+        app.input(input, &mut host);
         self.settle(now, out);
     }
 
-    fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut OutOf<T, A, S>) {
-        let (_, mut calls) = self.parts(now, out);
-        if port >= calls.below.ports() {
+    fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut EffectsOf<T, A, S>) {
+        let (app, mut host) = self.parts(now, out);
+        if port >= host.nic.ports() {
             return;
         }
         if let Outage::CableCut { until } = outage {
-            let LinkLayer { cuts, ports, .. } = &mut *calls.below.link;
+            let LinkLayer { cuts, ports, .. } = &mut *host.nic.link;
             let cuts = cuts.get_or_insert_default();
             cuts.begin(now, &ports[port].port, port, until);
         }
-        if let (true, Some(credits)) = (outage.drops(now), &mut calls.below.link.credits) {
-            while credits.emptied(port).is_some() {}
-        }
-        let freed = calls
-            .below
+        let freed = host
+            .nic
             .serve(port, |port, wire| port.link_down(now, outage, wire));
         let emptied = freed || outage.drops(now);
-        calls.below.freed(port, emptied, calls.transport);
-        calls.transport.link_changed(port, &mut calls.below);
+        host.nic.freed(port, emptied, host.transport);
+        host.transport.link_changed(port, &mut host.nic);
+        if A::LINK_CHANGED {
+            let up_at = host.nic.link.ports[port].port.up_at();
+            if now < up_at && up_at < Time::MAX {
+                host.nic.out.timer(up_at - now, Timer::LinkUp(port));
+            }
+            app.link_changed(port, &mut host);
+        }
         self.settle(now, out);
     }
 }
 
-impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A, S> {
+impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
+    NicContext<'_, 'b, T, A, S>
+{
     /// `next` may send one packet of `port`
     #[inline(always)]
     fn serve<R>(
         &mut self,
         port: u32,
-        next: impl FnOnce(&mut Port, &mut OutOf<'b, T, A, S>) -> R,
+        next: impl FnOnce(&mut Port<S::Shim>, &mut EffectsOf<'b, T, A, S>) -> R,
     ) -> R {
         let LinkLayer { ports, credits, .. } = &mut *self.link;
         let at = &mut ports[port].port;
-        let before = at.counters().packets;
         let done = next(at, self.out);
-        if let Some(credits) = credits
-            && at.counters().packets > before
-        {
-            credits.dequeued(self.now, port, at, self.out);
+        if let Some(credits) = credits {
+            credits.sent(self.now, port, at);
+            self.link.limit();
         }
         done
     }
 
+    /// the port to `device`, and where it attaches
+    fn way(&self, device: DeviceId) -> (u32, Address) {
+        let LinkLayer { id, directory, .. } = &*self.link;
+        let way = directory.port_to(*id, device);
+        way.unwrap_or_else(|| panic!("host {} has no way to {device:?}", id.0))
+    }
+
+    /// a packet that is not of the transport
+    fn send_control(
+        &mut self,
+        port: u32,
+        (dst, class, bytes): (Address, u8, u32),
+        headers: HeadersOf<T::Header, S>,
+    ) {
+        let src = self.link.ports[port].address;
+        let packet = Packet {
+            class,
+            ..Packet::new(dst, src, bytes, headers)
+        };
+        let (fields, headers) = packet.describe();
+        self.enqueue(port, fields.with_shim(S::Shim::default()), headers);
+    }
+
     #[inline(always)]
-    fn enqueue(&mut self, port: u32, packet: Packet<T::Header>, shim: S::Shim) -> Admission {
-        let (packet, header) = packet.split();
-        let headers = (self.out.bodies()).put(Headers::Transport { header, shim });
-        let packet = (&packet, headers);
+    fn send_packet(&mut self, port: u32, packet: Packet<T::Header>, shim: S::Shim) -> Admission {
+        let (fields, header) = packet.split();
+        self.enqueue(port, fields.with_shim(shim), Headers::Transport(header))
+    }
+
+    #[inline(always)]
+    fn enqueue(
+        &mut self,
+        port: u32,
+        mut packet: Fields<S::Shim>,
+        headers: HeadersOf<T::Header, S>,
+    ) -> Admission {
+        let headers = self.out.bodies().put(headers);
+        let class = packet.class();
+        let packet = (&mut packet, headers);
         let LinkLayer { ports, credits, .. } = &mut *self.link;
         let (at, limit) = (&mut ports[port].port, |_, _| u64::MAX);
         match credits {
-            None => at.admit(
-                self.now,
-                at.queue_of(packet.0.class()),
-                packet,
-                limit,
-                self.out,
-            ),
-            Some(credits) => credits.admit(self.now, port, at, packet, limit, self.out),
+            None => at.admit(self.now, at.queue_of(class), packet, limit, self.out),
+            Some(credits) => {
+                let admission = credits.admit(self.now, port, at, packet, limit, self.out);
+                self.link.limit();
+                admission
+            }
         }
     }
 
@@ -606,10 +757,8 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
     fn arrives(&mut self, port: u32, class: u8, bytes: u32) {
         if let Some(credits) = &mut self.link.credits {
             credits.arrives(port, class, bytes);
-            if let Some(freed) = credits.passed() {
-                let at = &mut self.link.ports[port].port;
-                credits.free(self.now, freed, at, self.out);
-            }
+            credits.passes(self.now);
+            self.link.limit();
         }
     }
 
@@ -629,22 +778,16 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
         match update {
             CreditUpdate::Freed => {
                 let port = from - ports.all().len() as u32;
-                credits.returned(port, &mut ports[port].port, counts);
-                let now = self.now;
-                let freed = self.serve(port, |port, wire| port.resume(now, wire));
-                self.freed(port, freed, transport);
+                if credits.returned(port, &mut ports[port].port, counts) {
+                    let now = self.now;
+                    let freed = self.serve(port, |port, wire| port.resume(now, wire));
+                    self.freed(port, freed, transport);
+                }
             }
             CreditUpdate::Consumed => {
-                let at = &mut ports[from].port;
-                credits.synchronized(self.now, from, at, counts, self.out);
+                credits.synchronized(self.now, from, counts);
+                self.link.limit();
             }
-        }
-    }
-
-    fn due(&mut self, port: u32, update: CreditUpdate) {
-        if let Some(credits) = &mut self.link.credits {
-            let at = &mut self.link.ports[port].port;
-            credits.due(self.now, port, update, at, self.out);
         }
     }
 
@@ -687,7 +830,9 @@ impl<'b, T: Transport, A: Application, S: Program<T::Header>> Below<'_, 'b, T, A
     }
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '_, T, A, S> {
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Nic<T>
+    for NicContext<'_, '_, T, A, S>
+{
     fn now(&self) -> Time {
         self.now
     }
@@ -710,12 +855,12 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '
 
     #[inline(always)]
     fn send(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        self.enqueue(port, packet, S::Shim::default())
+        self.send_packet(port, packet, S::Shim::default())
     }
 
     #[inline(always)]
     fn reply(&mut self, port: u32, packet: Packet<T::Header>) -> Admission {
-        self.enqueue(port, packet, S::reflect(&self.shim))
+        self.send_packet(port, packet, S::reflect(&self.shim))
     }
 
     #[inline(always)]
@@ -757,22 +902,31 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Nic<T> for Below<'_, '
         self.link.notices.push(Notice::Sent(flow));
     }
 
-    fn received(&mut self, src: HostId, id: u32) {
-        self.link.notices.push(Notice::Received(src, id));
+    fn received(&mut self, flow: ReceivedFlow) {
+        self.link.notices.push(Notice::Received(flow));
     }
 }
 
-impl<T: Transport, A: Application, S: Program<T::Header>> Host<A> for Calls<'_, '_, T, A, S> {
+impl<T, A, S> Host<A, S::Message> for HostContext<'_, '_, T, A, S>
+where
+    T: Transport,
+    A: Application<S::Message>,
+    S: Program<T::Header>,
+{
     fn now(&self) -> Time {
-        self.below.now
+        self.nic.now
     }
 
     fn id(&self) -> HostId {
-        self.below.link.id
+        self.nic.link.id
+    }
+
+    fn is_up(&self, port: u32) -> bool {
+        Nic::is_up(&self.nic, port)
     }
 
     fn start(&mut self, flow: Flow) {
-        let (host, id) = (self.below.link.id.0, flow.id);
+        let (host, id) = (self.nic.link.id.0, flow.id);
         assert!(
             flow.size > 0,
             "host {host} starts flow {id}, which has no bytes"
@@ -782,14 +936,34 @@ impl<T: Transport, A: Application, S: Program<T::Header>> Host<A> for Calls<'_, 
         }
         self.flows.started += 1;
         flow.check::<T>();
-        self.transport.start(flow, &mut self.below);
+        self.transport.start(flow, &mut self.nic);
+    }
+
+    fn send_message(
+        &mut self,
+        to: impl Into<Destination>,
+        class: u8,
+        bytes: u32,
+        message: S::Message,
+    ) {
+        let (port, dst) = match to.into() {
+            Destination::Port(port) => (port, Address::LINK),
+            Destination::Device(device) => self.nic.way(device),
+        };
+        (self.nic).send_control(port, (dst, class, bytes), Headers::Message(message));
+    }
+
+    fn connect(&mut self, ocs: OcsId, connections: Connections) {
+        let (port, dst) = self.nic.way(ocs.into());
+        let bytes = CONTROL + 8 * connections.len() as u32;
+        (self.nic).send_control(port, (dst, 0, bytes), Headers::Connect(connections));
     }
 
     fn timer(&mut self, delay: Duration, timer: A::Timer) {
-        self.below.out.timer(delay, Timer::App(timer));
+        self.nic.out.timer(delay, Timer::App(timer));
     }
 
     fn record(&mut self, record: impl Fn() -> A::Record) {
-        self.below.out.record(|| Record::App(record()));
+        self.nic.out.record(|| Record::App(record()));
     }
 }

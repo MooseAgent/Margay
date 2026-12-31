@@ -64,7 +64,7 @@ pub const fn lossless(size: u64) -> Buffer {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 16)),
-            resume: 0,
+            xon_offset: 0,
         }),
         ..Buffer::new(size - 24 * (8 * 1_048 + 27_096))
     }

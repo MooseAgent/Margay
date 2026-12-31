@@ -98,7 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (trimmed, dropped) = lost(run.nodes());
     let mut ended = 0;
     for (time, _, record) in &trace {
-        if let Record::Transport(ndp::Done {
+        if let Record::Transport(ndp::Completion {
             flow,
             retransmits: again,
             ..

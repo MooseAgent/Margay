@@ -29,34 +29,34 @@ const SMALL: u32 = 2;
 
 /// what is to come to one part of a node
 #[derive(Clone)]
-struct Cell {
+struct Mailbox {
     /// `Visit::lag`
     lag: u64,
     /// when it has something to do though no message comes: an input, or what it has set
     next: u64,
     /// the pass that the calendar has the part for on that account
-    listed: u64,
-    /// it has so many lists in `Cells::lists`, from this place on: one for each pass kept, by its
+    scheduled: u64,
+    /// it has so many lists in `Mailboxes::lists`, from this place on: one for each pass kept, by its
     /// number modulo how many they are
-    kept: u32,
+    passes: u32,
     first: u32,
     /// as many bits of size as its last messages took
     size: u32,
-    /// the first of those in `Cells::handed` that are for it. `NOTHING`: none
-    handed: u32,
+    /// the first of those in `Mailboxes::received` that are for it. `NOTHING`: none
+    received: u32,
 }
 
 const NOTHING: u32 = u32::MAX;
 
-impl Cell {
+impl Mailbox {
     /// the place of the list for a pass
     #[inline(always)]
     fn list(&self, pass: u64) -> usize {
-        self.first as usize + (pass as usize & (self.kept as usize - 1))
+        self.first as usize + (pass as usize & (self.passes as usize - 1))
     }
 
     fn lists(&self) -> Range<usize> {
-        self.first as usize..self.first as usize + self.kept as usize
+        self.first as usize..self.first as usize + self.passes as usize
     }
 }
 
@@ -97,16 +97,16 @@ impl<M> List<M> {
 
 /// memory for messages, or for their bodies, by bits of size. what a visit has just read is in
 /// the cache, and is where the next ones are written
-struct Free<T> {
+struct Pool<T> {
     sizes: [Vec<Vec<T>>; 32],
     /// keeps no more than this of a size. threads hand each other memory with messages in it,
     /// and one may get more than it gives
     most: usize,
 }
 
-impl<T> Free<T> {
-    fn new(most: usize) -> Free<T> {
-        Free {
+impl<T> Pool<T> {
+    fn new(most: usize) -> Pool<T> {
+        Pool {
             sizes: std::array::from_fn(|_| Vec::new()),
             most,
         }
@@ -121,19 +121,19 @@ impl<T> Free<T> {
     fn give(&mut self, memory: Vec<T>) {
         let size = memory.capacity().checked_ilog2();
         // none for a type without a size, whose capacity has no end
-        if let Some(free) = size.and_then(|size| self.sizes.get_mut(size as usize))
-            && free.len() < self.most
+        if let Some(pool) = size.and_then(|size| self.sizes.get_mut(size as usize))
+            && pool.len() < self.most
         {
-            free.push(memory);
+            pool.push(memory);
         }
     }
 }
 
-impl<M: Copy> Free<Item<M>> {
+impl<M: Copy> Pool<Item<M>> {
     /// gives a list memory for 2 to the power of `size` messages. `item`: any, to fill what is
     /// new
     #[inline(never)]
-    fn widen(&mut self, list: &mut List<M>, size: u32, item: &Item<M>) {
+    fn grow(&mut self, list: &mut List<M>, size: u32, item: &Item<M>) {
         let memory = self.take(size);
         let mut memory = memory.unwrap_or_else(|| vec![*item; 1 << size]);
         if !list.is_empty() {
@@ -145,9 +145,9 @@ impl<M: Copy> Free<Item<M>> {
 
     /// the same for so many more than a list has
     #[inline(never)]
-    fn widen_for(&mut self, list: &mut List<M>, more: usize) {
+    fn grow_for(&mut self, list: &mut List<M>, more: usize) {
         let item = list.memory[0];
-        self.widen(list, bits(list.count + more), &item);
+        self.grow(list, bits(list.count + more), &item);
     }
 
     fn append(&mut self, list: &mut List<M>, items: &[Item<M>]) {
@@ -155,7 +155,7 @@ impl<M: Copy> Free<Item<M>> {
             return;
         };
         if count > list.memory.len() {
-            self.widen(list, bits(count), item);
+            self.grow(list, bits(count), item);
         }
         list.memory[list.count..count].copy_from_slice(items);
         list.count = count;
@@ -163,9 +163,9 @@ impl<M: Copy> Free<Item<M>> {
 }
 
 /// a copy of a run has memory of its own
-impl<T> Clone for Free<T> {
-    fn clone(&self) -> Free<T> {
-        Free::new(self.most)
+impl<T> Clone for Pool<T> {
+    fn clone(&self) -> Pool<T> {
+        Pool::new(self.most)
     }
 }
 
@@ -176,7 +176,7 @@ fn bits(items: usize) -> u32 {
 }
 
 /// a message to a part, by place, with all of its time
-type Later<M> = (u32, u64, Item<M>);
+type Pending<M> = (u32, u64, Item<M>);
 
 /// what a part gets
 pub(super) struct Visit<M> {
@@ -188,9 +188,9 @@ pub(super) struct Visit<M> {
     pub(super) list: List<M>,
 }
 
-/// where a message goes: a pass and its slot, which is a place in `Cells::lists`, with the time from
+/// where a message goes: a pass and its slot, which is a place in `Mailboxes::lists`, with the time from
 /// which on others go elsewhere
-pub(super) struct Near {
+pub(super) struct PassSlot {
     pub(super) pass: u64,
     pub(super) slot: u32,
     pub(super) until: u64,
@@ -223,83 +223,83 @@ impl<M, B> Default for Mail<M, B> {
 /// what the parts on one thread have to come, by place, and after them what it has sent to
 /// those of other threads: that stays here until the pass it is for
 #[derive(Clone)]
-pub(super) struct Cells<M, B> {
-    cells: Vec<Cell>,
+pub(super) struct Mailboxes<M, B> {
+    mailboxes: Vec<Mailbox>,
     /// one that is empty has no memory
     lists: Vec<List<M>>,
     /// how many are of this thread
-    pub(super) own: u32,
+    pub(super) local: u32,
     /// from other threads, for the pass in progress: messages for one part, and the next that
     /// are for it
-    handed: Vec<(Packed<M, B>, u32)>,
+    received: Vec<(Packed<M, B>, u32)>,
     pub(super) calendar: Calendar,
     /// the pass in progress
     now: Now,
     /// the run has done all that was due before this time
-    begun: u64,
-    free: Free<Item<M>>,
-    free_bodies: Free<B>,
+    done_before: u64,
+    pool: Pool<Item<M>>,
+    body_pool: Pool<B>,
     /// each for the first pass in which its own is among those kept
-    far: Wheel<Later<M>>,
+    far: Wheel<Pending<M>>,
     /// what a run left in passes that the next cannot go back to
-    left: Vec<Later<M>>,
+    leftover: Vec<Pending<M>>,
 }
 
-impl<M, B> Cells<M, B> {
+impl<M, B> Mailboxes<M, B> {
     /// for `Sequential`
-    pub(super) fn none() -> Cells<M, B> {
-        Cells::new(0, Calendar::new((1, 0), 1, Vec::new()), &[])
+    pub(super) fn none() -> Mailboxes<M, B> {
+        Mailboxes::new(0, Calendar::new((1, 0), 1, Vec::new()), &[])
     }
 
-    /// `own`: how many parts are of this thread. `ahead`: by place, how many passes after the
+    /// `local`: how many parts are of this thread. `ahead`: by place, how many passes after the
     /// one in progress most messages are for
-    pub(super) fn new(own: u32, calendar: Calendar, ahead: &[u64]) -> Cells<M, B> {
+    pub(super) fn new(local: u32, calendar: Calendar, ahead: &[u64]) -> Mailboxes<M, B> {
         let mut lists = 0;
-        let cell = |(visit, ahead): (&bounds::Visit, &u64)| {
+        let mailbox = |(visit, ahead): (&bounds::Visit, &u64)| {
             // one that takes long to send is for a later pass than others
             let kept = (*ahead).min(MOST) + calendar.back + 2;
             let kept = kept.next_power_of_two().clamp(LEAST, MOST) as u32;
             let first = lists;
             lists += kept;
-            Cell {
+            Mailbox {
                 lag: visit.lag,
                 next: NEVER,
-                listed: NONE,
-                kept,
+                scheduled: NONE,
+                passes: kept,
                 first,
                 size: SMALL,
-                handed: NOTHING,
+                received: NOTHING,
             }
         };
-        let cells: Vec<_> = calendar.visits().iter().zip(ahead).map(cell).collect();
-        Cells {
-            own,
-            handed: Vec::new(),
-            cells,
+        let mailboxes: Vec<_> = calendar.visits().iter().zip(ahead).map(mailbox).collect();
+        Mailboxes {
+            local,
+            received: Vec::new(),
+            mailboxes,
             lists: (0..lists).map(|_| List::default()).collect(),
             now: calendar.bounds.now(0),
-            begun: 0,
-            free: Free::new(ahead.len().max(64)),
-            free_bodies: Free::new(ahead.len().max(64)),
+            done_before: 0,
+            pool: Pool::new(ahead.len().max(64)),
+            body_pool: Pool::new(ahead.len().max(64)),
             calendar,
             far: Wheel::default(),
-            left: Vec::new(),
+            leftover: Vec::new(),
         }
     }
 }
 
-impl<M: Copy, B> Cells<M, B> {
-    /// where a message to a part goes that arrives at `time`. none if it has to be `put_off`
+impl<M: Copy, B> Mailboxes<M, B> {
+    /// where a message to a part goes that arrives at `time`. none if it has to be `push_far`
     #[inline(always)]
-    pub(super) fn near(&self, place: u32, time: u64) -> Option<Near> {
-        let (calendar, cell) = (&self.calendar, &self.cells[place as usize]);
-        let (pass, until) = calendar.bounds.pass_until(cell.lag, time);
-        if pass + calendar.back >= calendar.front + u64::from(cell.kept) {
+    pub(super) fn slot_for(&self, place: u32, time: u64) -> Option<PassSlot> {
+        let (calendar, mailbox) = (&self.calendar, &self.mailboxes[place as usize]);
+        let (pass, until) = calendar.bounds.pass_until(mailbox.lag, time);
+        if pass + calendar.back >= calendar.front + u64::from(mailbox.passes) {
             return None;
         }
-        Some(Near {
+        Some(PassSlot {
             pass,
-            slot: cell.list(pass) as u32,
+            slot: mailbox.list(pass) as u32,
             until: until.min(END),
         })
     }
@@ -312,7 +312,7 @@ impl<M: Copy, B> Cells<M, B> {
             if list.is_empty() {
                 return None;
             }
-            self.free.widen_for(list, most);
+            self.pool.grow_for(list, most);
         }
         let List { memory, count } = list;
         Some((memory.get_mut(*count..)?, count))
@@ -343,36 +343,36 @@ impl<M: Copy, B> Cells<M, B> {
     pub(super) fn add_first(&mut self, (place, pass, slot): (u32, u64, u32), item: &Item<M>) {
         let list = &mut self.lists[slot as usize];
         let size = match list.count {
-            0 => self.cells[place as usize].size,
+            0 => self.mailboxes[place as usize].size,
             count => bits(count + 1),
         };
         if list.is_empty() {
             self.calendar.add(place, pass);
         }
-        self.free.widen(list, size, item);
+        self.pool.grow(list, size, item);
         list.memory[list.count] = *item;
         list.count += 1;
     }
 
-    pub(super) fn push(&mut self, (place, time, item): Later<M>) {
-        match self.near(place, time) {
-            Some(Near { pass, slot, .. }) => self.add((place, pass, slot), &item),
-            None => self.put_off((place, time, item)),
+    pub(super) fn push(&mut self, (place, time, item): Pending<M>) {
+        match self.slot_for(place, time) {
+            Some(PassSlot { pass, slot, .. }) => self.add((place, pass, slot), &item),
+            None => self.push_far((place, time, item)),
         }
     }
 
     #[inline(never)]
-    pub(super) fn put_off(&mut self, (place, time, item): Later<M>) {
-        let (calendar, cell) = (&self.calendar, &self.cells[place as usize]);
-        let pass = calendar.bounds.pass_of(cell.lag, time);
-        let first = pass + calendar.back + 1 - u64::from(cell.kept);
+    pub(super) fn push_far(&mut self, (place, time, item): Pending<M>) {
+        let (calendar, mailbox) = (&self.calendar, &self.mailboxes[place as usize]);
+        let pass = calendar.bounds.pass_of(mailbox.lag, time);
+        let first = pass + calendar.back + 1 - u64::from(mailbox.passes);
         self.far.put(first, (place, time, item));
     }
 
     /// the first part from `from` on that is of another thread and gets something in `phase` of
     /// the pass in progress. `hand_over` follows
-    pub(super) fn away(&mut self, phase: u32, from: u32) -> Option<u32> {
-        self.calendar.visit(phase, from.max(self.own))
+    pub(super) fn next_remote(&mut self, phase: u32, from: u32) -> Option<u32> {
+        self.calendar.next_place(phase, from.max(self.local))
     }
 
     /// puts what the part at `place` gets in this pass into `mail`, for its place `there`
@@ -382,16 +382,16 @@ impl<M: Copy, B> Cells<M, B> {
         mail: &mut Mail<M, B>,
         store: &mut Store<B>,
     ) {
-        let cell = &mut self.cells[place as usize];
-        let list = std::mem::take(&mut self.lists[cell.list(self.now.pass)]);
-        cell.size = bits(list.count);
+        let mailbox = &mut self.mailboxes[place as usize];
+        let list = std::mem::take(&mut self.lists[mailbox.list(self.now.pass)]);
+        mailbox.size = bits(list.count);
         if list.count < MANY {
             store.pack(list.items(), &mut mail.bodies);
             (mail.single).extend(list.items().iter().map(|item| (there, *item)));
-            self.free.give(list.memory);
+            self.pool.give(list.memory);
         } else {
-            let bodies = self.free_bodies.take(cell.size);
-            let mut bodies = bodies.unwrap_or_else(|| Vec::with_capacity(1 << cell.size));
+            let bodies = self.body_pool.take(mailbox.size);
+            let mut bodies = bodies.unwrap_or_else(|| Vec::with_capacity(1 << mailbox.size));
             store.pack(list.items(), &mut bodies);
             mail.lists.push((there, (list, bodies)));
         }
@@ -401,15 +401,15 @@ impl<M: Copy, B> Cells<M, B> {
     pub(super) fn take_over(&mut self, mail: &mut Mail<M, B>, store: &mut Store<B>) {
         for (place, packed) in mail.lists.drain(..) {
             self.calendar.add(place, self.now.pass);
-            let cell = &mut self.cells[place as usize];
-            let next = std::mem::replace(&mut cell.handed, self.handed.len() as u32);
-            self.handed.push((packed, next));
+            let mailbox = &mut self.mailboxes[place as usize];
+            let next = std::mem::replace(&mut mailbox.received, self.received.len() as u32);
+            self.received.push((packed, next));
         }
         let items = mail.single.iter_mut().map(|(_, item)| item);
         store.unpack(items, &mut mail.bodies);
         for (place, item) in mail.single.drain(..) {
             let pass = self.now.pass;
-            let slot = self.cells[place as usize].list(pass) as u32;
+            let slot = self.mailboxes[place as usize].list(pass) as u32;
             self.add((place, pass, slot), &item);
         }
     }
@@ -417,31 +417,31 @@ impl<M: Copy, B> Cells<M, B> {
     /// puts what other threads have for a part with what the thread itself has, after that: if
     /// some came over the same edge, that was in a run before
     #[inline(never)]
-    fn join(&mut self, place: u32, store: &mut Store<B>) {
-        let cell = &mut self.cells[place as usize];
-        let own = &mut self.lists[cell.list(self.now.pass)];
-        let mut next = std::mem::replace(&mut cell.handed, NOTHING);
+    fn merge_received(&mut self, place: u32, store: &mut Store<B>) {
+        let mailbox = &mut self.mailboxes[place as usize];
+        let own = &mut self.lists[mailbox.list(self.now.pass)];
+        let mut next = std::mem::replace(&mut mailbox.received, NOTHING);
         while next != NOTHING {
             let (mut list, mut bodies);
-            ((list, bodies), next) = std::mem::take(&mut self.handed[next as usize]);
+            ((list, bodies), next) = std::mem::take(&mut self.received[next as usize]);
             store.unpack(list.items_mut().iter_mut(), &mut bodies);
-            self.free_bodies.give(bodies);
+            self.body_pool.give(bodies);
             if own.is_empty() {
                 *own = list;
             } else {
-                self.free.append(own, list.items());
-                self.free.give(list.memory);
+                self.pool.append(own, list.items());
+                self.pool.give(list.memory);
             }
         }
     }
 
     /// goes on to `pass`. there is nothing to do in the passes before it
-    pub(super) fn turn(&mut self, pass: u64) {
-        self.handed.clear();
-        self.calendar.turn(pass);
+    pub(super) fn begin_pass(&mut self, pass: u64) {
+        self.received.clear();
+        self.calendar.begin_pass(pass);
         self.now = self.calendar.bounds.now(pass);
         // before this pass sends anything: of two messages that arrive over one edge at one
-        // time, the one sent first is in the cell first
+        // time, the one sent first is in the mailbox first
         let front = self.calendar.front;
         if !self.far.skips(front) {
             let mut far = std::mem::take(&mut self.far);
@@ -451,115 +451,115 @@ impl<M: Copy, B> Cells<M, B> {
     }
 
     /// the first pass from `pass` on that has something to do
-    pub(super) fn soonest(&self, pass: u64) -> Option<u64> {
+    pub(super) fn next_pass(&self, pass: u64) -> Option<u64> {
         // what is far waits until it is among those kept
-        let far = self.far.soonest().map(|first| first.max(pass));
-        self.calendar.soonest(pass).into_iter().chain(far).min()
+        let far = self.far.next_pass().map(|first| first.max(pass));
+        self.calendar.next_pass(pass).into_iter().chain(far).min()
     }
 
     /// begins the visit of a part: the first and the last time that it is for, and the messages
     /// of these. none if it has nothing to do. `until`: when the run ends, which may be within
     /// the pass, or before it for this part
     #[inline(always)]
-    pub(super) fn open(
+    pub(super) fn begin_visit(
         &mut self,
         place: u32,
         until: u64,
         store: &mut Store<B>,
     ) -> Option<Visit<M>> {
-        if self.cells[place as usize].handed != NOTHING {
-            self.join(place, store);
+        if self.mailboxes[place as usize].received != NOTHING {
+            self.merge_received(place, store);
         }
-        let (pass, cell) = (self.now.pass, &mut self.cells[place as usize]);
-        let (from, last) = self.now.window(cell.lag);
-        if cell.listed <= pass {
-            cell.listed = NONE;
+        let (pass, mailbox) = (self.now.pass, &mut self.mailboxes[place as usize]);
+        let (from, last) = self.now.window(mailbox.lag);
+        if mailbox.scheduled <= pass {
+            mailbox.scheduled = NONE;
         }
-        let kept = &mut self.lists[cell.list(pass)];
+        let kept = &mut self.lists[mailbox.list(pass)];
         let is_due = |item: &Item<M>| item.time(from) <= until;
         let gets_any = match until < last {
             true => kept.items().iter().any(is_due),
             false => !kept.is_empty(),
         };
-        if cell.next > last.min(until) && !gets_any {
+        if mailbox.next > last.min(until) && !gets_any {
             if !kept.is_empty() {
-                self.leave(place, from);
+                self.keep_for_next_run(place, from);
             }
             // what it had to do here may have moved to a later time
-            self.wake(place);
+            self.schedule(place);
             return None;
         }
         let mut list = std::mem::take(kept);
         if until < last && !list.items().iter().all(is_due) {
             let (due, later): (Vec<_>, Vec<_>) = list.items().iter().partition(|item| is_due(item));
-            self.free.append(kept, &later);
+            self.pool.append(kept, &later);
             list.count = 0;
-            self.free.append(&mut list, &due);
-            self.leave(place, from);
+            self.pool.append(&mut list, &due);
+            self.keep_for_next_run(place, from);
         }
         Some(Visit {
-            times: (from.max(self.begun), last.min(until)),
+            times: (from.max(self.done_before), last.min(until)),
             base: from,
             list,
         })
     }
 
     /// what a part has left of the pass in progress is for the next run
-    fn leave(&mut self, place: u32, base: u64) {
+    fn keep_for_next_run(&mut self, place: u32, base: u64) {
         if self.calendar.back > 0 {
             // which comes back to it
             return self.calendar.add(place, self.now.pass);
         }
-        let list = self.cells[place as usize].list(self.now.pass);
+        let list = self.mailboxes[place as usize].list(self.now.pass);
         let list = std::mem::take(&mut self.lists[list]);
         let items = list.items().iter();
-        (self.left).extend(items.map(|item| (place, item.time(base), *item)));
-        self.free.give(list.memory);
+        (self.leftover).extend(items.map(|item| (place, item.time(base), *item)));
+        self.pool.give(list.memory);
     }
 
     /// ends it. `next`: when the part has something to do if no message comes. `list`: from
-    /// `open`, for its memory
+    /// `begin_visit`, for its memory
     #[inline(always)]
-    pub(super) fn close(&mut self, place: u32, next: u64, list: List<M>) {
-        let cell = &mut self.cells[place as usize];
+    pub(super) fn end_visit(&mut self, place: u32, next: u64, list: List<M>) {
+        let mailbox = &mut self.mailboxes[place as usize];
         if !list.is_empty() {
-            cell.size = bits(list.count);
-            self.free.give(list.memory);
+            mailbox.size = bits(list.count);
+            self.pool.give(list.memory);
         }
-        cell.next = next;
-        self.wake(place);
+        mailbox.next = next;
+        self.schedule(place);
     }
 
-    /// the calendar has the part at `Cell::next`, unless it has it sooner
+    /// the calendar has the part at `Mailbox::next`, unless it has it sooner
     #[inline(always)]
-    fn wake(&mut self, place: u32) {
-        let cell = &mut self.cells[place as usize];
-        if cell.next < NEVER {
-            let pass = self.calendar.bounds.pass_of(cell.lag, cell.next);
-            if pass < cell.listed {
-                cell.listed = pass;
+    fn schedule(&mut self, place: u32) {
+        let mailbox = &mut self.mailboxes[place as usize];
+        if mailbox.next < NEVER {
+            let pass = self.calendar.bounds.pass_of(mailbox.lag, mailbox.next);
+            if pass < mailbox.scheduled {
+                mailbox.scheduled = pass;
                 self.calendar.add(place, pass);
             }
         }
     }
 
-    /// a run begins, or goes on. returns the first pass that has something to do. `begun`:
+    /// a run begins, or goes on. returns the first pass that has something to do. `done_before`:
     /// nothing is to come before
-    pub(super) fn go_on(&mut self, begun: u64) -> Option<u64> {
-        self.begun = begun;
-        self.soonest(self.calendar.pass())
+    pub(super) fn resume(&mut self, done_before: u64) -> Option<u64> {
+        self.done_before = done_before;
+        self.next_pass(self.calendar.pass())
     }
 
     /// a run ends in the middle of some passes, and the next goes back to the first of them.
     /// returns the time of all that is to come, if these are too many: all threads are to
-    /// `rearrange` then
-    pub(super) fn stop(&mut self, store: &mut Store<B>) -> Option<u64> {
+    /// `rebuild` then
+    pub(super) fn suspend(&mut self, store: &mut Store<B>) -> Option<u64> {
         // what was taken over for a pass that is not done
-        if !self.handed.is_empty() {
-            (0..self.own).for_each(|place| self.join(place, store));
+        if !self.received.is_empty() {
+            (0..self.local).for_each(|place| self.merge_received(place, store));
         }
         debug_assert!(
-            self.are_listed(),
+            self.is_consistent(),
             "a part is in the calendar when it is due"
         );
         if self.calendar.back > 0 {
@@ -567,51 +567,54 @@ impl<M: Copy, B> Cells<M, B> {
             return None;
         }
         let near = self
-            .kept()
+            .all_lists()
             .filter(|(_, list, _)| !self.lists[*list].is_empty());
         let near = near.flat_map(|(_, list, base)| {
             let items = self.lists[list].items().iter();
             let base = base();
             items.map(move |item| item.time(base))
         });
-        let far = self.far.iter().chain(&self.left);
+        let far = self.far.iter().chain(&self.leftover);
         let far = far.map(|(_, time, _)| *time);
-        let next = self.cells.iter().map(|cell| cell.next);
+        let next = self.mailboxes.iter().map(|mailbox| mailbox.next);
         near.chain(far).chain(next).min()
     }
 
     /// every list, by part and pass, with its place in `lists` and its base
-    fn kept(&self) -> impl Iterator<Item = (u32, usize, impl Fn() -> u64)> {
+    fn all_lists(&self) -> impl Iterator<Item = (u32, usize, impl Fn() -> u64)> {
         let bounds = self.calendar.bounds;
         let first = self.calendar.front.saturating_sub(self.calendar.back);
-        (0..).zip(&self.cells).flat_map(move |(place, cell)| {
-            (first..first + u64::from(cell.kept)).map(move |pass| {
-                let base = move || bounds.now(pass).window(cell.lag).0;
-                (place, cell.list(pass), base)
+        (0..)
+            .zip(&self.mailboxes)
+            .flat_map(move |(place, mailbox)| {
+                (first..first + u64::from(mailbox.passes)).map(move |pass| {
+                    let base = move || bounds.now(pass).window(mailbox.lag).0;
+                    (place, mailbox.list(pass), base)
+                })
             })
-        })
     }
 
-    /// whether the calendar has every part no later than at `Cell::next`
-    fn are_listed(&self) -> bool {
-        (0..).zip(&self.cells).all(|(place, cell)| {
-            let due = |next| self.calendar.bounds.pass_of(cell.lag, next);
-            cell.next == NEVER
-                || cell.listed <= due(cell.next) && self.calendar.has(place, cell.listed)
+    /// whether the calendar has every part no later than at `Mailbox::next`
+    fn is_consistent(&self) -> bool {
+        (0..).zip(&self.mailboxes).all(|(place, mailbox)| {
+            let due = |next| self.calendar.bounds.pass_of(mailbox.lag, next);
+            mailbox.next == NEVER
+                || mailbox.scheduled <= due(mailbox.next)
+                    && self.calendar.has(place, mailbox.scheduled)
         })
     }
 
     /// whether an input at `time` is for a pass too long over to go back to
     pub(super) fn is_early(&self, place: u32, time: u64) -> bool {
-        let (calendar, lag) = (&self.calendar, self.cells[place as usize].lag);
+        let (calendar, lag) = (&self.calendar, self.mailboxes[place as usize].lag);
         calendar.bounds.pass_of(lag, time) + calendar.back < calendar.front
     }
 
     /// begins with the pass of `first` again, before which nothing is to come
     #[inline(never)]
-    pub(super) fn rearrange(&mut self, first: u64, edges: &mut Edges) {
+    pub(super) fn rebuild(&mut self, first: u64, edges: &mut Edges) {
         let mut items = Vec::new();
-        for (place, list, base) in self.kept() {
+        for (place, list, base) in self.all_lists() {
             if !self.lists[list].is_empty() {
                 let (base, list) = (base(), self.lists[list].items().iter());
                 items.extend(list.map(|item| (place, item.time(base), *item)));
@@ -620,58 +623,62 @@ impl<M: Copy, B> Cells<M, B> {
         self.lists.fill_with(List::default);
         self.calendar.clear(self.calendar.bounds.pass_of(0, first));
         edges.forget();
-        items.append(&mut self.left);
+        items.append(&mut self.leftover);
         items.extend(std::mem::take(&mut self.far).into_entries());
         // stable: over one edge as they were sent
         items.sort_by_key(|(_, time, _)| *time);
         items.into_iter().for_each(|item| self.push(item));
-        for place in 0..self.cells.len() as u32 {
-            self.cells[place as usize].listed = NONE;
-            self.wake(place);
+        for place in 0..self.mailboxes.len() as u32 {
+            self.mailboxes[place as usize].scheduled = NONE;
+            self.schedule(place);
         }
         // an input may be given for a pass before
         self.calendar.reopen();
     }
 
     /// the part has an input at `time`, which is not early. between runs
-    pub(super) fn expect(&mut self, place: u32, time: u64) {
-        let cell = &mut self.cells[place as usize];
-        cell.next = time.min(cell.next);
-        self.wake(place);
+    pub(super) fn expect_input(&mut self, place: u32, time: u64) {
+        let mailbox = &mut self.mailboxes[place as usize];
+        mailbox.next = time.min(mailbox.next);
+        self.schedule(place);
     }
 
     /// the part gets nothing more
-    pub(super) fn silence(&mut self, place: u32) {
-        let cell = &mut self.cells[place as usize];
-        cell.next = NEVER;
-        self.lists[cell.lists()].fill_with(List::default);
+    pub(super) fn clear_part(&mut self, place: u32) {
+        let mailbox = &mut self.mailboxes[place as usize];
+        mailbox.next = NEVER;
+        self.lists[mailbox.lists()].fill_with(List::default);
     }
 
     /// the least time of anything to come. between runs
-    pub(super) fn least(&self) -> Option<u64> {
+    pub(super) fn next_time(&self) -> Option<u64> {
         let Bounds { step, last, .. } = self.calendar.bounds;
         // what a pass has comes no sooner than this
         let begins = |pass: u64| pass.saturating_mul(step).saturating_sub(last);
         let mut least = NEVER;
-        let mut next = self.calendar.soonest(self.calendar.pass());
+        let mut next = self.calendar.next_pass(self.calendar.pass());
         while let Some(pass) = next.filter(|pass| begins(*pass) < least)
             && self.calendar.is_near(pass)
         {
             let now = self.calendar.bounds.now(pass);
             for place in self.calendar.places(pass) {
-                let cell = &self.cells[place as usize];
-                let (base, _) = now.window(cell.lag);
-                let items = self.lists[cell.list(pass)].items().iter();
+                let mailbox = &self.mailboxes[place as usize];
+                let (base, _) = now.window(mailbox.lag);
+                let items = self.lists[mailbox.list(pass)].items().iter();
                 let times = items.map(|item| item.time(base));
-                least = times.chain([cell.next, least]).min().unwrap_or(least);
+                least = times.chain([mailbox.next, least]).min().unwrap_or(least);
             }
-            next = self.calendar.soonest(pass + 1);
+            next = self.calendar.next_pass(pass + 1);
         }
         if next.is_some_and(|pass| begins(pass) < least) {
-            let next = self.cells.iter().map(|cell| cell.next);
+            let next = self.mailboxes.iter().map(|mailbox| mailbox.next);
             least = next.chain([least]).min()?;
         }
-        if self.far.soonest().is_some_and(|pass| begins(pass) < least) {
+        if self
+            .far
+            .next_pass()
+            .is_some_and(|pass| begins(pass) < least)
+        {
             let far = self.far.iter().map(|(_, time, _)| *time);
             least = far.chain([least]).min()?;
         }
@@ -681,13 +688,13 @@ impl<M: Copy, B> Cells<M, B> {
 
 /// all that is to come, least first: messages, and parts that have something to do
 #[derive(Clone)]
-pub(super) struct Queue<M> {
-    pending: BinaryHeap<Waiting<M>>,
+pub(super) struct EventQueue<M> {
+    pending: BinaryHeap<Event<M>>,
     pushed: u64,
 }
 
 #[derive(Clone)]
-struct Waiting<M> {
+struct Event<M> {
     time: u64,
     part: u32,
     /// in the order pushed, which for one edge is the order sent
@@ -695,9 +702,9 @@ struct Waiting<M> {
     item: Option<Item<M>>,
 }
 
-impl<M: Copy> Queue<M> {
-    pub(super) fn new() -> Queue<M> {
-        Queue {
+impl<M: Copy> EventQueue<M> {
+    pub(super) fn new() -> EventQueue<M> {
+        EventQueue {
             pending: BinaryHeap::new(),
             pushed: 0,
         }
@@ -705,7 +712,7 @@ impl<M: Copy> Queue<M> {
 
     fn add(&mut self, time: u64, part: u32, item: Option<Item<M>>) {
         self.pushed += 1;
-        self.pending.push(Waiting {
+        self.pending.push(Event {
             time,
             part,
             order: self.pushed,
@@ -718,7 +725,7 @@ impl<M: Copy> Queue<M> {
     }
 
     /// the part has something to do at `time`
-    pub(super) fn wake(&mut self, part: u32, time: u64) {
+    pub(super) fn schedule(&mut self, part: u32, time: u64) {
         self.add(time, part, None);
     }
 
@@ -728,7 +735,7 @@ impl<M: Copy> Queue<M> {
     }
 
     /// drops what is no longer so from the front. `next`: by part, when it has something to do
-    pub(super) fn forget(&mut self, next: &[u64]) {
+    pub(super) fn drop_stale(&mut self, next: &[u64]) {
         while let Some(least) = self.pending.peek()
             && least.item.is_none()
             && next[least.part as usize] != least.time
@@ -738,7 +745,7 @@ impl<M: Copy> Queue<M> {
     }
 
     /// puts the messages to `part` at `time` in `items`, in the order it gets them
-    pub(super) fn take(&mut self, (time, part): (u64, u32), items: &mut Vec<Item<M>>) {
+    pub(super) fn pop_messages(&mut self, (time, part): (u64, u32), items: &mut Vec<Item<M>>) {
         items.clear();
         while self.peek() == Some((time, part)) {
             items.extend(self.pending.pop().and_then(|least| least.item));
@@ -750,29 +757,29 @@ impl<M: Copy> Queue<M> {
     }
 }
 
-impl<M> Waiting<M> {
+impl<M> Event<M> {
     fn key(&self) -> (u64, u32, u64) {
         (self.time, self.part, self.order)
     }
 }
 
 // the greatest leaves a `BinaryHeap` first
-impl<M> Ord for Waiting<M> {
-    fn cmp(&self, other: &Waiting<M>) -> Ordering {
+impl<M> Ord for Event<M> {
+    fn cmp(&self, other: &Event<M>) -> Ordering {
         other.key().cmp(&self.key())
     }
 }
 
-impl<M> PartialOrd for Waiting<M> {
-    fn partial_cmp(&self, other: &Waiting<M>) -> Option<Ordering> {
+impl<M> PartialOrd for Event<M> {
+    fn partial_cmp(&self, other: &Event<M>) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<M> PartialEq for Waiting<M> {
-    fn eq(&self, other: &Waiting<M>) -> bool {
+impl<M> PartialEq for Event<M> {
+    fn eq(&self, other: &Event<M>) -> bool {
         self.key() == other.key()
     }
 }
 
-impl<M> Eq for Waiting<M> {}
+impl<M> Eq for Event<M> {}

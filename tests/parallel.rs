@@ -4,8 +4,8 @@ mod common;
 
 use common::{Both, Break, Chatty, Word, chatter_with};
 use margay::kernel::{
-    Delivery, Duration, EffectsOf, Events, Handler, InputError, Inputs, NodeId, OutEdge, Parallel,
-    Rule, Sequential, Time,
+    Delivery, Duration, EffectsOf, Handler, HandlerNode, InputError, Inputs, NodeId, OutEdge,
+    Parallel, Rule, Sequential, Time,
 };
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{Flow, Link, Network, OpenLoop, Queue, open_loop};
@@ -21,7 +21,7 @@ fn grouped(
     seed: u64,
     groups: u32,
     breaks: impl Fn(u32) -> Option<(u64, Break)>,
-) -> Inputs<Events<Chatty>> {
+) -> Inputs<HandlerNode<Chatty>> {
     let delay = move |from: u32, to: u32, drawn| match from % groups == to % groups {
         true => Duration::from_ps(100 + drawn % 400),
         false => Duration::from_ps(LONG + drawn),
@@ -113,7 +113,7 @@ fn a_run_that_stops_often_is_the_same_run() {
 fn a_copy_with_other_events_is_another_run() {
     for seed in 0..5 {
         let inputs = grouped(seed, 7, |_| None);
-        let finish = |mut run: Both<Events<Chatty>>| {
+        let finish = |mut run: Both<HandlerNode<Chatty>>| {
             let mut trace = Vec::new();
             run.run(Time::MAX, &mut trace).unwrap();
             (run.now(), run.checksum(), trace)
@@ -145,8 +145,9 @@ fn a_copy_with_other_events_is_another_run() {
 #[test]
 fn an_event_cannot_be_given_for_the_past() {
     let mut run = Both::with_checksum(grouped(1, 7, |_| None));
-    let give =
-        |run: &mut Both<Events<Chatty>>, time, node| run.event(time, NodeId(node), Word::at(time));
+    let give = |run: &mut Both<HandlerNode<Chatty>>, time, node| {
+        run.event(time, NodeId(node), Word::at(time))
+    };
     assert_eq!(give(&mut run, Time::ZERO, 0), Ok(()));
     assert_eq!(
         give(&mut run, Time::ZERO, 120),
@@ -231,11 +232,11 @@ impl Handler for Ring {
 }
 
 /// two rings of `nodes` nodes each, with a token on each for 100 steps
-fn rings(nodes: u32, panics: Option<u32>) -> Inputs<Events<Ring>> {
+fn rings(nodes: u32, panics: Option<u32>) -> Inputs<HandlerNode<Ring>> {
     let mut inputs = Inputs::new();
     for node in 0..2 * nodes {
         inputs
-            .node(Events::new(Ring(panics == Some(node))))
+            .node(HandlerNode::new(Ring(panics == Some(node))))
             .unwrap();
     }
     for ring in [0, nodes] {
@@ -274,7 +275,7 @@ fn a_panic_on_any_thread_ends_the_run() {
 
 #[test]
 fn few_nodes_or_none() {
-    let mut none = Parallel::<Events<Ring>>::with_checksum(Inputs::new(), 4);
+    let mut none = Parallel::<HandlerNode<Ring>>::with_checksum(Inputs::new(), 4);
     none.run(Time::MAX, &mut ()).unwrap();
     assert_eq!(
         (none.threads(), none.events(), none.next_event()),
@@ -282,7 +283,7 @@ fn few_nodes_or_none() {
     );
     assert_eq!(
         none.checksum(),
-        Sequential::<Events<Ring>>::with_checksum(Inputs::new()).checksum()
+        Sequential::<HandlerNode<Ring>>::with_checksum(Inputs::new()).checksum()
     );
 
     for threads in [0, 1, 2, 64] {
@@ -332,7 +333,7 @@ fn a_run_goes_to_the_end_of_time() {
     {
         let mut inputs = Inputs::new();
         for node in 0..5 {
-            let id = inputs.node(Events::new(Alone)).unwrap();
+            let id = inputs.node(HandlerNode::new(Alone)).unwrap();
             inputs.event(Time::from_ps(node), id, 10 + node).unwrap();
         }
         if let Some(cycle) = cycle {

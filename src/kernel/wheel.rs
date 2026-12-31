@@ -64,7 +64,7 @@ impl<T> Wheel<T> {
     }
 
     /// the first pass that has an entry
-    pub(super) fn soonest(&self) -> Option<u64> {
+    pub(super) fn next_pass(&self) -> Option<u64> {
         let (level, slot) = self.first()?;
         Some(self.levels[level].first[slot])
     }
@@ -144,7 +144,7 @@ mod tests {
                     number += 1;
                 }
                 let first = model.keys().next().map(|(pass, _)| *pass);
-                assert_eq!(wheel.soonest(), first);
+                assert_eq!(wheel.next_pass(), first);
                 pass = match random.below(8) {
                     0 => pass + (random.next() >> (2 + random.below(62))),
                     _ => first.unwrap_or(pass),

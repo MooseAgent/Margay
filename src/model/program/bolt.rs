@@ -4,7 +4,7 @@
 //! one for each packet that ends a flow (proactive ramp-up), and one for each full packet that
 //! the link could have sent on top (supply matching)
 
-use super::{Asic, PacketOf, Program, Stages};
+use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::Time;
 use crate::model::packet::Packet;
 use crate::model::roce::{self, bolt};
@@ -55,29 +55,25 @@ impl Program<Header> for Bolt {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::Pipelines;
+    const EVENTS: Events = Events::NONE.ingress();
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 
-    fn ingress<X: Asic<Header, Self>>(
-        &mut self,
-        _: u32,
-        mut packet: PacketOf<Header, Self>,
-        asic: &mut X,
-    ) {
+    fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {
             return asic.unroutable(packet);
         };
         let config = self.config;
-        self.ports.resize(asic.ports().len(), Tokens::default());
+        self.ports.resize(asic.ports() as usize, Tokens::default());
         let tokens = &mut self.ports[port as usize];
-        let out = &asic.ports()[port as usize];
-        let (now, speed, queue) = (asic.now(), out.speed(), out.queue_length());
-        let (sender, receiver, bytes) = (packet.src, packet.dst, packet.bytes);
+        let now = asic.now();
+        let out = asic.port(port);
+        let (speed, queue) = (out.speed(), out.queue_length());
+        let (sender, receiver, bytes) = (packet.src(), packet.dst(), packet.bytes());
         let mut notification = None;
-        if let Some((header, _)) = packet.header.transport()
+        if let Some(header) = asic.header(&packet)
             && header.is_data()
         {
             let token = speed.time(config.mtu.into()).as_ps() as i64;

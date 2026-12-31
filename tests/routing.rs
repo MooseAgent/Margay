@@ -224,7 +224,7 @@ fn a_cut_cable_is_cut_both_ways() {
         }
         let (inputs, _) = network.build().unwrap();
         let mut run = Both::with_checksum(inputs);
-        let mut trace: Vec<(Time, NodeId, Record<open_loop::Done>)> = Vec::new();
+        let mut trace: Vec<(Time, NodeId, Record<open_loop::Completion>)> = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
         let mut done: Vec<(u32, u32)> = (trace.iter())
             .filter_map(|(_, _, record)| match record {

@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::linkguardian_2023::{LINKGUARDIAN, REORDERING_100G};
-use margay::model::program::linkguardian::{Config, Counts, LinkGuardian, Reordering};
+use margay::model::program::linkguardian::{Config, Counters, LinkGuardian, Reordering};
 use margay::model::{
     Device, Flow, Link, LossModel, Network, Nic, NodeMap, Packet, Queue, Random, Record, Speed,
     Transport,
@@ -66,7 +66,7 @@ impl Transport for Numbers {
 
 type Heard = Vec<(Time, u8, u64)>;
 
-type Node = Device<Numbers, (), LinkGuardian<(u8, u64)>>;
+type Node = Device<Numbers, (), LinkGuardian>;
 
 struct Row {
     run: Both<Node>,
@@ -124,10 +124,10 @@ impl Row {
         })
     }
 
-    fn counts(&self) -> [Counts; 2] {
+    fn counters(&self) -> [Counters; 2] {
         [0, 1].map(|at| {
             let switch = self.run.node(self.nodes.switches[at]).switch();
-            switch.unwrap().program().counts()
+            switch.unwrap().program().counters()
         })
     }
 }
@@ -142,11 +142,11 @@ fn numbers(heard: &Heard) -> Vec<u64> {
 
 /// host 0 sends `packets` in class 1 back to back, and of all that crosses the link the packets
 /// `nth`, 2 `nth` and so on are lost
-fn lossy(config: Config, nth: u64, packets: u64) -> (Heard, Counts) {
+fn lossy(config: Config, nth: u64, packets: u64) -> (Heard, Counters) {
     let loss = [every(nth), LossModel::None];
     let mut row = row((1, config), BYTE * 1_000, loss, &[(0, 1, packets)]);
     let [_, heard] = row.heard();
-    (heard, row.counts()[1])
+    (heard, row.counters()[1])
 }
 
 /// packet 4 of 0 to 7 is lost, and is asked for when 5 comes. the notification takes a cable and
@@ -154,15 +154,15 @@ fn lossy(config: Config, nth: u64, packets: u64) -> (Heard, Counts) {
 /// others wait for it, or go on without order
 #[test]
 fn a_lost_packet_goes_again() {
-    let (heard, counts) = lossy(CONFIG, 5, 8);
+    let (heard, counters) = lossy(CONFIG, 5, 8);
     assert_eq!(numbers(&heard), [0, 1, 2, 3, 4, 5, 6, 7]);
-    let want = Counts {
+    let want = Counters {
         lost: 1,
         recovered: 1,
-        max_queued: counts.max_queued,
-        ..Counts::default()
+        max_queued: counters.max_queued,
+        ..Counters::default()
     };
-    assert_eq!(counts, want);
+    assert_eq!(counters, want);
     let (late, _) = lossy(NB, 5, 8);
     assert_eq!(numbers(&late), [0, 1, 2, 3, 5, 6, 7, 4]);
     // packet 5 comes to a host that has order as soon as without
@@ -182,25 +182,25 @@ fn a_lost_packet_goes_again() {
 #[test]
 fn a_dummy_shows_a_loss_at_the_tail() {
     for config in [CONFIG, NB] {
-        let (heard, counts) = lossy(config, 5, 5);
+        let (heard, counters) = lossy(config, 5, 5);
         assert_eq!(numbers(&heard), [0, 1, 2, 3, 4]);
-        assert_eq!((counts.lost, counts.recovered), (1, 1));
+        assert_eq!((counters.lost, counters.recovered), (1, 1));
         let silent = Config {
             dummies: 0,
             ..config
         };
-        let (heard, counts) = lossy(silent, 5, 5);
+        let (heard, counters) = lossy(silent, 5, 5);
         assert_eq!(numbers(&heard), [0, 1, 2, 3]);
-        assert_eq!(counts.lost, 0);
+        assert_eq!(counters.lost, 0);
     }
 }
 
 /// a link that loses nothing: a packet has 3 bytes more, and nothing waits
 #[test]
 fn a_whole_link_costs_the_number() {
-    let (heard, counts) = lossy(CONFIG, 1 << 40, 100);
+    let (heard, counters) = lossy(CONFIG, 1 << 40, 100);
     assert_eq!(numbers(&heard), Vec::from_iter(0..100));
-    assert_eq!(counts, Counts::default());
+    assert_eq!(counters, Counters::default());
     // three cables. the second link is the slowest, and the first and last packet wait for one
     // slot on each of the others
     let last = LINK.delay * 3 + SLOT * 100 + BYTE * 2_000;
@@ -215,9 +215,12 @@ fn a_packet_is_given_up() {
         dummies: 0,
         ..CONFIG
     };
-    let (heard, counts) = lossy(config, 3, 5);
+    let (heard, counters) = lossy(config, 3, 5);
     assert_eq!(numbers(&heard), [0, 1, 3, 4]);
-    assert_eq!((counts.lost, counts.recovered, counts.timeouts), (1, 0, 1));
+    assert_eq!(
+        (counters.lost, counters.recovered, counters.timeouts),
+        (1, 0, 1)
+    );
     let waited = heard[2].0 - heard[1].0;
     let least = REORDERING_100G.timeout + SLOT * 2;
     assert!(waited >= least && waited <= least + ROUND, "{waited:?}");
@@ -239,11 +242,11 @@ fn a_full_buffer_pauses_the_link() {
         reordering: Some(reordering),
         ..CONFIG
     };
-    let (heard, counts) = lossy(config, 50, 99);
+    let (heard, counters) = lossy(config, 50, 99);
     assert_eq!(numbers(&heard), Vec::from_iter(0..99));
-    assert_eq!((counts.recovered, counts.timeouts), (1, 0));
+    assert_eq!((counters.recovered, counters.timeouts), (1, 0));
     let under_way = LINK.delay.as_ps() * 2 / BYTE.as_ps();
-    let queued = counts.max_queued - threshold;
+    let queued = counters.max_queued - threshold;
     assert!(queued <= under_way + 2_000, "{queued}");
     // the port has sent a tenth of it meanwhile
     assert!(queued >= under_way * 9 / 10 - 2_000, "{queued}");
@@ -289,7 +292,7 @@ fn random_links_lose_nothing_unseen() {
         ];
         let mut row = row((seed, config), period, loss, &flows);
         let heard = row.heard();
-        let counts = row.counts();
+        let counters = row.counters();
         for (host, heard) in heard.iter().enumerate() {
             let mut missing = 0;
             for class in [2, 3, 4] {
@@ -306,17 +309,17 @@ fn random_links_lose_nothing_unseen() {
                 assert!(came.is_sorted_by(|a, b| a < b), "{seed}: {came:?}");
                 missing += if sent { packets - came.len() as u64 } else { 0 };
             }
-            let Counts {
+            let Counters {
                 lost, recovered, ..
-            } = counts[host];
+            } = counters[host];
             assert!(missing >= lost - recovered, "{seed}: {missing}");
             // the end of a flow may be lost with its dummies, and a packet that waits as the
             // time is over
             let unseen = missing - (lost - recovered);
-            assert!(unseen <= 4 + counts[host].timeouts, "{seed}: {unseen}");
+            assert!(unseen <= 4 + counters[host].timeouts, "{seed}: {unseen}");
         }
-        lost += counts[0].lost + counts[1].lost;
-        timeouts += counts[0].timeouts + counts[1].timeouts;
+        lost += counters[0].lost + counters[1].lost;
+        timeouts += counters[0].timeouts + counters[1].timeouts;
     }
     assert!(lost > 1_000 && timeouts > 10, "{lost} {timeouts}");
 }

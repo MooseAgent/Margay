@@ -8,6 +8,7 @@ Ultra Ethernet Specification v1.1, Ultra Ethernet Consortium, October 12, 2026, 
 | `cbfc(..).cf_min_timer` | 1,600 bytes | Section 5.2.11.2: about that much between two control ordered sets. Table 5-27 has 800 as the minimum |
 | `cbfc(..).cc_msg_timer` | 10 µs | Table 5-27 allows 1 µs to 250 ms. margay's choice |
 | `cbfc(..).overhead` | 0 | `PktOvhd`, which the buffer decides: -16 to 12 bytes in Table 5-27 |
+| `cbfc(..).latency` | 50 ns | margay's choice, as the standard has no number. A control ordered set takes 88 ns at least through the PHYs of a link with 200 Gb/s per lane ([Ran, 2025](https://ethernetalliance.org/wp-content/uploads/2025/12/Ran_TEF_2512.pdf), slide 13), and each end counts credits besides |
 | `ACK_GEN_TRIGGER` | 16 KB | Section 3.5.12.4.1, informative text: `ACK_Gen_Trigger` defaults to 16 KB |
 | `ACK_GEN_MIN_PKT_ADD` | 1 KB | The same text: `ACK_Gen_Min_Pkt_Add` defaults to 1 KB |
 | `MAX_RTO_RETX_CNT` | 5 | Section 3.5.5, `Max_RTO_Retx_Cnt`. Section 3.5.12.7 doubles the RTO with each retry |

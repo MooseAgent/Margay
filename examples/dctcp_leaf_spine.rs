@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut trace = Vec::new();
     Parallel::new(inputs, 1).run(Time::MAX, &mut trace)?;
     for (_, _, record) in trace {
-        if let Record::Transport(tcp::Record::Done { dst, fct, .. }) = record {
+        if let Record::Transport(tcp::Record::Completion { dst, fct, .. }) = record {
             let ms = fct.as_ps() as f64 / 1e9;
             println!("flow to host {}: FCT {ms:.3} ms", dst.0);
         }

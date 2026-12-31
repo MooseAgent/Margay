@@ -13,16 +13,22 @@ pub mod drill;
 pub mod flowlet;
 pub mod infiniflow;
 pub mod linkguardian;
+pub mod managed;
 pub mod mmu;
 pub mod scheduled;
 pub mod telemetry;
 
-use super::packet::{Address, Connections, Headers, Packet, SwitchId};
+pub use managed::{Managed, Queues, TrafficManager};
+
+use super::directory::{Destination, Source};
+use super::packet::{Address, CONTROL, Connections, Descriptor, Fields, Headers, Packet, SwitchId};
 use super::port::{Admission, Port, Speed};
 use super::random::Random;
-use crate::kernel::{Duration, Time};
+use super::routes::Routes;
+use crate::kernel::{Duration, Slot, Store, Time};
 use std::convert::Infallible;
 use std::hash::Hash;
+use std::marker::PhantomData;
 
 /// the bottleneck on the path of a packet, as the switches' program measures it: its value,
 /// and the port. any transport can read it, by `Nic::signal`
@@ -33,29 +39,69 @@ pub struct Signal {
     pub port: u32,
 }
 
-/// where in a switch a program runs. what it leaves out is not called
+/// the events of a packet and a port that a program handles, named as in "Event-Driven Packet
+/// Processing" (Ibanez et al., HotNets 2019). what is not named is not called. `timer`, `message`
+/// and `input` always are
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[non_exhaustive]
-pub enum Stages {
-    None,
-    /// `Program::egress` alone. the ports of a switch then run each on its own, which is faster
-    Egress,
-    /// all but `Program::dequeued`, for about 1% less time
-    Pipelines,
-    All,
-}
+pub struct Events(u8);
 
-impl Stages {
-    pub(super) const fn port_by_port(self) -> bool {
-        matches!(self, Stages::None | Stages::Egress)
+impl Events {
+    pub const NONE: Events = Events(0);
+    pub const ALL: Events = Events(31);
+
+    /// `Program::ingress`
+    pub const fn ingress(self) -> Events {
+        Events(self.0 | 1)
+    }
+
+    /// `Program::egress`
+    pub const fn egress(self) -> Events {
+        Events(self.0 | 2)
+    }
+
+    /// `Program::dequeued`. slower: a switch then does all that happens at its ports in one order
+    pub const fn dequeued(self) -> Events {
+        Events(self.0 | 4)
+    }
+
+    /// `Program::port_idle`. slower as well
+    pub const fn port_idle(self) -> Events {
+        Events(self.0 | 8)
+    }
+
+    /// `Program::link_changed`
+    pub const fn link_changed(self) -> Events {
+        Events(self.0 | 16)
+    }
+
+    /// those of both
+    pub const fn or(self, other: Events) -> Events {
+        Events(self.0 | other.0)
+    }
+
+    pub(super) const fn has_ingress(self) -> bool {
+        self.0 & 1 != 0
     }
 
     pub(super) const fn has_egress(self) -> bool {
-        !matches!(self, Stages::None)
+        self.0 & 2 != 0
     }
 
     pub(super) const fn has_dequeued(self) -> bool {
-        matches!(self, Stages::All)
+        self.0 & 4 != 0
+    }
+
+    pub(super) const fn has_port_idle(self) -> bool {
+        self.0 & 8 != 0
+    }
+
+    pub(super) const fn has_link_changed(self) -> bool {
+        self.0 & 16 != 0
+    }
+
+    /// nothing asks when packets leave, but of a port that the program looks at
+    pub(super) const fn leaves_ports_apart(self) -> bool {
+        !self.has_dequeued() && !self.has_port_idle()
     }
 }
 
@@ -63,17 +109,18 @@ impl Stages {
 /// in the `Shim` of each packet of a transport, to the switches after it. in `signal`, which
 /// any transport can read. in a `Message` of its own, to the far end of a port. and where the
 /// program is for one kind of header, such as `Program<hpcc::Header>`, in that header
-pub trait Program<H>: Clone {
-    type Shim: Hash + Clone + Default;
-    type Message: Hash + Clone;
-    type Timer: Hash + Clone;
+pub trait Program<H>: Clone + Send {
+    /// it moves with each packet from switch to switch, and is copied each time: a few bytes
+    type Shim: Hash + Copy + Default + Send;
+    type Message: Hash + Clone + Send;
+    type Timer: Hash + Clone + Send;
     /// what it is given from outside the run
-    type Input: Hash + Clone;
-    type Record;
-    /// of a port on the sending side, which `egress` keeps
-    type PortState: Clone + Default;
+    type Input: Hash + Clone + Send;
+    type Record: Send;
+    /// what `egress` keeps of each port from packet to packet, as the registers of P4
+    type Registers: Clone + Default + Send + 'static;
 
-    const STAGES: Stages = Stages::All;
+    const EVENTS: Events = Events::ALL;
     /// `false`: every packet takes the port of `Asic::forward`. a transport that has
     /// `Transport::SYMMETRIC_ROUTING` goes with no other program
     const PICKS_NEXT_HOPS: bool = true;
@@ -81,13 +128,19 @@ pub trait Program<H>: Clone {
     /// up, goes with no other program
     const FLOWS_BY_ENTROPY: bool = true;
 
-    /// a packet of a transport to forward, from port `from`
+    /// a packet to forward, from port `from`
     #[inline(always)]
-    fn ingress<X: Asic<H, Self>>(&mut self, _from: u32, packet: PacketOf<H, Self>, asic: &mut X) {
+    fn ingress<X: Asic<H, Self>>(
+        &mut self,
+        _from: u32,
+        packet: Descriptor<Self::Shim>,
+        asic: &mut X,
+    ) {
         asic.forward(packet);
     }
-    /// a message from the far end of port `from`
-    fn message<X: Asic<H, Self>>(&mut self, _from: u32, _message: Self::Message, _asic: &mut X) {}
+    /// a message for this switch
+    fn message<X: Asic<H, Self>>(&mut self, _from: Source, _message: Self::Message, _asic: &mut X) {
+    }
     fn timer<X: Asic<H, Self>>(&mut self, _timer: Self::Timer, _asic: &mut X) {}
     fn input<X: Asic<H, Self>>(&mut self, _input: Self::Input, _asic: &mut X) {}
     /// a packet of `class` has left the queues of `port`, for the wire or lost with its link.
@@ -96,15 +149,16 @@ pub trait Program<H>: Clone {
     fn dequeued<X: Asic<H, Self>>(&mut self, _port: u32, _class: u8, _asic: &mut X) {}
     /// `port` is idle, after `Asic::notify_idle`
     fn port_idle<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
-    /// the link of `port` has gone down, or up before its time
+    /// an outage of the link of `port` has begun, during another perhaps, or the link is up again:
+    /// `Port::is_up` says which
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
     /// what `egress` starts with at `port` of `switch`
-    fn port_state(&self, _switch: SwitchId, _port: u32) -> Self::PortState {
-        Self::PortState::default()
+    fn registers(&self, _switch: SwitchId, _port: u32) -> Self::Registers {
+        Self::Registers::default()
     }
     /// a packet goes on the wire
     #[inline(always)]
-    fn egress(_: &mut Self::PortState, _hop: &Hop, _header: &mut H, _shim: &mut Self::Shim) {}
+    fn egress<P: Hop<H, Self::Shim>>(_: &mut Self::Registers, _hop: &mut P) {}
     /// `Nic::signal` at a host, for a packet that came with `shim`
     #[inline(always)]
     fn signal(_shim: &Self::Shim) -> Option<Signal> {
@@ -118,40 +172,74 @@ pub trait Program<H>: Clone {
 }
 
 /// in a network whose switches run `S`
-pub type HeadersOf<H, S> = Headers<H, <S as Program<H>>::Shim, <S as Program<H>>::Message>;
-pub type PacketOf<H, S> = Packet<HeadersOf<H, S>>;
+pub type HeadersOf<H, S> = Headers<H, <S as Program<H>>::Message>;
 
-/// a port as a packet leaves it
-#[derive(Clone, Copy, Debug)]
-#[non_exhaustive]
-pub struct Hop {
+/// a packet at the egress of a port, with what INT calls the metadata of a hop. what a program does
+/// not ask for costs nothing
+pub trait Hop<H, Shim> {
+    fn now(&self) -> Time;
+    fn port(&self) -> u32;
+    fn speed(&self) -> Speed;
+    /// bytes queued behind the packet
+    fn queue_length(&mut self) -> u64;
+    /// bytes the port sent before the packet, as in `PortCounters`
+    fn tx_bytes(&self) -> u64;
+    /// with the shim
+    fn packet(&mut self) -> &mut Fields<Shim>;
+    /// none for a message
+    fn header(&mut self) -> Option<&mut H>;
+}
+
+/// what the port knows of a hop
+pub(super) struct EgressMetadata {
     pub now: Time,
     pub port: u32,
     pub speed: Speed,
-    /// traffic class of the packet, and its bytes
-    pub class: u8,
-    pub bytes: u32,
-    /// a switch has trimmed it, here or before
-    pub trimmed: bool,
-    /// bytes queued behind the packet
-    pub queue_length: u64,
-    /// bytes the port sent before the packet, as in `PortCounters`
     pub tx_bytes: u64,
 }
 
-impl Hop {
-    /// zero but for these: a test of a program sets what it looks at
-    pub fn new(now: Time, port: u32, speed: Speed) -> Hop {
-        Hop {
-            now,
-            port,
-            speed,
-            class: 0,
-            bytes: 0,
-            trimmed: false,
-            queue_length: 0,
-            tx_bytes: 0,
-        }
+pub(super) struct EgressHop<'a, H, G, M, Q> {
+    pub metadata: EgressMetadata,
+    pub queue_length: Q,
+    pub packet: &'a mut Fields<G>,
+    pub headers: Slot,
+    pub store: &'a mut Store<Headers<H, M>>,
+}
+
+impl<H, G, M, Q: FnMut() -> u64> Hop<H, G> for EgressHop<'_, H, G, M, Q> {
+    #[inline(always)]
+    fn now(&self) -> Time {
+        self.metadata.now
+    }
+
+    #[inline(always)]
+    fn port(&self) -> u32 {
+        self.metadata.port
+    }
+
+    #[inline(always)]
+    fn speed(&self) -> Speed {
+        self.metadata.speed
+    }
+
+    #[inline(always)]
+    fn queue_length(&mut self) -> u64 {
+        (self.queue_length)()
+    }
+
+    #[inline(always)]
+    fn tx_bytes(&self) -> u64 {
+        self.metadata.tx_bytes
+    }
+
+    #[inline(always)]
+    fn packet(&mut self) -> &mut Fields<G> {
+        self.packet
+    }
+
+    #[inline(always)]
+    fn header(&mut self) -> Option<&mut H> {
+        self.store.get_mut(self.headers).transport()
     }
 }
 
@@ -160,33 +248,96 @@ pub trait Asic<H, S: Program<H>> {
     fn now(&self) -> Time;
     /// the one that runs the program
     fn switch(&self) -> SwitchId;
-    /// the ports on the shortest paths to `dst`. where it attaches here, that port
+    /// the ports by which the routes of the switch lead to `dst`. where it attaches here, that
+    /// port
     fn next_hops(&self, dst: Address) -> &[u32];
-    fn ports(&self) -> &[Port];
-    fn port_state(&self, port: u32) -> &S::PortState;
+    /// what the switch forwards by
+    fn routes(&self) -> &Routes;
+    /// it forwards by these from here on: its own of before with other next hops, or those of
+    /// `Network::routes`
+    fn set_routes(&mut self, routes: Routes);
+    /// how many ports the switch has
+    fn ports(&self) -> u32;
+    /// a port as it is now
+    fn port(&mut self, port: u32) -> &Port<S::Shim>;
+    /// of a port, as they are now
+    fn registers(&mut self, port: u32) -> &S::Registers;
+    /// of the transport. none for a message
+    fn header(&mut self, packet: &Descriptor<S::Shim>) -> Option<&mut H>;
     /// sends `packet` on as a switch without a program does
-    fn forward(&mut self, packet: PacketOf<H, S>);
+    #[inline(always)]
+    fn forward(&mut self, mut packet: Descriptor<S::Shim>) {
+        match self.route(&mut packet) {
+            Some(port) => self.send(port, packet),
+            None => self.unroutable(packet),
+        }
+    }
     /// the port that `forward` picks for `packet`. a source route loses a step by it
-    fn route(&mut self, packet: &mut PacketOf<H, S>) -> Option<u32>;
-    fn send(&mut self, port: u32, packet: PacketOf<H, S>) -> Admission;
-    /// `send`, with a threshold on the queue of the packet's class: a packet with which it
-    /// would hold more bytes is trimmed or dropped, as where it is full
-    fn send_within(&mut self, port: u32, packet: PacketOf<H, S>, threshold: u64) -> Admission;
-    /// pauses `class` at the far end of `port` until `resume`
-    fn pause(&mut self, port: u32, class: u8);
-    fn resume(&mut self, port: u32, class: u8);
+    fn route(&mut self, packet: &mut Descriptor<S::Shim>) -> Option<u32>;
+    #[inline(always)]
+    fn send(&mut self, port: u32, packet: Descriptor<S::Shim>) {
+        self.enqueue(port, packet, u64::MAX);
+    }
+    /// `send`, and says what has become of the packet. `threshold`: bytes that the queue of its
+    /// class may hold with it. beyond that it is trimmed or dropped, as where the queue is full. at
+    /// an idle port it does not wait in a queue, and leaves. all that a program sends goes this way
+    fn enqueue(&mut self, port: u32, packet: Descriptor<S::Shim>, threshold: u64) -> Admission;
+    /// another packet like this one, as for a multicast group
+    fn replicate(&mut self, packet: &Descriptor<S::Shim>) -> Descriptor<S::Shim>
+    where
+        H: Clone;
+    /// a packet of the switch's own, to send as any other
+    fn create(&mut self, packet: Packet<HeadersOf<H, S>>) -> Descriptor<S::Shim>;
+    /// where packets for `to` go: `create` with this `dst`, and `forward`
+    fn address(&self, to: impl Into<Destination>) -> Address;
+    /// pauses `class` at the far end of `port` until `resume_upstream`
+    fn pause_upstream(&mut self, port: u32, class: u8);
+    fn resume_upstream(&mut self, port: u32, class: u8);
+    /// `class` of `port` sends nothing until `resume_queue`, and may be paused by the far end
+    /// besides. a packet on the wire goes on
+    fn pause_queue(&mut self, port: u32, class: u8);
+    fn resume_queue(&mut self, port: u32, class: u8);
     /// bytes left of the buffer that the queues share, if they share one
-    fn free_buffer(&self) -> Option<u64>;
+    fn free_buffer(&mut self) -> Option<u64>;
+    /// the packet ends here and is not lost, as one that has come twice, or whose contents the
+    /// program has added up
+    fn consume(&mut self, packet: Descriptor<S::Shim>);
     /// the packet ends here: there is no room for it, or no route
-    fn drop(&mut self, packet: PacketOf<H, S>);
-    fn unroutable(&mut self, packet: PacketOf<H, S>);
+    fn drop(&mut self, packet: Descriptor<S::Shim>);
+    fn unroutable(&mut self, packet: Descriptor<S::Shim>);
     /// a packet of the switch's own, to the transport of host `packet.dst`
-    fn originate(&mut self, packet: Packet<H>);
-    /// a packet of `bytes` with `message`, to what is at the far end of `port`
-    fn send_message(&mut self, port: u32, class: u8, bytes: u32, message: S::Message);
-    /// a command to the optical circuit switch at the far end of `port`. it goes ahead of
-    /// what is queued
-    fn connect(&mut self, port: u32, connections: Connections);
+    fn originate(&mut self, packet: Packet<H>) {
+        let packet = self.create(packet.map(Headers::Transport));
+        self.forward(packet);
+    }
+    /// a packet of `bytes` with `message`. it can be lost, and nothing sends it again
+    fn send_message(
+        &mut self,
+        to: impl Into<Destination>,
+        class: u8,
+        bytes: u32,
+        message: S::Message,
+    ) {
+        let (dst, src) = (self.address(to), Address::of(self.switch()));
+        let packet = Packet::new(dst, src, bytes, Headers::Message(message));
+        let packet = self.create(Packet { class, ..packet });
+        self.forward(packet);
+    }
+    /// a command to an optical circuit switch: `connect_at` for one at the far end of a port, and a
+    /// packet of class 0 to another
+    fn connect(&mut self, ocs: impl Into<Destination>, connections: Connections) {
+        let (dst, here) = (self.address(ocs), self.switch());
+        if dst.is_link_local() || dst.switch() == here {
+            return self.connect_at(dst.port(), connections);
+        }
+        let bytes = CONTROL + 8 * connections.len() as u32;
+        let headers = Headers::Connect(connections);
+        let packet = self.create(Packet::new(dst, Address::of(here), bytes, headers));
+        self.forward(packet);
+    }
+    /// a command to the optical circuit switch at the far end of `port`. it goes ahead of what is
+    /// queued, and is no packet
+    fn connect_at(&mut self, port: u32, connections: Connections);
     /// asks for `Program::port_idle` once `port` has sent everything. nothing comes of it if
     /// it has already
     fn notify_idle(&mut self, port: u32);
@@ -195,16 +346,39 @@ pub trait Asic<H, S: Program<H>> {
     fn record(&mut self, record: impl Fn() -> S::Record);
 }
 
-/// no program
+/// no program: a switch that only forwards
 impl<H> Program<H> for () {
     type Shim = ();
     type Message = Infallible;
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const STAGES: Stages = Stages::None;
+    const EVENTS: Events = Events::NONE;
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
+}
+
+/// a switch that only forwards, where hosts send messages `M` to each other
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Forwarding<M>(PhantomData<fn() -> M>);
+
+impl<M> Forwarding<M> {
+    pub const fn new() -> Forwarding<M> {
+        Forwarding(PhantomData)
+    }
+}
+
+impl<H, M: Clone + Hash + Send> Program<H> for Forwarding<M> {
+    type Shim = ();
+    type Message = M;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Registers = ();
+
+    const EVENTS: Events = Events::NONE;
     const PICKS_NEXT_HOPS: bool = false;
     const FLOWS_BY_ENTROPY: bool = false;
 }

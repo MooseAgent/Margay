@@ -7,7 +7,7 @@ use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
 use crate::model::port::{MarkAt, Marking};
 use crate::model::program::abm;
 use crate::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
-use crate::model::tcp::{self, Recovery, Segment};
+use crate::model::tcp::{self, Header, Recovery};
 use std::sync::Arc;
 
 /// the simulator
@@ -153,14 +153,14 @@ pub const fn buffer(headroom: u64) -> Buffer {
         pfc: Some(Pfc {
             classes: 1 << 1,
             xoff: Xoff::Free(Alpha(1, 8)),
-            resume: 0,
+            xon_offset: 0,
         }),
         ..Buffer::new((4 << 20) + headroom)
     }
 }
 
 /// `ActiveBufferManagement`, for TCP with ACKs in class 0 and data in class 1
-pub fn abm() -> abm::Config<Segment> {
+pub fn abm() -> abm::Config<Header> {
     abm::Config {
         alphas: Arc::new([Alpha(1, 1), Alpha(1, 2)]),
         unscheduled_alpha: Alpha(1_024, 1),

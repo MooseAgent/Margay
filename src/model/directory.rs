@@ -3,10 +3,70 @@
 
 use super::packet::{Address, SwitchId};
 use super::routes::Multipath;
+use std::sync::OnceLock;
 
 /// a host, in the order hosts were added
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct HostId(pub u32);
+
+/// an optical circuit switch, in the order they were added
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct OcsId(pub u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum DeviceId {
+    Host(HostId),
+    Switch(SwitchId),
+    Ocs(OcsId),
+}
+
+/// of a message
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Destination {
+    /// whatever is at the far end of a port of the sender
+    Port(u32),
+    Device(DeviceId),
+}
+
+/// of a message, as its receiver sees it
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct Source {
+    /// it came in at this port
+    pub port: u32,
+    pub device: DeviceId,
+}
+
+impl From<HostId> for DeviceId {
+    fn from(host: HostId) -> DeviceId {
+        DeviceId::Host(host)
+    }
+}
+
+impl From<SwitchId> for DeviceId {
+    fn from(switch: SwitchId) -> DeviceId {
+        DeviceId::Switch(switch)
+    }
+}
+
+impl From<OcsId> for DeviceId {
+    fn from(ocs: OcsId) -> DeviceId {
+        DeviceId::Ocs(ocs)
+    }
+}
+
+impl<D: Into<DeviceId>> From<D> for Destination {
+    fn from(device: D) -> Destination {
+        Destination::Device(device.into())
+    }
+}
+
+/// a port of the sender
+impl From<u32> for Destination {
+    fn from(port: u32) -> Destination {
+        Destination::Port(port)
+    }
+}
 
 /// made by `Network::build`, the same for every host
 #[derive(Clone, Debug, Default)]
@@ -14,7 +74,8 @@ pub struct Directory {
     /// addresses of host `h`, by port: `addresses[first[h]..first[h + 1]]`
     first: Vec<u32>,
     addresses: Vec<Address>,
-    /// host at port `p` of switch `s`, `u32::MAX` for none: `hosts[ports[s] + p]`
+    /// host at port `p` of switch `s`, `u32::MAX` for none: `hosts[ports[s] + p]`. a host on an
+    /// optical circuit switch is at the one port of a number after those of the switches
     ports: Vec<u32>,
     hosts: Vec<u32>,
     /// per switch: its number among the switches hosts attach to, `u32::MAX` for none
@@ -24,6 +85,50 @@ pub struct Directory {
     /// 16 MiB at 2,048 such switches
     paths: Vec<u32>,
     multipath: Multipath,
+    /// per optical circuit switch, the addresses of its management ports
+    ocs: Vec<Vec<Address>>,
+    wiring: Wiring,
+}
+
+/// what is wired to what, for messages: few have need of it
+#[derive(Clone, Debug, Default)]
+pub(super) struct Wiring {
+    /// by switch and port: the switch at the far end, over a circuit too
+    pub neighbors: Vec<Vec<Option<u32>>>,
+    /// by switch, or such a number: the network it is part of
+    pub planes: Vec<u32>,
+    /// by switch, once asked for: how many hops each switch is from there
+    hops: Vec<OnceLock<Vec<u32>>>,
+}
+
+impl Wiring {
+    pub(super) fn new(neighbors: Vec<Vec<Option<u32>>>, planes: Vec<u32>) -> Wiring {
+        Wiring {
+            hops: vec![OnceLock::new(); neighbors.len()],
+            neighbors,
+            planes,
+        }
+    }
+
+    /// how far each switch is from `to`
+    fn hops(&self, to: u32) -> &[u32] {
+        self.hops[to as usize].get_or_init(|| {
+            let mut hops = vec![u32::MAX; self.neighbors.len()];
+            hops[to as usize] = 0;
+            let mut reached = vec![to];
+            let mut next = 0;
+            while let Some(switch) = reached.get(next).map(|switch| *switch as usize) {
+                next += 1;
+                for neighbor in self.neighbors[switch].iter().flatten() {
+                    if hops[*neighbor as usize] == u32::MAX {
+                        hops[*neighbor as usize] = hops[switch] + 1;
+                        reached.push(*neighbor);
+                    }
+                }
+            }
+            hops
+        })
+    }
 }
 
 impl Directory {
@@ -41,9 +146,14 @@ impl Directory {
         }
         for (host, addresses) in (0..).zip(hosts) {
             for address in addresses {
+                let Some(edge) = directory.edge.get_mut(address.switch().0 as usize) else {
+                    // these come in order
+                    directory.ports.push(directory.hosts.len() as u32);
+                    directory.hosts.push(host);
+                    continue;
+                };
                 let at = directory.ports[address.switch().0 as usize] + address.port();
                 directory.hosts[at as usize] = host;
-                let edge = &mut directory.edge[address.switch().0 as usize];
                 if *edge == u32::MAX {
                     *edge = directory.edges;
                     directory.edges += 1;
@@ -56,12 +166,79 @@ impl Directory {
         directory
     }
 
+    pub(super) fn wired(self, wiring: Wiring, ocs: Vec<Vec<Address>>) -> Directory {
+        Directory {
+            wiring,
+            ocs,
+            ..self
+        }
+    }
+
+    /// the port of `from` that leads to `to`, and where that attaches. one at a switch if there is
+    /// such a port, as a circuit may lead elsewhere
+    pub(super) fn port_to(&self, from: HostId, to: DeviceId) -> Option<(u32, Address)> {
+        let ways = || {
+            let ports = (0..).zip(self.addresses(from));
+            ports.filter_map(|(port, here)| {
+                let there = self.attachment(here.switch(), to)?;
+                Some((here.switch(), (port, there)))
+            })
+        };
+        let is_switch = |switch: SwitchId| (switch.0 as usize) < self.edge.len();
+        let way = ways().find(|(switch, _)| is_switch(*switch));
+        way.or_else(|| ways().next()).map(|(_, way)| way)
+    }
+
+    /// the network that a switch is part of
+    fn plane(&self, switch: SwitchId) -> Option<u32> {
+        self.wiring.planes.get(switch.0 as usize).copied()
+    }
+
+    /// where `to` attaches on the network that switch `here` is part of
+    pub(super) fn attachment(&self, here: SwitchId, to: DeviceId) -> Option<Address> {
+        let plane = |switch| self.plane(switch);
+        let there = match to {
+            DeviceId::Host(host) => self.addresses(host),
+            DeviceId::Switch(switch) => {
+                return (plane(switch)? == plane(here)?).then_some(Address::of(switch));
+            }
+            DeviceId::Ocs(ocs) => self.ocs.get(ocs.0 as usize)?,
+        };
+        let mut there = there.iter().copied();
+        there.find(|there| plane(there.switch()) == plane(here))
+    }
+
+    /// what is at `address`: the sender of a message
+    pub(super) fn device(&self, address: Address) -> DeviceId {
+        match self.host(address) {
+            Some(host) => host.into(),
+            None => address.switch().into(),
+        }
+    }
+
+    /// the ports of `here` on the shortest paths to switch `to`, to which no hosts attach. none if
+    /// some do
+    pub(super) fn next_hops_to(&self, here: SwitchId, to: SwitchId) -> Vec<u32> {
+        let (here, to) = (here.0 as usize, to.0);
+        if self.edge.get(to as usize) != Some(&u32::MAX) {
+            return Vec::new();
+        }
+        let hops = self.wiring.hops(to);
+        let ports = (0..).zip(&self.wiring.neighbors[here]);
+        let nearer = |neighbor: u32| hops[neighbor as usize].checked_add(1) == Some(hops[here]);
+        let ports = ports.filter(|(_, neighbor)| neighbor.is_some_and(nearer));
+        ports.map(|(port, _)| port).collect()
+    }
+
     /// `from[s]`: shortest paths from switch `s` to switch `to`, where hosts attach
     pub(super) fn set_paths(&mut self, to: u32, from: &[u32]) {
-        let (b, edges) = (self.edge[to as usize] as usize, self.edges as usize);
+        // none are counted to a host on a circuit switch
+        let Some(b) = self.edge.get(to as usize) else {
+            return;
+        };
         for (a, count) in self.edge.iter().zip(from) {
             if *a != u32::MAX {
-                self.paths[*a as usize * edges + b] = *count;
+                self.paths[*a as usize * self.edges as usize + *b as usize] = *count;
             }
         }
     }
@@ -84,18 +261,32 @@ impl Directory {
         self.addresses(host).get(port as usize).copied()
     }
 
-    /// the ports of `from` that lead to `to`, where hosts have one port in a fabric of their
-    /// rack alone and another in that of all. every port both have, if no path is known, as
-    /// over circuits
+    /// where `to` attaches on the network that `here` is on, if it does. if both hosts have several
+    /// ports there, the first leads to the first, and so on
+    pub fn remote_address(&self, here: Address, to: HostId) -> Option<Address> {
+        let plane = self.plane(here.switch())?;
+        let ports = |host| {
+            let addresses = self.addresses(host).iter();
+            addresses.filter(|address| self.plane(address.switch()) == Some(plane))
+        };
+        let count = ports(to).count();
+        let own = self.host(here).into_iter().flat_map(ports);
+        let place = own.take_while(|address| **address != here).count();
+        ports(to).nth(place.checked_rem(count)?).copied()
+    }
+
+    /// the ports of `from` that lead to `to`: those with a path between switches if there are
+    /// any, and else those on the same network, as over circuits
     pub fn ports(&self, from: HostId, to: HostId) -> impl Iterator<Item = u32> {
         let leads = move || {
-            let ends = self.addresses(from).iter().zip(self.addresses(to));
-            ends.map(|(a, b)| self.paths(*a, *b) > 0)
+            let here = (0..).zip(self.addresses(from));
+            here.filter_map(move |(port, here)| {
+                let there = self.remote_address(*here, to)?;
+                Some((port, self.paths(*here, there) > 0))
+            })
         };
-        let known = leads().any(|leads| leads);
-        let ports = (0..)
-            .zip(leads())
-            .filter(move |(_, leads)| *leads || !known);
+        let known = leads().any(|(_, leads)| leads);
+        let ports = leads().filter(move |(_, leads)| *leads || !known);
         ports.map(|(port, _)| port)
     }
 
@@ -176,9 +367,11 @@ mod tests {
         let ports = |directory: &Directory, from, to| -> Vec<u32> {
             directory.ports(HostId(from), HostId(to)).collect()
         };
-        let mut directory = Directory::new(&hosts(2), &[2, 2, 4], Multipath::Ecmp);
+        let directory = Directory::new(&hosts(2), &[2, 2, 4], Multipath::Ecmp);
+        let mut directory = directory.wired(Wiring::new(Vec::new(), vec![0, 1, 2]), Vec::new());
         // no path is known yet
-        assert_eq!(ports(&directory, 0, 2), [0, 1]);
+        assert_eq!(ports(&directory, 0, 1), [0, 1]);
+        assert_eq!(ports(&directory, 0, 2), [1]);
         directory.set_paths(0, &[1, 0, 0]);
         directory.set_paths(1, &[0, 1, 0]);
         directory.set_paths(2, &[0, 0, 1]);

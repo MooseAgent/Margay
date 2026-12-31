@@ -19,7 +19,7 @@ use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::conweave_ns3_236a801::{self as preset, FABRIC, LINK};
 use margay::model::program::Program;
 use margay::model::program::conga::Conga;
-use margay::model::program::conweave::{ConWeave, Counts};
+use margay::model::program::conweave::{ConWeave, Counters};
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::roce::dcqcn::Dcqcn;
@@ -104,8 +104,8 @@ impl Fabric<'_> {
     /// `look`: at the program of each leaf, every 10 us while flows start and at the end
     fn run<S>(&self, program: S, mut look: impl FnMut(usize, &S)) -> Result<(), Fail>
     where
-        S: Program<Header, Shim: Send, Message: Send, Timer: Send, Input: Send, Record: Send>,
-        S: Program<Header, PortState: Send> + Send,
+        S: Program<Header>,
+        S: Program<Header>,
         Roce<Dcqcn>: MessageHandler<S::Message>,
     {
         let Fabric {
@@ -143,7 +143,7 @@ impl Fabric<'_> {
         })?;
         let (spines, per_leaf) = (FABRIC.spines, FABRIC.hosts_per_leaf);
         let hosts = FABRIC.leaves * per_leaf;
-        // it counts the flows from each host and to each for the ports of UDP
+        // it counters the flows from each host and to each for the ports of UDP
         let (mut from, mut to) = (vec![0; hosts as usize], vec![0; hosts as usize]);
         for (place, (src, dst, size, start)) in (0..).zip(self.flows.iter().copied()) {
             let (from, to) = (&mut from[src as usize], &mut to[dst as usize]);
@@ -178,7 +178,7 @@ impl Fabric<'_> {
         let (spines, per_leaf) = (FABRIC.spines, FABRIC.hosts_per_leaf);
         let (mut lost, mut again, mut timed_out) = (0, 0, 0);
         for (.., record) in trace {
-            let &Record::Transport(roce::Record::Done {
+            let &Record::Transport(roce::Record::Completion {
                 flow,
                 fct,
                 retransmits,
@@ -233,7 +233,7 @@ fn fabric(file: &str, options: &Options) -> Result<(), Fail> {
         None | Some("conweave") => {
             // of a port to a host the flows held there, and of a leaf the bytes
             let (mut flows, mut bytes) = (Vec::new(), Vec::new());
-            let mut counts = [Counts::default(); FABRIC.leaves as usize];
+            let mut counters = [Counters::default(); FABRIC.leaves as usize];
             fabric.run(ConWeave::new(preset::CONWEAVE), |leaf, program| {
                 let (mut ports, mut held) = (BTreeMap::new(), 0);
                 for (to, _, bytes) in program.held() {
@@ -242,15 +242,15 @@ fn fabric(file: &str, options: &Options) -> Result<(), Fail> {
                 }
                 flows.extend(ports.into_values());
                 bytes.push(held as f64 / 1e3);
-                counts[leaf] = program.counts();
+                counters[leaf] = program.counters();
             })?;
-            let sum = |of: fn(&Counts) -> u64| counts.iter().map(of).sum::<u64>();
+            let sum = |of: fn(&Counters) -> u64| counters.iter().map(of).sum::<u64>();
             eprintln!(
                 "{} times on another path, {} packets held, until the TAIL {} times and too long {} times",
-                sum(|counts| counts.rerouted),
-                sum(|counts| counts.held),
-                sum(|counts| counts.cleared),
-                sum(|counts| counts.timed_out)
+                sum(|counters| counters.rerouted),
+                sum(|counters| counters.held),
+                sum(|counters| counters.cleared),
+                sum(|counters| counters.timed_out)
             );
             let [median, high, most] =
                 [50.0, 99.0, 100.0].map(|percent| percentile(&mut flows, percent));

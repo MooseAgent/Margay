@@ -6,7 +6,7 @@
 //! still come go to the headroom of the queue. a lossy queue is what one egress port has of a
 //! class, and a packet for which it has no room is dropped
 
-use super::{Asic, PacketOf, Program};
+use super::{Descriptor, Events, Queues, TrafficManager};
 use crate::model::buffer::Alpha;
 use crate::model::port::{Admission, CLASSES};
 use std::collections::VecDeque;
@@ -30,7 +30,7 @@ pub struct Config<H> {
     pub sharing: Sharing,
     /// a pause is lifted once the queue has nothing in headroom, and is this many bytes under
     /// its threshold
-    pub resume: u64,
+    pub xon_offset: u64,
     /// or holds less than this
     pub xon: u64,
 }
@@ -61,8 +61,8 @@ pub struct Mmu<H> {
     lossy: u64,
     /// by `slot`. empty until the first packet
     queues: Vec<Queue>,
-    /// by `slot` at egress, in order: the queue it counts in, and its bytes
-    packets: Vec<VecDeque<(u32, u32)>>,
+    /// by `slot` at egress, in order: the queue it counts in, if any, and its bytes
+    packets: Vec<VecDeque<(Option<u32>, u32)>>,
     /// by class, congested queues
     congested: [f64; CLASSES],
     /// headroom of all queues
@@ -84,6 +84,11 @@ struct Queue {
 
 fn slot(port: u32, class: u8) -> usize {
     port as usize * CLASSES + usize::from(class)
+}
+
+/// that of a `slot`
+fn class_of(at: usize) -> u8 {
+    (at % CLASSES) as u8
 }
 
 fn has(classes: u32, class: u8) -> bool {
@@ -109,6 +114,18 @@ impl<H: Clone> Mmu<H> {
         }
     }
 
+    fn start(&mut self, ports: u32) {
+        let slots = ports as usize * CLASSES;
+        self.queues = vec![Queue::default(); slots];
+        self.packets = vec![VecDeque::new(); slots];
+        let lossless = u64::from(self.config.lossless.count_ones() * ports);
+        self.reserved = lossless * self.config.headroom;
+        assert!(
+            self.reserved < self.config.size,
+            "headroom takes the whole buffer"
+        );
+    }
+
     /// bytes in the buffer, and of them in headroom
     pub fn used(&self) -> (u64, u64) {
         (self.used, self.headroom)
@@ -131,17 +148,17 @@ impl<H: Clone> Mmu<H> {
 
     /// bytes that the queue may hold now
     fn threshold(&self, at: usize, alpha: Alpha) -> u64 {
-        let class = at % CLASSES;
+        let class = class_of(at);
         let used = self.used - self.headroom;
         let free = self.pool().saturating_sub(used);
         match self.config.sharing {
-            Sharing::Sonic { lossy } if has(self.config.lossy, class as u8) => {
+            Sharing::Sonic { lossy } if has(self.config.lossy, class) => {
                 let pool = lossy.of(self.pool());
                 alpha.of(pool.saturating_sub(self.lossy))
             }
             Sharing::Sonic { .. } => alpha.of(free),
             Sharing::Reverie { .. } => {
-                (alpha.of(free) as f64 / self.congested[class].max(1.0)) as u64
+                (alpha.of(free) as f64 / self.congested[usize::from(class)].max(1.0)) as u64
             }
         }
     }
@@ -154,14 +171,23 @@ impl<H: Clone> Mmu<H> {
         }
     }
 
+    /// the queue that a packet counts in: at ingress if it came in lossless, and at egress if it is
+    /// lossy. another, such as a lossless one of the switch's own, counts in the pool alone
+    fn queue(&self, from: Option<(u32, u8)>, (port, class): (u32, u8)) -> Option<usize> {
+        match from {
+            Some((port, class)) if has(self.config.lossless, class) => Some(slot(port, class)),
+            _ => has(self.config.lossy, class).then(|| slot(port, class)),
+        }
+    }
+
     /// whether a packet of `bytes` may come into the buffer, in the queue at `at`
-    fn admits(&mut self, at: usize, class: u8, bytes: u64, header: Option<&H>) -> bool {
+    fn admits(&self, at: usize, bytes: u64, header: Option<&mut H>) -> bool {
         let fits = self.used + bytes <= self.config.size;
-        if has(self.config.lossless, class) {
+        if has(self.config.lossless, class_of(at)) {
             let headroom = self.queues[at].headroom;
             return fits && (headroom == 0 || headroom + bytes <= self.config.headroom);
         }
-        let alpha = match header.is_some_and(self.config.is_unscheduled) {
+        let alpha = match header.is_some_and(|header| (self.config.is_unscheduled)(header)) {
             true => self.config.unscheduled_alpha,
             false => self.config.alpha,
         };
@@ -171,10 +197,9 @@ impl<H: Clone> Mmu<H> {
     }
 
     /// a packet of `bytes` has come into the queue at `at`. whether that pauses it
-    fn stored(&mut self, at: usize, class: u8, bytes: u64) -> bool {
-        self.used += bytes;
+    fn stored(&mut self, at: usize, bytes: u64) -> bool {
         self.queues[at].bytes += bytes;
-        if has(self.config.lossy, class) {
+        if has(self.config.lossy, class_of(at)) {
             self.lossy += bytes;
             return false;
         }
@@ -188,8 +213,8 @@ impl<H: Clone> Mmu<H> {
     }
 
     /// it has left. whether that lifts the pause
-    fn released(&mut self, at: usize, class: u8, bytes: u64) -> bool {
-        self.used -= bytes;
+    fn released(&mut self, at: usize, bytes: u64) -> bool {
+        let class = class_of(at);
         let queue = &mut self.queues[at];
         queue.bytes -= bytes;
         if let Sharing::Reverie { gamma, congested } = self.config.sharing {
@@ -211,81 +236,76 @@ impl<H: Clone> Mmu<H> {
         }
         let level = self.level(at);
         let lifted = level < self.config.xon
-            || level + self.config.resume <= self.threshold(at, self.config.alpha);
+            || level + self.config.xon_offset <= self.threshold(at, self.config.alpha);
         self.queues[at].paused = !lifted;
         lifted
     }
 }
 
-impl<H: Clone> Program<H> for Mmu<H> {
-    type Shim = ();
-    type Message = Infallible;
+impl<H: Clone> TrafficManager<H> for Mmu<H> {
     type Timer = Infallible;
-    type Input = Infallible;
-    type Record = Infallible;
-    type PortState = ();
+    type Registers = ();
 
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
 
-    fn ingress<X: Asic<H, Self>>(
+    fn enqueue<Q: Queues<H, Self>>(
         &mut self,
-        from: u32,
-        mut packet: PacketOf<H, Self>,
-        asic: &mut X,
-    ) {
-        let Some(port) = asic.route(&mut packet) else {
-            return asic.unroutable(packet);
-        };
-        let (class, bytes) = (packet.class, packet.bytes);
-        if !has(self.config.lossless | self.config.lossy, class) {
-            asic.send(port, packet);
-            return;
+        port: u32,
+        packet: Descriptor<Q::Shim>,
+        queues: &mut Q,
+    ) -> Admission {
+        let (class, bytes) = (packet.class(), u64::from(packet.bytes()));
+        let shared = self.config.lossless | self.config.lossy;
+        if !has(shared, class) {
+            return queues.enqueue(port, packet, u64::MAX);
         }
         if self.queues.is_empty() {
-            let shared = self.config.lossless | self.config.lossy;
+            self.start(queues.ports());
             // it is told which packet left by its place in the queue
             assert!(
-                asic.ports().iter().all(|port| port.is_fifo(shared)),
+                (0..queues.ports()).all(|port| queues.port(port).is_fifo(shared)),
                 "a queue in the pools of the buffer is first in, first out, and does not trim"
             );
-            let ports = asic.ports().len();
-            self.queues = vec![Queue::default(); ports * CLASSES];
-            self.packets = vec![VecDeque::new(); ports * CLASSES];
-            let lossless = u64::from(self.config.lossless.count_ones()) * ports as u64;
-            self.reserved = lossless * self.config.headroom;
-            assert!(
-                self.reserved < self.config.size,
-                "headroom takes the whole buffer"
-            );
         }
-        let ingress = has(self.config.lossless, class);
-        let at = slot(if ingress { from } else { port }, class);
-        let header = packet.header.transport().map(|(header, _)| &*header);
-        if !self.admits(at, class, bytes.into(), header) {
-            return asic.drop(packet);
+        let at = self.queue(packet.ingress(), (port, class));
+        let admits = match at {
+            Some(at) => self.admits(at, bytes, queues.header(&packet)),
+            None => self.used + bytes <= self.config.size,
+        };
+        // also where its port is idle: a packet that leaves at once was in the buffer
+        if !admits {
+            queues.drop(packet);
+            return Admission::Dropped;
         }
-        match asic.send(port, packet) {
+        let admission = queues.enqueue(port, packet, u64::MAX);
+        match admission {
             Admission::Accepted => {}
             // with its link, or by the size of the queue itself
-            Admission::Dropped => return,
+            Admission::Dropped => return admission,
             Admission::Trimmed => panic!("a queue in the pools of the buffer does not trim"),
         }
-        self.packets[slot(port, class)].push_back((at as u32, bytes));
-        if self.stored(at, class, bytes.into()) {
+        self.used += bytes;
+        self.packets[slot(port, class)].push_back((at.map(|at| at as u32), bytes as u32));
+        if let Some(at) = at
+            && self.stored(at, bytes)
+        {
             self.pauses += 1;
-            asic.pause(from, class);
+            queues.pause_upstream((at / CLASSES) as u32, class_of(at));
         }
+        admission
     }
 
-    fn dequeued<X: Asic<H, Self>>(&mut self, port: u32, class: u8, asic: &mut X) {
+    fn dequeued<Q: Queues<H, Self>>(&mut self, port: u32, class: u8, queues: &mut Q) {
         if !has(self.config.lossless | self.config.lossy, class) {
             return;
         }
         let queue = &mut self.packets[slot(port, class)];
-        let (at, bytes) = queue.pop_front().expect("sent before it left");
-        if self.released(at as usize, class, bytes.into()) {
-            asic.resume(at / CLASSES as u32, class);
+        let (at, bytes) = queue.pop_front().expect("queued before it left");
+        self.used -= u64::from(bytes);
+        if let Some(at) = at.map(|at| at as usize)
+            && self.released(at, bytes.into())
+        {
+            queues.resume_upstream((at / CLASSES) as u32, class_of(at));
         }
     }
 }

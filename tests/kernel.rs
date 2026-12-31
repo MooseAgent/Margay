@@ -4,8 +4,8 @@ mod common;
 
 use common::{Both, Source, chatter};
 use margay::kernel::{
-    Checksum, Delivery, Duration, EffectsOf, Events, Handler, InEdge, InputError, Inputs, NodeId,
-    OutEdge, Rule, Sink, Time, Violation,
+    Checksum, Delivery, Duration, EffectsOf, Handler, HandlerNode, InEdge, InputError, Inputs,
+    NodeId, OutEdge, Rule, Sink, Time, Violation,
 };
 
 const NS: Duration = Duration::from_ns(1);
@@ -58,21 +58,21 @@ impl Handler for Scripted {
 
 type Trace = Vec<(Time, NodeId, (Source, u32))>;
 
-fn scripted(nodes: u32) -> (Inputs<Events<Scripted>>, Vec<NodeId>) {
+fn scripted(nodes: u32) -> (Inputs<HandlerNode<Scripted>>, Vec<NodeId>) {
     let mut inputs = Inputs::new();
     let ids = (0..nodes)
-        .map(|_| inputs.node(Events::new(Scripted)).unwrap())
+        .map(|_| inputs.node(HandlerNode::new(Scripted)).unwrap())
         .collect();
     (inputs, ids)
 }
 
-fn finish(inputs: Inputs<Events<Scripted>>) -> Result<Trace, Violation> {
+fn finish(inputs: Inputs<HandlerNode<Scripted>>) -> Result<Trace, Violation> {
     let mut trace = Trace::new();
     Both::new(inputs).run(Time::MAX, &mut trace)?;
     Ok(trace)
 }
 
-fn broken(inputs: Inputs<Events<Scripted>>) -> Rule {
+fn broken(inputs: Inputs<HandlerNode<Scripted>>) -> Rule {
     finish(inputs).unwrap_err().rule
 }
 
@@ -267,7 +267,7 @@ fn no_trace_no_records() {
         }
     }
     let mut inputs = Inputs::new();
-    let node = inputs.node(Events::new(Loud)).unwrap();
+    let node = inputs.node(HandlerNode::new(Loud)).unwrap();
     inputs.event(at(0), node, ()).unwrap();
     Both::new(inputs).run(Time::MAX, &mut ()).unwrap();
 }
@@ -314,7 +314,7 @@ fn input_is_checked() {
 fn one_step(
     delay_of_edge: Duration,
     step: (Option<OutEdge>, Duration, u32),
-) -> Inputs<Events<Scripted>> {
+) -> Inputs<HandlerNode<Scripted>> {
     let (mut inputs, n) = scripted(2);
     inputs.edge(n[0], n[1], delay_of_edge).unwrap();
     inputs.event(at(1), n[0], Told::Do(vec![step])).unwrap();

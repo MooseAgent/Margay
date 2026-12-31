@@ -94,7 +94,7 @@ fn main() -> Result<(), Fail> {
         let mut trace = Vec::new();
         Parallel::new(inputs, options.number("threads", 1)? as usize).run(Time::MAX, &mut trace)?;
         let fct = |(.., record): &(_, _, _)| match record {
-            Record::Transport(Told::Done { fct, .. }) => Some(ms(*fct)),
+            Record::Transport(Told::Completion { fct, .. }) => Some(ms(*fct)),
             _ => None,
         };
         runs.push(trace.iter().filter_map(fct).collect());

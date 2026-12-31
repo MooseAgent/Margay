@@ -18,8 +18,9 @@ use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Uet};
 use margay::model::{
-    Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, MessageHandler, Network,
-    Phost, Program, Queue, Random, Rate, Record, Roce, Speed, Transport, Trimming,
+    Application, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, Managed, MessageHandler,
+    Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Speed, Transport,
+    Trimming,
 };
 use margay::model::{dcpim, expresspass};
 use std::collections::BTreeMap;
@@ -39,24 +40,28 @@ enum Heard {
     Received(u32),
 }
 
-impl Application for Listener {
+impl<M> Application<M> for Listener {
     type Timer = Infallible;
     type Input = Flow;
     type Record = Heard;
 
-    fn input<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+    fn input<H: Host<Listener, M>>(&mut self, flow: Flow, host: &mut H) {
         host.start(flow);
     }
 
-    fn timer<H: Host<Listener>>(&mut self, timer: Infallible, _: &mut H) {
+    fn timer<H: Host<Listener, M>>(&mut self, timer: Infallible, _: &mut H) {
         match timer {}
     }
 
-    fn sent<H: Host<Listener>>(&mut self, flow: Flow, host: &mut H) {
+    fn sent<H: Host<Listener, M>>(&mut self, flow: Flow, host: &mut H) {
         host.record(|| Heard::Sent(flow.id));
     }
 
-    fn received<H: Host<Listener>>(&mut self, _: HostId, id: u32, host: &mut H) {
+    fn received<H: Host<Listener, M>>(
+        &mut self,
+        ReceivedFlow { id, .. }: ReceivedFlow,
+        host: &mut H,
+    ) {
         host.record(|| Heard::Received(id));
     }
 }
@@ -98,9 +103,9 @@ impl Case {
     /// several at once
     fn check<T, S>(self, name: &str, program: S, queues: &[Queue], transport: impl Fn(u32) -> T)
     where
-        T: Transport<Header: Send, Timer: Send> + Clone + Send,
-        T: Transport<Record: Copy + PartialEq + Debug + Send>,
-        S: Program<T::Header, Shim: Send, Message: Send, Timer: Send, PortState: Send> + Send,
+        T: Transport + Clone,
+        T: Transport<Record: Copy + PartialEq + Debug>,
+        S: Program<T::Header>,
         S: Program<T::Header, Input = Infallible, Record = Infallible>,
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
@@ -230,7 +235,7 @@ fn tcp_ends_every_flow() {
 fn roce<C, S>(name: &str, program: S, control: impl Fn(Rate, Duration) -> C)
 where
     C: RateControl<Telemetry: Send> + Send,
-    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible, PortState: Send>,
+    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible>,
     S: Program<roce::Header<C::Telemetry>, Timer = Infallible, Input = Infallible>,
     S: Program<roce::Header<C::Telemetry>, Record = Infallible> + Clone + Send,
 {
@@ -343,7 +348,7 @@ fn both_end_every_flow_in_one_buffer() {
                 ..ns3::roce(48, 60, true)
             };
             let line = Rate::of(case.link.speed);
-            let program = program::mmu::Mmu::new(switch);
+            let program = Managed::new((), program::mmu::Mmu::new(switch));
             case.check("both", program, &[turns, turns, turns], |_| {
                 let roce = Roce::new(config, roce::control::FixedRate(line));
                 let tcp = tcp::Config {

@@ -86,7 +86,7 @@ impl Scenario {
     fn run<C, S>(&self, control: C, program: S, reschedule: bool) -> Result<Seen, Fail>
     where
         C: RateControl<Telemetry: Send> + Send,
-        S: Program<roce::Header<C::Telemetry>, Shim = (), PortState: Send> + Send,
+        S: Program<roce::Header<C::Telemetry>, Shim = ()>,
         S: Program<roce::Header<C::Telemetry>, Message = Infallible, Timer = Infallible>,
         S: Program<roce::Header<C::Telemetry>, Input = Infallible, Record = Infallible>,
     {
@@ -142,7 +142,7 @@ impl Scenario {
             port.push((node.port(0).counters().bytes, node.port(0).queue_length()));
         }
         let done = trace.iter().filter_map(|(at, _, record)| match record {
-            Record::Transport(roce::Record::Done { fct, .. }) => Some((*at, *fct)),
+            Record::Transport(roce::Record::Completion { fct, .. }) => Some((*at, *fct)),
             _ => None,
         });
         Ok(Seen {

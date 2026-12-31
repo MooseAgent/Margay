@@ -62,7 +62,7 @@ pub const BUFFER: Buffer = Buffer {
     pfc: Some(Pfc {
         classes: 1 << 1,
         xoff: Xoff::Free(Alpha(1, 1)),
-        resume: 3_000,
+        xon_offset: 3_000,
     }),
     ..Buffer::new(12_000_000 - 32 * 8 * 22_400)
 };

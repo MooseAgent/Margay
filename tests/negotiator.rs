@@ -5,14 +5,18 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::Negotiator;
-use margay::model::negotiator::{Config, Done, Fabric};
+use margay::model::negotiator::{Completion, Config, Fabric};
 use margay::model::presets::negotiator_2024::{LINK, PARALLEL, THIN_CLOS, without_piggybacking};
 use margay::model::{Device, Flow, HostId, NodeMap, Random, Record};
 
 type Tors = Both<Device<Negotiator>>;
 
 /// `flows`: start in ns, from, to, bytes
-fn run(config: Config, seed: u64, flows: &[(u64, u32, u32, u64)]) -> (Tors, NodeMap, Vec<Done>) {
+fn run(
+    config: Config,
+    seed: u64,
+    flows: &[(u64, u32, u32, u64)],
+) -> (Tors, NodeMap, Vec<Completion>) {
     let mut network = Negotiator::network(config, LINK, seed).unwrap();
     for (id, &(at, from, to, size)) in (0..).zip(flows) {
         let flow = Flow::new(HostId(to), id, size);
@@ -23,7 +27,7 @@ fn run(config: Config, seed: u64, flows: &[(u64, u32, u32, u64)]) -> (Tors, Node
     let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
-    let mut done: Vec<Done> = (trace.into_iter())
+    let mut done: Vec<Completion> = (trace.into_iter())
         .filter_map(|(.., record)| match record {
             Record::Transport(done) => Some(done),
             Record::Loss(loss) => panic!("{loss:?}"),
@@ -107,7 +111,7 @@ fn short_flows_go_first() {
     assert!(done[1].fct < SMALL.epoch() * 2 + WAY, "{:?}", done[1]);
     assert!(fifo[1].fct > SMALL.epoch() * 40, "{:?}", fifo[1]);
     // and both together take as long
-    let end = |done: &[Done]| done[0].fct;
+    let end = |done: &[Completion]| done[0].fct;
     assert!(end(&done) < end(&fifo) + SMALL.epoch() * 2);
 }
 

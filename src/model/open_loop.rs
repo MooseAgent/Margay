@@ -49,7 +49,8 @@ struct Waiting {
     began: Time,
     /// that lead to its receiver, by bit
     ports: u64,
-    /// where port 0 of its receiver attaches: read once, since most hosts have one port
+    /// where its receiver attaches for port 0, if that is one of them: read once, since most hosts
+    /// have one port
     first: Address,
 }
 
@@ -166,9 +167,9 @@ impl OpenLoop {
             if self.busy & (1 << port) != 0 {
                 return;
             }
-            let dst = match port == ports.trailing_zeros() {
-                true => first,
-                false => resolve(nic, port, flow.dst),
+            let dst = match port {
+                0 => first,
+                port => resolve(nic, port, flow.dst),
             };
             let Config {
                 mss, header, class, ..
@@ -230,7 +231,11 @@ impl Transport for OpenLoop {
             (_, Some(_)) => 1 << port_of(&flow, nic),
             _ => (ports_to(nic, flow.dst).iter()).fold(0, |bits, port| bits | 1 << port),
         };
-        let first = resolve(nic, ports.trailing_zeros().min(nic.ports() - 1), flow.dst);
+        let first = match ports.trailing_zeros() {
+            // no port leads there, which `resolve` says
+            0 | u64::BITS => resolve(nic, 0, flow.dst),
+            _ => Address::LINK,
+        };
         self.waiting.push_back(Waiting {
             flow,
             packets: flow.packets(self.config.mss),

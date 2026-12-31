@@ -429,7 +429,7 @@ fn a_host_hears_of_outages() {
     let transport = OpenLoop::new(OPEN_LOOP);
     let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Listener);
     let port = (host.unwrap(), 0);
-    let us = |us| ns(1_000 * us);
+    let us = |us: u64| ns(1_000 * us);
     for (from, until) in [(20, 50), (30, 60), (70, 90), (80, 80)] {
         (network.link_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
     }

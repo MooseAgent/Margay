@@ -22,11 +22,12 @@ Items are in order of work, without dates.
 
 ## Performance
 
-1. Credit-based flow control takes 3.6x the instructions of plain forwarding, and 5x the time with 256 hosts. Each packet brings a credit update back, and with short cables a pass is so short that plain forwarding takes 1.6x as well. With 2,048 hosts a packet-hop misses the L2 cache 9 times, and 1.6 times without credits: the state of a port with credits is in too many places.
-2. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
-3. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
-4. Runs on more than 4 cores, which we have not measured.
-5. The candidates in [acceleration.md](acceleration.md#open-questions).
+1. Measurements that others can rely on. The numbers in [performance.md](performance.md#method) come from a shared VM with 2 cores. They will be repeated on GitHub's runners, on several kinds of CPU and with several layouts of the code in memory, for margay and for the other simulators. After that on dedicated cores of a cluster.
+2. Credit-based flow control takes 3.6x the instructions of plain forwarding, and 5x the time with 256 hosts. Each packet brings a credit update back, and with short cables a pass is so short that plain forwarding takes 1.6x as well. With 2,048 hosts a packet-hop misses the L2 cache 9 times, and 1.6 times without credits: the state of a port with credits is in too many places.
+3. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
+4. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
+5. Runs on more than 4 cores, which we have not measured.
+6. The candidates in [acceleration.md](acceleration.md#open-questions).
 
 ## Proofs
 

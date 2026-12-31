@@ -219,18 +219,8 @@ impl<H, S: Program<H>> Hardware<H, S> {
             &mut turns[(from as usize).min(own)]
         });
         match port.filter(|port| (*port as usize) < self.ports.len()) {
-            None => self.to_other(ends, *entropy),
+            None => self.routes.to_other(ends, *entropy, &self.directory),
             port => port,
-        }
-    }
-
-    /// that of a packet to no host
-    #[cold]
-    fn to_other(&self, ends: (Address, Address), entropy: u32) -> Option<u32> {
-        let (_, dst) = ends;
-        match dst.is_link_local() {
-            true => Some(dst.port()).filter(|port| (*port as usize) < self.ports.len()),
-            false => self.routes.to_switch(ends, entropy, &self.directory),
         }
     }
 

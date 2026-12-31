@@ -238,14 +238,18 @@ impl Routes {
         self.table.ports.get((first + pick) as usize).copied()
     }
 
-    /// the port that a message for a switch without hosts leaves at, of which `after` knows none
+    /// the port that a message leaves at of which `after` knows none: one for what is at the far end
+    /// of a port, or for a switch without hosts
     #[cold]
-    pub(super) fn to_switch(
+    pub(super) fn to_other(
         &self,
         (src, dst): (Address, Address),
         entropy: u32,
         directory: &Directory,
     ) -> Option<u32> {
+        if dst.is_link_local() {
+            return Some(dst.port());
+        }
         if !dst.is_own() {
             return None;
         }

@@ -295,8 +295,12 @@ fn expired(mut network: Network<OpenLoop>, [src, dst]: [HostId; 2]) -> (Vec<u64>
         };
         trace.iter().filter(expired).count() as u64
     });
-    let host = run.node(nodes.hosts[1]).host().unwrap();
-    (ends.collect(), host.transport().received(src, 7).packets)
+    let host = run.node(nodes.hosts[1]).host().unwrap().transport();
+    let received = match host.completed() {
+        0 => host.received(src, 7).map_or(0, |received| received.packets),
+        flows => flows * 20,
+    };
+    (ends.collect(), received)
 }
 
 /// a row of switches with a host at each end. in the middle is one more, which makes the kernel

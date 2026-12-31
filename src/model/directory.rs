@@ -78,6 +78,10 @@ pub struct Directory {
     /// optical circuit switch is at the one port of a number after those of the switches
     ports: Vec<u32>,
     hosts: Vec<u32>,
+    /// beside `hosts`, the place of the port among those that its host has on the same network
+    places: Vec<u32>,
+    /// by host, the network that all its ports are on, `u32::MAX` for several
+    networks: Vec<u32>,
     /// per switch: its number among the switches hosts attach to, `u32::MAX` for none
     edge: Vec<u32>,
     edges: u32,
@@ -167,11 +171,36 @@ impl Directory {
     }
 
     pub(super) fn wired(self, wiring: Wiring, ocs: Vec<Vec<Address>>) -> Directory {
-        Directory {
+        let mut directory = Directory {
+            places: vec![0; self.hosts.len()],
             wiring,
             ocs,
             ..self
+        };
+        for host in (0..directory.first.len() as u32 - 1).map(HostId) {
+            let plane = |address: &Address| directory.plane(address.switch());
+            let planes: Vec<_> = directory.addresses(host).iter().map(plane).collect();
+            let is_one = planes.iter().all(|plane| *plane == planes[0]);
+            let network = planes.first().copied().flatten().filter(|_| is_one);
+            for (port, plane) in planes.iter().enumerate() {
+                let place = planes[..port].iter().filter(|before| *before == plane);
+                let place = place.count() as u32;
+                let at = directory.at(directory.addresses(host)[port]);
+                directory.places[at.expect("a port of the network")] = place;
+            }
+            directory.networks.push(network.unwrap_or(u32::MAX));
         }
+        directory
+    }
+
+    /// the place of a port of a switch in `hosts`
+    #[inline(always)]
+    fn at(&self, address: Address) -> Option<usize> {
+        let first = self.ports.get(address.switch().0 as usize)?;
+        let end = (self.ports.get(address.switch().0 as usize + 1))
+            .map_or(self.hosts.len(), |end| *end as usize);
+        let at = (*first as usize).checked_add(address.port() as usize)?;
+        (at < end).then_some(at)
     }
 
     /// the port of `from` that leads to `to`, and where that attaches. one at a switch if there is
@@ -265,14 +294,15 @@ impl Directory {
     /// ports there, the first leads to the first, and so on
     pub fn remote_address(&self, here: Address, to: HostId) -> Option<Address> {
         let plane = self.plane(here.switch())?;
-        let ports = |host| {
-            let addresses = self.addresses(host).iter();
-            addresses.filter(|address| self.plane(address.switch()) == Some(plane))
-        };
-        let count = ports(to).count();
-        let own = self.host(here).into_iter().flat_map(ports);
-        let place = own.take_while(|address| **address != here).count();
-        ports(to).nth(place.checked_rem(count)?).copied()
+        let place = self.at(here).map_or(0, |at| self.places[at]) as usize;
+        let addresses = self.addresses(to);
+        if self.networks.get(to.0 as usize) == Some(&plane) {
+            return Some(addresses[place % addresses.len()]);
+        }
+        let is_here = |address: &&Address| self.plane(address.switch()) == Some(plane);
+        let count = addresses.iter().filter(is_here).count();
+        let mut there = addresses.iter().filter(is_here);
+        there.nth(place.checked_rem(count)?).copied()
     }
 
     /// the ports of `from` that lead to `to`: those with a path between switches if there are
@@ -292,12 +322,8 @@ impl Directory {
 
     /// the host that attaches at `address`
     pub fn host(&self, address: Address) -> Option<HostId> {
-        let first = self.ports.get(address.switch().0 as usize)?;
-        let end = (self.ports.get(address.switch().0 as usize + 1))
-            .map_or(self.hosts.len(), |end| *end as usize);
-        let at = (*first as usize).checked_add(address.port() as usize)?;
-        let host = self.hosts[..end].get(at)?;
-        (*host != u32::MAX).then_some(HostId(*host))
+        let host = self.hosts[self.at(address)?];
+        (host != u32::MAX).then_some(HostId(host))
     }
 
     /// the hosts that attach at `switch`, by port

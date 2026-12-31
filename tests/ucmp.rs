@@ -334,19 +334,19 @@ fn random_flows_arrive_or_find_no_room() {
         let mut run = Both::with_checksum(inputs);
         let mut trace = Vec::new();
         run.run(END, &mut trace).unwrap();
-        let mut dropped = 0;
+        let (mut arrived, mut dropped) = (0, 0);
         for (.., record) in &trace {
             match record {
-                Record::Transport(_) => {}
+                Record::Transport(done) => arrived += done.size.div_ceil(936),
                 Record::Loss(Loss::Dropped { .. }) => dropped += 1,
                 other => panic!("{other:?}"),
             }
         }
-        let arrived = (0..).zip(&flows).map(|(id, (_, from, to, _))| {
+        for (id, (_, from, to, _)) in (0..).zip(&flows) {
             let host = run.node(nodes.hosts[*to as usize]).host().unwrap();
-            host.transport().received(HostId(*from), id).packets
-        });
-        let arrived: u64 = arrived.sum();
+            let received = host.transport().received(HostId(*from), id);
+            arrived += received.map_or(0, |received| received.packets);
+        }
         assert_eq!(arrived + dropped, sent);
         lost += dropped;
     }

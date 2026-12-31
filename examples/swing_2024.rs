@@ -8,12 +8,12 @@
 
 mod options;
 
-use margay::kernel::{Duration, Parallel, Time};
+use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::swing_2024;
 use margay::model::program::dimension_order::DimensionOrder;
 use margay::model::{
-    Address, Application, Flow, Host, HostId, Link, Network, Nic, Packet, ReceivedFlow, Record,
-    Speed, Torus, Transport,
+    Application, Flow, Host, HostId, Link, Network, OpenLoop, PerPort, ReceivedFlow, Speed, Torus,
+    open_loop,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -22,92 +22,6 @@ use std::sync::Arc;
 
 const USAGE: &str =
     "usage: swing_2024 <shape> <algorithm> [bytes=32] [variant=] [gbps=] [threads=1]";
-
-/// for links that lose nothing and keep packets in order: a flow is there once its last packet is. no
-/// ACK and no window. a port sends one flow at a time
-#[derive(Clone, Default)]
-struct InOrder {
-    /// by port
-    sending: Vec<Option<Sending>>,
-}
-
-#[derive(Clone, Copy)]
-struct Sending {
-    flow: Flow,
-    to: Address,
-    /// bytes
-    left: u64,
-}
-
-#[derive(Clone, Hash)]
-struct Header {
-    /// the flow whose last packet this is: its sender, id and tag
-    ends: Option<(HostId, u32, u64)>,
-}
-
-impl Transport for InOrder {
-    type Header = Header;
-    type Timer = Infallible;
-    type Record = Infallible;
-
-    const FLOW_PORTS: bool = true;
-    const USES_ALL_PORTS: bool = true;
-
-    fn start<N: Nic<InOrder>>(&mut self, flow: Flow, nic: &mut N) {
-        let port = flow.port.expect("every flow names its port");
-        let to = nic.remote_address(port, flow.dst);
-        let to = to.expect("a torus is one network");
-        self.sending.resize(nic.ports() as usize, None);
-        let left = flow.size;
-        let before = self.sending[port as usize].replace(Sending { flow, to, left });
-        assert!(before.is_none(), "a port sends one flow at a time");
-        match nic.queue_length(port) {
-            0 => self.port_idle(port, nic),
-            // the last packet of the flow before
-            _ => nic.notify_idle(port),
-        }
-    }
-
-    fn port_idle<N: Nic<InOrder>>(&mut self, port: u32, nic: &mut N) {
-        let sending = &mut self.sending[port as usize];
-        let Some(Sending { flow, to, left }) = sending else {
-            return;
-        };
-        let payload = (*left).min(swing_2024::PACKET.into()) as u32;
-        *left -= u64::from(payload);
-        let (flow, is_last) = (*flow, *left == 0);
-        let ends = is_last.then_some((nic.host(), flow.id, flow.tag));
-        let bytes = payload.next_multiple_of(swing_2024::FLIT);
-        let packet = Packet::new(*to, nic.address(port), bytes, Header { ends });
-        let entropy = flow.id;
-        // half a ring may be more than 64 hops
-        nic.send(
-            port,
-            Packet {
-                entropy,
-                ttl: 127,
-                ..packet
-            },
-        );
-        match is_last {
-            false => nic.notify_idle(port),
-            true => {
-                *sending = None;
-                nic.sent(flow);
-            }
-        }
-    }
-
-    fn receive<N: Nic<InOrder>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
-        if let Some((src, id, tag)) = packet.header.ends {
-            nic.received(ReceivedFlow::new(src, id, tag));
-        }
-    }
-
-    fn timer<N: Nic<InOrder>>(&mut self, timer: Infallible, _: &mut N) {
-        match timer {}
-    }
-}
 
 /// what a lane does in one stage: so many messages of so many elements of 4 bytes, each sent once the
 /// one before has left and one has come in its place
@@ -220,7 +134,9 @@ impl Plan {
                 host - at * stride + to * stride
             }
         };
-        (to, 4 * elements)
+        // whole flits, and one at least
+        let flits = (4 * elements).div_ceil(swing_2024::FLIT.into()).max(1);
+        (to, flits * u64::from(swing_2024::FLIT))
     }
 }
 
@@ -332,6 +248,8 @@ struct Member {
     open: usize,
     lanes: Vec<Lane>,
     flows: u32,
+    /// it has the whole vector since then
+    end: Option<Time>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -353,6 +271,7 @@ impl Member {
             lanes: vec![Lane::default(); plan.lanes.len()],
             flows: 0,
             plan,
+            end: None,
         }
     }
 
@@ -370,7 +289,7 @@ impl Member {
         host.start(Flow {
             port: Some(lane as u32),
             tag: number * self.lanes.len() as u64 + lane as u64,
-            ..Flow::new(HostId(to), self.flows, bytes.max(1))
+            ..Flow::new(HostId(to), self.flows, bytes)
         });
         self.flows += 1;
     }
@@ -400,7 +319,7 @@ impl Member {
         self.stage += 1;
         match self.stage < self.plan.lanes[0].len() {
             true => self.begin(host),
-            false => host.record(|| ()),
+            false => self.end = Some(host.now()),
         }
     }
 }
@@ -408,7 +327,7 @@ impl Member {
 impl Application for Member {
     type Timer = Infallible;
     type Input = ();
-    type Record = ();
+    type Record = Infallible;
 
     fn input<H: Host<Member>>(&mut self, (): (), host: &mut H) {
         self.begin(host);
@@ -448,24 +367,26 @@ fn run(plan: Plan, options: &Options) -> Result<Duration, Box<dyn Error>> {
     };
     let mut network = Network::with_program(1, DimensionOrder::new(&plan.shape));
     network.cut_through(swing_2024::FLIT);
-    let member = |_| (InOrder::default(), Member::new(plan.clone()));
+    let sender = OpenLoop::new(open_loop::Config {
+        mss: swing_2024::PACKET,
+        header: 0,
+        class: 0,
+        spray: false,
+    });
+    let senders = PerPort::new(plan.lanes.iter().map(|_| sender.clone()));
+    let member = |_| (senders.clone(), Member::new(plan.clone()));
     let ids = fabric.build(&mut network, member)?;
     for host in &ids.hosts {
         network.start(Time::ZERO, *host, ())?;
     }
-    let (inputs, _) = network.build()?;
-    let mut trace = Vec::new();
+    let (inputs, nodes) = network.build()?;
     let threads = options.number("threads", 1)? as usize;
-    Parallel::new(inputs, threads).run(Time::MAX, &mut trace)?;
-    let ends = trace.iter().filter_map(|(time, _, record)| match record {
-        Record::App(()) => Some(*time),
-        _ => None,
-    });
-    let ends: Vec<_> = ends.collect();
-    match ends.iter().max() {
-        Some(last) if ends.len() == ids.hosts.len() => Ok(last.since(Time::ZERO)),
-        _ => Err(format!("{} of {} hosts have ended", ends.len(), ids.hosts.len()).into()),
-    }
+    let mut run = Parallel::new(inputs, threads);
+    run.run(Time::MAX, &mut ())?;
+    let host = |node: &NodeId| run.node(*node).host().expect("a host");
+    let ends: Option<Vec<_>> = (nodes.hosts.iter().map(|node| host(node).app().end)).collect();
+    let last = ends.and_then(|ends| ends.into_iter().max());
+    Ok(last.ok_or("some host waits for ever")?.since(Time::ZERO))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

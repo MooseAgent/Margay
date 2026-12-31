@@ -401,9 +401,9 @@ impl<F> Ucmp<F> {
     }
 }
 
-/// bytes that a packet keeps in `queue` where it finds `queued`. none if it is dropped
-fn keeps<G>(queue: &Queue, queued: u64, packet: &Fields<G>) -> u32 {
-    if queued + u64::from(packet.bytes()) <= queue.size {
+/// bytes that a packet keeps in `queue`, which `has_room` for all of it. none if it is dropped
+fn keeps<G>(queue: &Queue, has_room: bool, packet: &Fields<G>) -> u32 {
+    if has_room {
         return packet.bytes();
     }
     let trimming = queue.trimming.filter(|_| packet.trim() != Trim::Never);
@@ -447,22 +447,23 @@ impl<F: Clone + Send> Ucmp<F> {
     {
         let Config { paths, guard, .. } = &self.config;
         let (now, there) = (asic.now(), asic.port(port));
-        let queue = there.queue(packet.class());
+        let (class, bytes) = (packet.class(), packet.bytes());
+        let queue = there.queue(class);
         if slot <= self.slot {
             let (_, until) = paths.circuits(self.slot);
             let arrives = |takes: Duration| now + takes + *guard <= until;
-            let in_time = slot == self.slot && arrives(there.link().serialization(packet.bytes()));
-            let queued = there.class_queue_length(packet.class());
-            let is_kept = keeps(queue, queued, packet) > 0;
-            return in_time.then(|| is_kept && arrives(there.sojourn_time(packet.bytes())));
+            let in_time = slot == self.slot && arrives(there.link().serialization(bytes));
+            let keeps = keeps(queue, there.has_room(class, bytes), packet);
+            return in_time.then(|| keeps > 0 && arrives(there.sojourn_time(bytes)));
         }
         let slots = self.calendars.get(port as usize);
         let waiting = slots.and_then(|slots| slots.get((slot % paths.slots) as usize));
         let (before, queued) = waiting.map_or((Duration::ZERO, 0), |waiting| {
-            let queued = waiting.bytes.get(&packet.class());
+            let queued = waiting.bytes.get(&class);
             (waiting.takes, queued.copied().unwrap_or(0))
         });
-        let keeps = keeps(queue, queued, packet);
+        let has_room = queued + u64::from(bytes) <= queue.size;
+        let keeps = keeps(queue, has_room, packet);
         let takes = before + there.link().serialization(keeps) + *guard;
         Some(keeps > 0 && paths.dark + takes + paths.early <= paths.slot)
     }
@@ -489,8 +490,10 @@ impl<F: Clone + Send> Ucmp<F> {
         calendar.resize_with(slots as usize, Waiting::default);
         let waiting = &mut calendar[(slot % slots) as usize];
         let queued = waiting.bytes.entry(packet.class()).or_default();
-        let keeps = keeps(there.queue(packet.class()), *queued, &packet);
-        if keeps == packet.bytes() {
+        let queue = there.queue(packet.class());
+        let has_room = *queued + u64::from(packet.bytes()) <= queue.size;
+        let keeps = keeps(queue, has_room, &packet);
+        if has_room {
             *queued += u64::from(keeps);
         }
         waiting.takes = waiting.takes + there.link().interval(keeps);

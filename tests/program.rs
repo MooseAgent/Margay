@@ -5,11 +5,11 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
-use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::presets::{ieee_802_3dj_2026::ethernet, ue_1_1};
 use margay::model::{
-    Address, Application, Asic, Descriptor, DeviceId, Events, Flow, Hop, Host, HostId, LeafSpine,
-    Link, MessageHandler, Network, OpenLoop, Program, Queue, ReceivedFlow, Record, Source,
-    SwitchId, open_loop,
+    Address, Application, Asic, Buffer, CreditLimit, Descriptor, DeviceId, Events, Flow, Hop, Host,
+    HostId, LeafSpine, Link, MessageHandler, Network, OpenLoop, Program, Queue, ReceivedFlow,
+    Record, Source, SwitchId, open_loop,
 };
 use std::convert::Infallible;
 
@@ -487,4 +487,165 @@ fn a_message_crosses_switches_to_one_without_hosts() {
     });
     let expected = [(NodeId(0), last.into()), (NodeId(3), first.into())];
     assert_eq!(heard.collect::<Vec<_>>(), expected);
+}
+
+/// makes packets longer as they leave, and gives them another class
+#[derive(Clone)]
+struct Rewrite {
+    more: u32,
+    class: u8,
+}
+
+impl<H> Program<H> for Rewrite {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    /// those of `Rewrite`
+    type Registers = (u32, u8);
+
+    const EVENTS: Events = Events::NONE.egress();
+    const PICKS_NEXT_HOPS: bool = false;
+    const FLOWS_BY_ENTROPY: bool = false;
+
+    fn registers(&self, _: SwitchId, _: u32) -> (u32, u8) {
+        (self.more, self.class)
+    }
+
+    fn egress<P: Hop<H, ()>>((more, class): &mut (u32, u8), hop: &mut P) {
+        let packet = hop.packet();
+        packet.set_bytes(packet.bytes() + *more);
+        packet.set_class(*class);
+    }
+}
+
+/// how many packets of 1,000 bytes in class 1 arrive of 8 that come to one port at once
+fn of_eight(program: Rewrite, queue: u64, buffer: Option<Buffer>) -> usize {
+    let mut network = Network::with_program(1, program);
+    if let Some(buffer) = buffer {
+        network.buffer(buffer);
+    }
+    let switch = network.switch(LATENCY);
+    let queues = [Queue::new(queue); 3];
+    let hosts = [(); 9].map(|()| {
+        let transport = OpenLoop::new(OPEN_LOOP);
+        let host = network.host(switch, LINK, (&queues, &QUEUES), transport, ());
+        host.unwrap()
+    });
+    for (id, host) in (0..8).zip(hosts) {
+        let flow = Flow::new(hosts[8], id, 936);
+        network.start(Time::ZERO, host, flow).unwrap();
+    }
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    let mut trace = Vec::new();
+    run.run(Time::MAX, &mut trace).unwrap();
+    let arrived = |record: &Record<_>| matches!(record, Record::Transport(_));
+    trace.iter().filter(|(.., record)| arrived(record)).count()
+}
+
+/// a packet has the room in its queue that it came with, until its last bit has left. what a program
+/// makes of it takes its time on the wire alone
+#[test]
+fn a_queue_counts_a_packet_as_it_came() {
+    for (more, class) in [(0, 1), (2_000, 1), (0, 2), (2_000, 2), (0, 0)] {
+        for (queue, fit) in [(8_192, 8), (7_999, 7), (4_096, 4), (3_000, 3)] {
+            let program = Rewrite { more, class };
+            assert_eq!(of_eight(program.clone(), queue, None), fit);
+            // queues that share as much have no more room
+            let buffer = Buffer::new(queue);
+            assert_eq!(of_eight(program, 1 << 20, Some(buffer)), fit);
+        }
+    }
+}
+
+/// a port has asked for credits by the class that the packet waits in
+#[test]
+#[should_panic(expected = "with credits, a packet gets another class at ingress")]
+fn a_packet_keeps_its_class_at_egress_where_it_needs_credits() {
+    let limit = CreditLimit::PerClass(1_600);
+    let buffer = Buffer {
+        cbfc: Some(ue_1_1::cbfc(1 << 1, 64, limit)),
+        ..Buffer::new(1 << 30)
+    };
+    of_eight(Rewrite { more: 0, class: 2 }, 1 << 20, Some(buffer));
+}
+
+/// drops the first packet or keeps it back, and sends the second twice
+#[derive(Clone, Default)]
+struct Copies {
+    drops: bool,
+    seen: u32,
+    held: Option<Descriptor>,
+}
+
+impl<H: Clone + Send> Program<H> for Copies {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Registers = ();
+
+    const EVENTS: Events = Events::NONE.ingress();
+
+    fn ingress<X: Asic<H, Copies>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        self.seen += 1;
+        match self.seen {
+            1 if self.drops => asic.drop(packet),
+            1 => self.held = Some(packet),
+            _ => {
+                let copy = asic.replicate(&packet);
+                asic.forward(packet);
+                asic.forward(copy);
+            }
+        }
+        if self.seen == 2
+            && let Some(first) = self.held.take()
+        {
+            asic.forward(first);
+        }
+    }
+}
+
+/// 2 packets, of which one comes twice. the flow is complete once the other has come too, and never
+/// without it
+#[test]
+fn a_copy_of_a_packet_completes_no_flow() {
+    for drops in [true, false] {
+        let mut network = Network::with_program(
+            1,
+            Copies {
+                drops,
+                ..Copies::default()
+            },
+        );
+        let switch = network.switch(LATENCY);
+        let hosts = [(); 2].map(|()| {
+            let transport = OpenLoop::new(OPEN_LOOP);
+            let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport, ());
+            host.unwrap()
+        });
+        let flow = Flow::new(hosts[1], 0, 2 * 936);
+        network.start(Time::ZERO, hosts[0], flow).unwrap();
+        let (inputs, nodes) = network.build().unwrap();
+        let mut run = Both::with_checksum(inputs);
+        let mut trace = Vec::new();
+        run.run(Time::MAX, &mut trace).unwrap();
+        let slot = Duration::from_ps(10 * 1_020);
+        // the second packet is at the switch a slot after the first, and 2 others go ahead of that
+        let end = Time::ZERO + slot + hop(1_000) + slot * 2 + (hop(1_000) - LATENCY);
+        let ends = trace.iter().filter_map(|(time, _, record)| match record {
+            Record::Transport(done) => Some((*time, done.size)),
+            _ => None,
+        });
+        let want = if drops { vec![] } else { vec![(end, 2 * 936)] };
+        assert_eq!(ends.collect::<Vec<_>>(), want);
+        let receiver = run.node(nodes.hosts[1]).host().unwrap().transport();
+        let left = receiver.received(hosts[0], 0);
+        assert_eq!(
+            left.map(|left| (left.packets, left.bytes)),
+            drops.then_some((1, 936))
+        );
+    }
 }

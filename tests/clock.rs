@@ -4,6 +4,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::program::infiniflow::{self, InfiniFlow};
 use margay::model::program::scheduled::ScheduledRouting;
 use margay::model::program::{Asic, Events, Hop, Program};
 use margay::model::{
@@ -187,4 +188,42 @@ fn timers_and_times_go_by_the_clock() {
             assert!(late <= Duration::from_ps(2 * count), "{count} {late:?}");
         }
     }
+}
+
+/// 5 packets over 2 NICs and a switch whose program asks whether a port is idle. what the clocks of
+/// the switches show changes nothing
+#[test]
+fn a_port_is_idle_by_every_clock() {
+    let fiber = Link::new(Speed::gbps(100), US(1));
+    let inside = Link::new(Speed::per_byte(Duration::from_ps(1)), US(1));
+    let queues = [Queue::new(1 << 30); 3];
+    let ends = [Clock::default(), Clock::ahead(US(1)), Clock::behind(US(1))].map(|clock| {
+        let program = InfiniFlow::new(infiniflow::Config {
+            channels: 8,
+            buffer: 10 * 1_000,
+            qmin: 3 * 1_000,
+            qmax: 6 * 1_000,
+            priority_class: 1,
+            update_size: 30,
+        });
+        let mut network = Network::with_program(1, Clocked::new(clock, program));
+        let switch = network.switch(Duration::ZERO);
+        let hosts = [(); 2].map(|()| {
+            let nic = network.switch(Duration::ZERO);
+            network.link(switch, nic, fiber, &queues).unwrap();
+            let class = 2;
+            let transport = OpenLoop::new(open_loop::Config { class, ..OPEN_LOOP });
+            let host = network.host(nic, inside, (&queues, &queues), transport, ());
+            host.unwrap()
+        });
+        let flow = Flow::new(hosts[1], 0, 5 * 936);
+        network.start(Time::ZERO, hosts[0], flow).unwrap();
+        let mut run = Both::with_checksum(network.build().unwrap().0);
+        let mut trace = Vec::new();
+        run.run(Time::ZERO + US(100), &mut trace).unwrap();
+        trace.iter().map(|(time, ..)| *time).collect::<Vec<_>>()
+    });
+    // a packet leaves each NIC at once, and the last waits for 4 others at 100 Gb/s
+    let took = Duration::from_ps(2 * 1_000) + NS(6 * 80) + US(4);
+    assert_eq!(ends, [(); 3].map(|()| vec![Time::ZERO + took]));
 }

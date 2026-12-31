@@ -7,8 +7,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::open_loop::Header;
 use margay::model::program::ucmp::{Config, Paths, Step, Ucmp};
 use margay::model::{
-    Flow, HostId, Link, Loss, Network, OpenLoop, Queue, Random, Record, RotorSchedule, Speed,
-    SwitchId, open_loop,
+    Clock, Clocked, Flow, HostId, Link, Loss, Network, OpenLoop, Queue, Random, Record,
+    RotorSchedule, Speed, SwitchId, open_loop,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -351,4 +351,124 @@ fn random_flows_arrive_or_find_no_room() {
         lost += dropped;
     }
     assert!(lost > 0);
+}
+
+/// 2 ToRs, and by rotor switch in which slots it joins them, over and over. `packets` go at `at`
+/// from the one, whose clock is `clock`, in a network that allows for `error`. returns when they had
+/// all arrived, and how many were lost
+fn between_two(
+    rotors: &[&[bool]],
+    (fiber, queue): (Link, u64),
+    (clock, error): (Clock, Duration),
+    (at, packets): (Duration, u64),
+) -> (Option<Duration>, usize) {
+    let mut config = config(0.0, |_| 0);
+    let program = |config: &Config<Bytes>| Clocked::new(clock, Ucmp::new(config.clone()));
+    let mut network = Network::with_program(1, program(&config));
+    network.clock_error(error);
+    let all: Vec<_> = rotors.iter().map(|_| network.ocs(DARK)).collect();
+    for _ in 0..2 {
+        let tor = network.switch(Duration::ZERO);
+        for ocs in &all {
+            let queues = [Queue::new(queue)];
+            (network.fiber(tor, *ocs, fiber, &queues, Duration::ZERO)).unwrap();
+        }
+        let transport = OpenLoop::new(open_loop::Config {
+            mss: PACKET - 64,
+            header: 64,
+            class: 0,
+            spray: false,
+        });
+        (network.host(tor, HOST, (&QUEUE, &QUEUE), transport, ())).unwrap();
+    }
+    for (ocs, joined) in all.iter().zip(rotors) {
+        let peers = |joined: &bool| [1, 0].map(|peer| joined.then_some(peer)).to_vec();
+        let rotation = RotorSchedule {
+            first: Time::ZERO + SLOT,
+            slot: SLOT,
+            matchings: joined.iter().map(peers).collect(),
+        };
+        network.rotate(*ocs, rotation).unwrap();
+    }
+    config.paths = Arc::new(Paths::new(&network.circuit_schedule()).unwrap());
+    network.program(program(&config));
+    let flow = Flow::new(HostId(1), 0, packets * u64::from(PACKET - 64));
+    network.start(Time::ZERO + at, HostId(0), flow).unwrap();
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    let mut trace = Vec::new();
+    run.run(END, &mut trace).unwrap();
+    let is_done = |record: &Record<_>| matches!(record, Record::Transport(_));
+    let done = trace.iter().find(|(.., record)| is_done(record));
+    let lost = trace.iter().filter(|(.., record)| !is_done(record)).count();
+    (done.map(|(time, ..)| *time - Time::ZERO), lost)
+}
+
+/// a packet that comes near the end of a slot goes in it if its last bit is at the rotor switch by
+/// then, the preamble counted and by a clock that may be behind. else it waits
+#[test]
+fn a_packet_leaves_in_a_slot_or_waits_for_the_next() {
+    let ethernet = Link {
+        preamble: 8,
+        ifg: 12,
+        ..FIBER
+    };
+    let us = Duration::from_us(1);
+    let to_tor = HOST.serialization(PACKET) + HOST.delay;
+    for fiber in [FIBER, ethernet] {
+        for (clock, error) in [
+            (Clock::default(), Duration::ZERO),
+            (Clock::behind(us), us),
+            (Clock::ahead(us), us),
+        ] {
+            // when a packet has to be at its ToR to go at once
+            let takes = fiber.serialization(PACKET) + fiber.delay;
+            let last = clock_reads(&clock, SLOT - takes - error);
+            let mut waited = [0; 2];
+            for early in (0..40).map(|step| Duration::from_ps(step * 90)) {
+                for (at, waits) in [
+                    (last - early, false),
+                    (last + early, early > Duration::ZERO),
+                ] {
+                    let at_once = at + takes + fiber.delay + to_tor;
+                    let light = clock_reads(&clock, SLOT * 2 + DARK + error);
+                    let want = match waits {
+                        true => light + takes + fiber.delay + to_tor,
+                        false => at_once,
+                    };
+                    let case = (at - to_tor, 1);
+                    let got =
+                        between_two(&[&[true, false]], (fiber, 1 << 30), (clock, error), case);
+                    assert_eq!(got, (Some(want), 0), "{clock:?} {at:?}");
+                    waited[usize::from(waits)] += 1;
+                }
+            }
+            assert!(waited.iter().all(|count| *count > 30), "{waited:?}");
+        }
+    }
+}
+
+/// the time of the run at which `clock`, which has no drift, shows `reading`
+fn clock_reads(clock: &Clock, reading: Duration) -> Duration {
+    let at = |offset: i64| Time::from_ps(reading.as_ps().wrapping_add_signed(offset));
+    let shows = |offset: &i64| clock.read(at(*offset)) == Time::ZERO + reading;
+    let offset = [0, 1_000_000, -1_000_000].into_iter().find(shows);
+    at(offset.unwrap()) - Time::ZERO
+}
+
+/// packets that wait for their circuits, where the queue at each of 2 rotor switches has room for one.
+/// the third waits for a slot more
+#[test]
+fn a_packet_goes_to_no_queue_that_would_drop_it() {
+    let always = [true, true];
+    // circuits are not used within 1 us of their start
+    let us = Duration::from_us(1);
+    for (packets, slots) in [(1, 1), (2, 1), (3, 2), (4, 2)] {
+        let allows = (Clock::default(), us);
+        let got = between_two(&[&always, &always], (FIBER, 1_000), allows, (SLOT, packets));
+        // the last 2 come to their host one after the other
+        let last = HOST.interval(PACKET) * (2 - packets % 2);
+        let way = FIBER.serialization(PACKET) + FIBER.delay * 2 + last + HOST.delay;
+        let want = SLOT * slots + DARK + us + way;
+        assert_eq!(got, (Some(want), 0), "{packets} packets");
+    }
 }

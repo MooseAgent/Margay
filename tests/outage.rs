@@ -346,3 +346,54 @@ fn a_cable_gets_no_faster_than_it_was_made() {
     let refused = network.cable_speed(Time::ZERO, (switch, 0), LINK.speed);
     assert_eq!(refused, Err(NetworkError::CableSpeed((switch, 0).into())));
 }
+
+/// one packet from 100 ns on, over a cable that goes on at another speed and is cut for 1 ns. the
+/// packet is lost if the cut comes before its last bit has left, by the speed at which it began
+#[test]
+fn a_packet_goes_on_as_it_began_when_its_cable_is_cut() {
+    let mut lost = [0; 2];
+    let begins = 100_000;
+    for (before, after) in [(1, 8), (8, 1), (2, 4)] {
+        for change in [
+            50_000, 99_000, 101_000, 103_000, 107_000, 120_000, 150_000, 200_000,
+        ] {
+            for cut in (60_000..200_000).step_by(3_700) {
+                // a port that is down holds what it has
+                if (cut..cut + 1_000).contains(&begins) {
+                    continue;
+                }
+                let mut network = Network::new(1);
+                let switch = network.switch(LATENCY);
+                let hosts = [(); 2].map(|()| host(&mut network, switch));
+                let port = PortId::from((hosts[0], 0));
+                for (time, slower) in [(0, before), (change, after)] {
+                    let speed = Speed::per_byte(LINK.speed.time(1) * slower);
+                    (network.cable_speed(Time::from_ps(time), port, speed)).unwrap();
+                }
+                let [from, until] = [cut, cut + 1_000].map(Time::from_ps);
+                network.cable_down(from, port, until).unwrap();
+                let flow = Flow::new(hosts[1], 0, PAYLOAD);
+                (network.start(Time::from_ps(begins), hosts[0], flow)).unwrap();
+                let slower = if change <= begins { after } else { before };
+                let is_lost = begins <= cut && cut < begins + WIRE.as_ps() * slower;
+                let (inputs, nodes) = network.build().unwrap();
+                let mut run = Both::with_checksum(inputs);
+                let mut trace = Vec::new();
+                run.run(Time::MAX, &mut trace).unwrap();
+                let [(.., record)] = &trace[..] else {
+                    panic!("{trace:?}");
+                };
+                let corrupted = run.node(nodes.hosts[0]).port(0).counters().corrupted;
+                let is_there = matches!(record, Record::Transport(_));
+                let case = (before, after, change, cut);
+                assert_eq!(
+                    (is_there, corrupted),
+                    (!is_lost, is_lost.into()),
+                    "{case:?}"
+                );
+                lost[usize::from(is_lost)] += 1;
+            }
+        }
+    }
+    assert!(lost.iter().all(|count| *count > 100), "{lost:?}");
+}

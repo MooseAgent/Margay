@@ -566,3 +566,27 @@ fn a_network_that_cannot_be_lossless_is_refused() {
     }
     let _: PortId = (SwitchId(0), 1).into();
 }
+
+/// a packet goes back long after others have gone the other way. the CF_Updates for them went over
+/// a wire that was idle, and take nothing of it
+#[test]
+fn updates_on_an_idle_wire_cost_no_packet_anything() {
+    for packets in [0, 1, 10, 1_000, 10_000] {
+        // the last update leaves by then, and a packet goes back up to 2 us after it
+        let last = TO_SWITCH + packets * SLOT;
+        for after in [1_000, 50_000, 300_000, 2_000_000] {
+            let buffer = with(cbfc(1 << 1, CreditLimit::PerClass(1_600)), 2);
+            let mut network = hosts(buffer, &[1, 1]);
+            if packets > 0 {
+                start(&mut network, 0, 1, 0, packets * PAYLOAD);
+            }
+            let at = Time::from_ps(last + after);
+            let flow = Flow::new(HostId(0), 0, PAYLOAD);
+            network.start(at, HostId(1), flow).unwrap();
+            let done = finish(network).done;
+            let back = done.iter().find(|(src, ..)| *src == HostId(1));
+            let took = back.unwrap().2 - at;
+            assert_eq!(took.as_ps(), TO_SWITCH + TO_HOST, "{packets}, {after}");
+        }
+    }
+}

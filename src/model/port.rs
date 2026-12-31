@@ -1681,6 +1681,13 @@ impl<'a, G: Copy> PortView<'a, G> {
         self.port.is_idle(self.now)
     }
 
+    /// a packet of `bytes` would go on the wire at once or find room in the queue of `class`. a
+    /// buffer that the queues share may have less
+    pub fn has_room(&self, class: u8, bytes: u32) -> bool {
+        self.is_idle() && !self.port.is_held(class)
+            || self.port.fits(self.now, (class, bytes), &|_, _| u64::MAX)
+    }
+
     /// how long a packet of `bytes` that came now would stay, until its last bit has left: if all
     /// that is queued goes ahead of it, nothing is paused and no more comes
     pub fn sojourn_time(&self, bytes: u32) -> Duration {

@@ -7,7 +7,6 @@ use super::app::{Application, Host, ReceivedFlow};
 use super::directory::HostId;
 use super::host::Flow;
 use crate::kernel::{Duration, Time};
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -16,13 +15,22 @@ use std::sync::Arc;
 #[derive(Clone, Default, Debug)]
 pub struct OperationGraph {
     plan: Arc<Plan>,
+    /// until it runs: how many messages it has to or from a host with a tag
+    messages: HashMap<(Way, HostId, u32), u32>,
     run: Run,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Way {
+    To,
+    From,
 }
 
 /// an operation, by the order in which a graph got it
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct OperationId(pub u32);
 
+/// what does not change as it runs
 #[derive(Clone, Default, Debug)]
 struct Plan {
     operations: Vec<Operation>,
@@ -45,8 +53,16 @@ struct Operation {
 #[derive(Clone, Copy, Debug)]
 enum What {
     Compute(Duration),
-    Send { to: HostId, bytes: u64, tag: u32 },
-    Receive { from: HostId, tag: u32 },
+    /// with their `Flow::tag`
+    Send {
+        to: HostId,
+        bytes: u64,
+        tag: u64,
+    },
+    Receive {
+        from: HostId,
+        tag: u64,
+    },
 }
 
 /// `to` waits for an operation, or for its start alone
@@ -68,9 +84,6 @@ struct Run {
     cpus: Vec<Time>,
     /// by `Flow::id`
     sends: Vec<OperationId>,
-    /// messages sent to a host with a tag, and receives from a host with a tag that have started
-    sent: HashMap<(HostId, u32), u32>,
-    awaited: HashMap<(HostId, u32), u32>,
     /// by sender and `Flow::tag`: the receive that waits for a message, or none where the message
     /// waits for its receive
     messages: HashMap<(HostId, u64), Option<OperationId>>,
@@ -116,12 +129,14 @@ impl OperationGraph {
     /// a flow
     pub fn send(&mut self, to: HostId, bytes: u64, tag: u32) -> OperationId {
         assert!(bytes > 0, "a send of no bytes");
+        let tag = self.number((Way::To, to, tag));
         self.add(What::Send { to, bytes, tag })
     }
 
-    /// ends when a message from `from` with `tag` is there. the first receive to start gets the
-    /// first that was sent, in whatever order they arrive
+    /// ends when its message is there. with one tag, the first receive from a host is for the first
+    /// send in the graph of that host, the second for the second, and so on
     pub fn receive(&mut self, from: HostId, tag: u32) -> OperationId {
+        let tag = self.number((Way::From, from, tag));
         self.add(What::Receive { from, tag })
     }
 
@@ -153,11 +168,19 @@ impl OperationGraph {
         self.operation(operation).port = Some(port);
     }
 
-    /// how many operations it has, and how many of them have not ended
-    pub fn left(&self) -> (u32, u32) {
-        let count = self.plan.operations.len() as u32;
-        let has_begun = !self.run.waits.is_empty();
-        (count, if has_begun { self.run.left } else { count })
+    /// operations that have not ended
+    pub fn unfinished(&self) -> u32 {
+        match self.run.waits.is_empty() {
+            true => self.plan.operations.len() as u32,
+            false => self.run.left,
+        }
+    }
+
+    /// `Flow::tag` of the next message
+    fn number(&mut self, message: (Way, HostId, u32)) -> u64 {
+        let count = self.messages.entry(message).or_default();
+        *count += 1;
+        u64::from(message.2) << 32 | u64::from(*count)
     }
 
     fn plan(&mut self) -> &mut Plan {
@@ -236,7 +259,6 @@ impl Run {
                         What::Compute(duration) => self.expect(duration, Moment::End(id), host),
                         What::Send { .. } => self.expect(plan.overhead, Moment::Leave(id), host),
                         What::Receive { from, tag } => {
-                            let tag = numbered(tag, self.awaited.entry((from, tag)));
                             self.meet(plan, (from, tag), Some(id), host);
                         }
                     }
@@ -246,7 +268,6 @@ impl Run {
                     let What::Send { to, bytes, tag } = what else {
                         unreachable!("a send leaves");
                     };
-                    let tag = numbered(tag, self.sent.entry((to, tag)));
                     let flow = Flow::new(to, self.sends.len() as u32, bytes);
                     let port = port.map(u32::from);
                     self.sends.push(id);
@@ -332,13 +353,6 @@ impl Run {
     }
 }
 
-/// `Flow::tag` of the next message with `tag`
-fn numbered(tag: u32, count: Entry<(HostId, u32), u32>) -> u64 {
-    let count = count.or_default();
-    *count += 1;
-    u64::from(tag) << 32 | u64::from(*count)
-}
-
 impl<M> Application<M> for OperationGraph {
     type Timer = Moment;
     type Input = ();
@@ -348,6 +362,7 @@ impl<M> Application<M> for OperationGraph {
 
     fn input<H: Host<OperationGraph, M>>(&mut self, (): (), host: &mut H) {
         assert!(self.run.waits.is_empty(), "a graph runs once");
+        self.messages = HashMap::new();
         self.run.begin(&self.plan);
         self.run.go(&self.plan, host);
     }
@@ -359,9 +374,8 @@ impl<M> Application<M> for OperationGraph {
 
     fn sent<H: Host<OperationGraph, M>>(&mut self, flow: Flow, host: &mut H) {
         if flow.size > self.plan.eager {
-            self.run
-                .now
-                .push_back(Moment::End(self.run.sends[flow.id as usize]));
+            let id = self.run.sends[flow.id as usize];
+            self.run.now.push_back(Moment::End(id));
             self.run.go(&self.plan, host);
         }
     }

@@ -117,7 +117,7 @@ fn a_cpu_does_one_operation_at_a_time() {
     assert_eq!(end(&trace, 1, other), US * 3 + overhead * 3 + flight());
 }
 
-/// the first of two receives of one tag gets the message that was sent first, which comes last
+/// the first of two receives of one tag gets the message that is sent first, which comes last
 #[test]
 fn messages_meet_receives_in_the_order_in_which_they_were_sent() {
     let tcp = Tcp::new(tcp::Config::new(Duration::from_ms(1)), Algorithm::RENO);
@@ -219,8 +219,8 @@ rank 0 {
 fn goal_is_read() {
     let hosts = [1, 0, 2].map(HostId);
     let graphs = OperationGraph::read_goal(GOAL, &hosts).unwrap();
-    let left: Vec<_> = graphs.iter().map(|graph| graph.left()).collect();
-    assert_eq!(left, [(3, 3), (3, 3), (0, 0)]);
+    let left: Vec<_> = graphs.iter().map(|graph| graph.unfinished()).collect();
+    assert_eq!(left, [3, 3, 0]);
     // rank 0 is at host 1, and rank 1 at host 0
     let [first, second, third] = graphs.try_into().unwrap();
     let trace = run(open_loop(), vec![(second, ()), (first, ()), (third, ())]);

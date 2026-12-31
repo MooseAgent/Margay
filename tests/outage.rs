@@ -7,8 +7,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Loss, LossModel, Network, NetworkError,
-    OpenLoop, Pfc, PortId, Queue, Random, Record, Speed, SwitchId, Xoff, open_loop,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, Network,
+    NetworkError, OpenLoop, Pfc, PortId, Queue, Random, Record, Speed, SwitchId, Xoff, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -396,4 +396,60 @@ fn a_packet_goes_on_as_it_began_when_its_cable_is_cut() {
         }
     }
     assert!(lost.iter().all(|count| *count > 100), "{lost:?}");
+}
+
+/// a run divides the leaves of a fabric whose hosts are further away than its spines. cables on both
+/// sides of a leaf get other speeds and are cut, and every executor does the same
+#[test]
+fn a_switch_in_two_parts_hears_of_a_new_speed() {
+    let mut lost = 0;
+    for seed in 0..60 {
+        let dice = &mut Random::new(seed, 0, 7);
+        let mut network = Network::new(seed);
+        let queues = [Queue::new(20_000); 2];
+        let fabric = LeafSpine {
+            leaves: 4,
+            spines: 3,
+            hosts_per_leaf: 4,
+            planes: 1,
+            latency: LATENCY,
+            host_link: Link {
+                delay: CABLE * 100,
+                ..LINK
+            },
+            fabric_link: LINK,
+            switch_queues: &queues,
+            host_queues: &QUEUES,
+        };
+        let ids = (fabric.build(&mut network, |_| (OpenLoop::new(OPEN_LOOP), ()))).unwrap();
+        let span = 40_000_000;
+        let mut starts: Vec<_> = (0..400).map(|_| dice.below(span)).collect();
+        starts.sort();
+        for (id, time) in (0..).zip(starts) {
+            let from = dice.below(16);
+            let to = HostId(((from + 1 + dice.below(15)) % 16) as u32);
+            let flow = Flow::new(to, id, (1 + dice.below(40)) * PAYLOAD);
+            (network.start(Time::from_ps(time), HostId(from as u32), flow)).unwrap();
+        }
+        for nth in 0..12 {
+            let time = Time::from_ps(dice.below(span));
+            let leaf = ids.leaves[dice.below(4) as usize];
+            let port = (leaf, dice.below(7) as u32);
+            let speed = Speed::per_byte(LINK.speed.time(1) * (1 + dice.below(4)));
+            network.cable_speed(time, port, speed).unwrap();
+            if nth % 2 == 0 {
+                continue;
+            }
+            // some at once, so that a packet of the old speed is on the cable
+            let cut = time + Duration::from_ps(dice.below(3) * dice.below(20_000));
+            let until = cut + Duration::from_ns(dice.below(3_000));
+            network.cable_down(cut, port, until).unwrap();
+        }
+        let (inputs, _) = network.build().unwrap();
+        let (mut run, mut trace) = (Both::with_checksum(inputs), Vec::new());
+        run.run(Time::MAX, &mut trace).unwrap();
+        let gone = |record: &_| matches!(record, Record::Loss(Loss::Corrupted { .. }));
+        lost += trace.iter().filter(|(_, _, record)| gone(record)).count();
+    }
+    assert!(lost > 100, "{lost} packets on a cable as it was cut");
 }

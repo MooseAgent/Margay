@@ -122,10 +122,19 @@ impl Part {
             }
             if others.as_ref().is_some_and(|others| others.contains(port)) {
                 for mut delivery in arrivals.in_order().iter() {
-                    if let Frame::Packet(packet) = &mut delivery.message {
-                        packet.stays();
+                    match &mut delivery.message {
+                        // this leaves at the port, and what follows has come in there
+                        Frame::Packet(packet) => {
+                            packet.stays();
+                            out.pass_on(&delivery);
+                        }
+                        Frame::Control(Control::LinkSpeed { eight_bytes }) => {
+                            hardware.ports[port as usize].set_inbound_speed(*eight_bytes);
+                        }
+                        Frame::Control(control) => {
+                            unreachable!("{control:?} without a buffer or a circuit")
+                        }
                     }
-                    out.pass_on(&delivery);
                 }
                 continue;
             }

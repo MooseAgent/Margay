@@ -246,7 +246,7 @@ impl<H: Clone> TrafficManager<H> for Mmu<H> {
     type Timer = Infallible;
     type Registers = ();
 
-    const EVENTS: Events = Events::NONE.dequeued();
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
 
     fn enqueue<Q: Queues<H, Self>>(
         &mut self,

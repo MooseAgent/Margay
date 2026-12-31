@@ -1,11 +1,11 @@
-//! the traffic manager of a switch: how much of the buffer each packet may take, whatever program
-//! picks its port. `Managed` is a program with a traffic manager behind it, as a switch chip has one
-//! between ingress and egress
+//! the traffic manager of a switch: what becomes of a packet between its port, which any program may
+//! pick, and the wire. `Managed` is a program with a traffic manager behind it, as a switch chip has
+//! one behind its ingress pipeline
 
 use super::{Asic, Descriptor, Events, HeadersOf, Hop, Program, Signal};
 use crate::kernel::{Duration, Time};
-use crate::model::both::Either;
 use crate::model::directory::{Destination, Source};
+use crate::model::either::Either;
 use crate::model::packet::{Address, Connections, Packet, SwitchId};
 use crate::model::port::{Admission, Port};
 use crate::model::random::Random;
@@ -19,21 +19,28 @@ pub trait TrafficManager<H>: Clone + Send {
     /// what `egress` keeps of each port, as `Program::Registers`
     type Registers: Clone + Default + Send + 'static;
 
-    /// `Events::egress` and `Events::dequeued`, if it handles them. it has no others
+    /// `Events::ingress` if it handles `enqueue`, `Events::egress` and `Events::dequeued`
     const EVENTS: Events;
 
     /// `packet` is for the queues of `port`: `Queues::enqueue` with the bytes that its queue may hold
+    #[inline(always)]
     fn enqueue<Q: Queues<H, Self>>(
         &mut self,
         port: u32,
         packet: Descriptor<Q::Shim>,
         queues: &mut Q,
-    ) -> Admission;
+    ) -> Admission {
+        queues.enqueue(port, packet, u64::MAX)
+    }
     /// `Program::dequeued`
     fn dequeued<Q: Queues<H, Self>>(&mut self, _port: u32, _class: u8, _queues: &mut Q) {}
     /// `Program::egress`
     #[inline(always)]
     fn egress<G, P: Hop<H, G>>(_registers: &mut Self::Registers, _hop: &mut P) {}
+    /// `Program::registers`
+    fn registers(&self, _switch: SwitchId, _port: u32) -> Self::Registers {
+        Self::Registers::default()
+    }
     fn timer<Q: Queues<H, Self>>(&mut self, _timer: Self::Timer, _queues: &mut Q) {}
 }
 
@@ -141,7 +148,7 @@ impl<H, P: Program<H>, M: TrafficManager<H>> Program<H> for Managed<P, M> {
     type Record = P::Record;
     type Registers = (P::Registers, M::Registers);
 
-    const EVENTS: Events = P::EVENTS.ingress().or(M::EVENTS);
+    const EVENTS: Events = P::EVENTS.or(M::EVENTS);
     const PICKS_NEXT_HOPS: bool = P::PICKS_NEXT_HOPS;
     const FLOWS_BY_ENTROPY: bool = P::FLOWS_BY_ENTROPY;
 
@@ -212,7 +219,7 @@ impl<H, P: Program<H>, M: TrafficManager<H>> Program<H> for Managed<P, M> {
     fn registers(&self, switch: SwitchId, port: u32) -> Self::Registers {
         (
             self.program.registers(switch, port),
-            M::Registers::default(),
+            self.manager.registers(switch, port),
         )
     }
 

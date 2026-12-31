@@ -114,7 +114,7 @@ impl<H: Clone> TrafficManager<H> for Abm<H> {
     /// bytes sent, by class
     type Registers = Vec<u64>;
 
-    const EVENTS: Events = Events::NONE.egress();
+    const EVENTS: Events = Events::NONE.ingress().egress();
 
     fn enqueue<Q: Queues<H, Self>>(
         &mut self,

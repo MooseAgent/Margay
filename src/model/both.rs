@@ -3,6 +3,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::{Directory, HostId};
+use super::either::Either;
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Packet};
 use super::port::Admission;
@@ -14,13 +15,6 @@ pub struct Both<A, B> {
     first: Member<A>,
     second: Member<B>,
     is_first: fn(&Flow) -> bool,
-}
-
-/// a header, a timer or a record of one of them
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Either<A, B> {
-    First(A),
-    Second(B),
 }
 
 #[derive(Clone)]

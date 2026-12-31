@@ -1,10 +1,14 @@
 //! in-band network telemetry (INT): every switch adds metadata to a packet, what its port
 //! looks like as the packet leaves. the receiver sends it back
 
-use super::{Events, Hop, Program};
+use super::{Events, Hop, Program, TrafficManager};
 use crate::kernel::{Duration, Time};
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
+use crate::model::tcp::{self, mptcp};
+use crate::model::{
+    dcpim, expresspass, fastpass, homa, ndp, negotiator, open_loop, phost, rotor_lb, uet,
+};
 use crate::rapid;
 use std::convert::Infallible;
 use std::num::NonZeroU32;
@@ -16,11 +20,44 @@ pub trait TelemetryHeader {
     fn add_hop(&mut self, _port: u64, _hop: HopMetadata) {}
 }
 
-/// one without
-impl TelemetryHeader for () {}
+/// those without: the packets of these transports pass as they are
+macro_rules! no_room {
+    ($($header:ty),+) => {
+        $(impl TelemetryHeader for $header {})+
+    };
+}
 
+no_room!(
+    (),
+    open_loop::Header,
+    tcp::Header,
+    mptcp::Header,
+    uet::Header
+);
+no_room!(homa::Header, ndp::Header, phost::Header, dcpim::Header);
+no_room!(expresspass::Header, fastpass::Header);
+no_room!(negotiator::Header, rotor_lb::Header);
+
+/// a program for switches that only forward. behind any other it is a traffic manager:
+/// `Managed::new(program, Telemetry)`
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Telemetry;
+
+impl Telemetry {
+    /// the number of a port
+    fn port(switch: SwitchId, port: u32) -> u64 {
+        rapid::hash(&[switch.0.into(), port.into()], 0)
+    }
+
+    #[inline(always)]
+    fn add_hop<G, H: TelemetryHeader>(port: u64, hop: &mut impl Hop<H, G>) {
+        let (now, speed, sent) = (hop.now(), hop.speed(), hop.tx_bytes());
+        let metadata = HopMetadata::new(now, speed, sent, hop.queue_length());
+        if let Some(header) = hop.header() {
+            header.add_hop(port, metadata);
+        }
+    }
+}
 
 impl<H: TelemetryHeader> Program<H> for Telemetry {
     type Shim = ();
@@ -28,7 +65,6 @@ impl<H: TelemetryHeader> Program<H> for Telemetry {
     type Timer = Infallible;
     type Input = Infallible;
     type Record = Infallible;
-    /// the number of the port
     type Registers = u64;
 
     const EVENTS: Events = Events::NONE.egress();
@@ -36,16 +72,28 @@ impl<H: TelemetryHeader> Program<H> for Telemetry {
     const FLOWS_BY_ENTROPY: bool = false;
 
     fn registers(&self, switch: SwitchId, port: u32) -> u64 {
-        rapid::hash(&[switch.0.into(), port.into()], 0)
+        Telemetry::port(switch, port)
     }
 
     #[inline(always)]
     fn egress<P: Hop<H, ()>>(port: &mut u64, hop: &mut P) {
-        let (now, speed, sent) = (hop.now(), hop.speed(), hop.tx_bytes());
-        let metadata = HopMetadata::new(now, speed, sent, hop.queue_length());
-        if let Some(header) = hop.header() {
-            header.add_hop(*port, metadata);
-        }
+        Telemetry::add_hop(*port, hop);
+    }
+}
+
+impl<H: TelemetryHeader> TrafficManager<H> for Telemetry {
+    type Timer = Infallible;
+    type Registers = u64;
+
+    const EVENTS: Events = Events::NONE.egress();
+
+    fn registers(&self, switch: SwitchId, port: u32) -> u64 {
+        Telemetry::port(switch, port)
+    }
+
+    #[inline(always)]
+    fn egress<G, P: Hop<H, G>>(port: &mut u64, hop: &mut P) {
+        Telemetry::add_hop(*port, hop);
     }
 }
 

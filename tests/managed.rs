@@ -6,14 +6,19 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
+use margay::model::presets::ns3_datacenter_4dd55d8 as ns3;
 use margay::model::program::conweave::{self, ConWeave};
 use margay::model::program::mmu::{self, Mmu, Sharing};
+use margay::model::program::telemetry::{Telemetry, TelemetryHeader};
+use margay::model::roce::hpcc::{self, Hpcc};
+use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Admission, Alpha, Asic, Descriptor, Events, Flow, HostId, Link, Loss, Managed, Network,
-    OpenLoop, PortCounters, Program, Queue, Queues, Random, Record, SwitchId, TrafficManager,
-    Transport, open_loop,
+    Admission, Alpha, Asic, Both as Transports, Descriptor, Events, Flow, Hop, HostId, Link, Loss,
+    Managed, Network, OpenLoop, PortCounters, Program, Queue, Queues, Random, Rate, Record, Roce,
+    SwitchId, TrafficManager, Transport, open_loop,
 };
 use std::convert::Infallible;
+use std::fmt::Debug;
 
 /// 800 Gb/s, 2 m
 const LINK: Link = ethernet(800, Duration::from_ns(10));
@@ -36,6 +41,20 @@ fn hosts(class: u8) -> OpenLoop {
 
 /// flows between random hosts, more than their links carry
 fn network<S: Program<Header>>(seed: u64, program: S) -> Network<OpenLoop, (), S> {
+    let host = |random: &mut Random| hosts(random.below(2) as u8);
+    network_of((seed, 40), program, host)
+}
+
+/// `packets`: what a flow has at most
+fn network_of<T, S>(
+    (seed, packets): (u64, u64),
+    program: S,
+    host: impl Fn(&mut Random) -> T,
+) -> Network<T, (), S>
+where
+    T: Transport,
+    S: Program<T::Header>,
+{
     let mut random = Random::new(seed, 0, 0);
     let mut network = Network::with_program(seed, program);
     let queues = [Queue::new(1 << 40); 2];
@@ -47,7 +66,7 @@ fn network<S: Program<Header>>(seed: u64, program: S) -> Network<OpenLoop, (), S
             network.link(leaf, spine, LINK, &queues).unwrap();
         }
         for _ in 0..2 {
-            let host = hosts(random.below(2) as u8);
+            let host = host(&mut random);
             let host = network.host(leaf, LINK, (&queues, &queues), host, ());
             all.push(host.unwrap());
         }
@@ -57,7 +76,7 @@ fn network<S: Program<Header>>(seed: u64, program: S) -> Network<OpenLoop, (), S
     for (id, start) in (0..).zip(starts) {
         let from = random.below(HOSTS.into()) as u32;
         let to = (from + 1 + random.below(u64::from(HOSTS) - 1) as u32) % HOSTS;
-        let flow = Flow::new(HostId(to), id, 1 + random.below(40 * PAYLOAD));
+        let flow = Flow::new(HostId(to), id, 1 + random.below(packets * PAYLOAD));
         let start = Time::ZERO + Duration::from_ns(start);
         network.start(start, all[from as usize], flow).unwrap();
     }
@@ -67,9 +86,11 @@ fn network<S: Program<Header>>(seed: u64, program: S) -> Network<OpenLoop, (), S
 /// all that a packet meets: when flows end, what is lost, and what each port has counted
 type Outcome = (Vec<(Time, String)>, Vec<Vec<PortCounters>>);
 
-fn outcome<S: Program<Header, Message = Infallible, Record = Infallible>>(
-    network: Network<OpenLoop, (), S>,
-) -> Outcome {
+fn outcome<T, S>(network: Network<T, (), S>) -> Outcome
+where
+    T: Transport<Record: Clone + PartialEq + Debug + Send> + Clone + Send,
+    S: Program<T::Header, Message = Infallible, Record = Infallible>,
+{
     let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::with_checksum(inputs);
     let mut trace = Vec::new();
@@ -156,7 +177,7 @@ impl<H> TrafficManager<H> for Shares {
     type Timer = Infallible;
     type Registers = ();
 
-    const EVENTS: Events = Events::NONE.dequeued();
+    const EVENTS: Events = Events::NONE.ingress().dequeued();
 
     fn enqueue<Q: Queues<H, Self>>(
         &mut self,
@@ -289,4 +310,66 @@ fn conweave_runs_over_a_managed_buffer() {
         }
     }
     assert!(pauses > 20, "{pauses}");
+}
+
+/// `Last` with telemetry in the same program
+#[derive(Clone)]
+struct Tells;
+
+impl<H: TelemetryHeader> Program<H> for Tells {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = Infallible;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Registers = <Telemetry as Program<H>>::Registers;
+
+    const EVENTS: Events = Events::NONE.ingress().egress();
+
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        match asic.next_hops(packet.dst()).last().copied() {
+            Some(port) => asic.send(port, packet),
+            None => asic.unroutable(packet),
+        }
+    }
+
+    fn egress<P: Hop<H, ()>>(registers: &mut Self::Registers, hop: &mut P) {
+        <Telemetry as Program<H>>::egress(registers, hop);
+    }
+
+    fn registers(&self, switch: SwitchId, port: u32) -> Self::Registers {
+        Program::<H>::registers(&Telemetry, switch, port)
+    }
+}
+
+/// HPCC beside TCP, whose headers have no room for telemetry. the switches pick a path of their own,
+/// and tell each hop
+#[test]
+fn telemetry_stands_behind_any_program() {
+    let transport = |_: &mut Random| {
+        let line = Rate::of(LINK.speed);
+        let hpcc = hpcc::Config {
+            base_rtt: Duration::from_us(3),
+            ..ns3::hpcc(line)
+        };
+        let tcp = tcp::Config {
+            class: 0,
+            ..tcp::Config::new(Duration::from_ms(1))
+        };
+        Transports::new(
+            Roce::new(ns3::roce(48, 60, false), Hpcc::new(hpcc)),
+            Tcp::new(tcp, Algorithm::RENO),
+            |flow| flow.id % 3 > 0,
+        )
+    };
+    for seed in 0..5 {
+        let drawn = (seed, 400);
+        let behind = Managed::new(Last, Telemetry);
+        let behind = outcome(network_of(drawn, behind, transport));
+        let as_one = outcome(network_of(drawn, Tells, transport));
+        assert!(behind == as_one, "seed {seed}");
+        // without it HPCC does not slow down
+        let without = outcome(network_of(drawn, Last, transport));
+        assert!(behind != without, "seed {seed}");
+    }
 }

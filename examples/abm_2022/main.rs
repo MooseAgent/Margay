@@ -80,7 +80,7 @@ impl TrafficManager<Header> for Fab {
     type Timer = Infallible;
     type Registers = ();
 
-    const EVENTS: Events = Events::NONE;
+    const EVENTS: Events = Events::NONE.ingress();
 
     fn enqueue<Q>(&mut self, port: u32, packet: Descriptor<Q::Shim>, queues: &mut Q) -> Admission
     where

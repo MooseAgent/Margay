@@ -455,13 +455,14 @@ where
 /// how many for so many threads, nodes and edges
 fn domains(threads: usize, nodes: usize, edges: usize) -> usize {
     // with 4 there is enough to share out if a quarter of the network has all the traffic
-    const EACH: usize = 4;
+    #[allow(clippy::disallowed_methods)]
+    let each = std::env::var("DOMAINS").map_or(4, |n| n.parse().unwrap());
     // in each phase a thread hands something to every domain, which is to have so many edges for
     // it. a debug build has more domains, since the networks of tests are small
     const EDGES: usize = if cfg!(debug_assertions) { 1 } else { 16 };
     match threads {
         1 => 1,
-        _ => (EACH * threads)
+        _ => (each * threads)
             .min(edges / (EDGES * threads))
             .clamp(threads, nodes),
     }

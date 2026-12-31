@@ -90,6 +90,7 @@ fn a_packet_takes_the_shorter_way_around_each_ring() {
     for shape in [&[2][..], &[5], &[4, 3], &[2, 3, 4]] {
         check(shape, ());
         check(shape, DimensionOrder::new(shape));
+        check(shape, DimensionOrder::new(shape).without_dateline());
     }
 }
 
@@ -126,8 +127,9 @@ fn a_second_virtual_channel_keeps_a_ring_from_deadlock() {
         finish(network).len()
     }
     let ahead = |from: u32| vec![(from + 3) % 8];
-    assert_eq!(ends(&[8], (), ahead), 0);
-    assert_eq!(ends(&[8], DimensionOrder::new(&[8]), ahead), 8);
+    let ring = DimensionOrder::new(&[8]);
+    assert_eq!(ends(&[8], ring.clone().without_dateline(), ahead), 0);
+    assert_eq!(ends(&[8], ring, ahead), 8);
     // all pass the first switch of a ring, and then meet on the same ring of the next dimension
     let turn = |from: u32| match from / 8 {
         3 => vec![8 + (from + 3) % 8],

@@ -59,7 +59,7 @@ impl Flow {
         );
     }
 
-    /// packets it takes at `mss` payload bytes each
+    /// packets it takes at `mss` payload bytes each. panics if they are too many to count
     pub(super) fn packets(&self, mss: u32) -> u32 {
         let packets = self.size.div_ceil(mss.into());
         u32::try_from(packets).unwrap_or_else(|_| {

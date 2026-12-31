@@ -1,10 +1,11 @@
 //! all-reduce on a torus, as De Sensi et al. compare Swing with 4 others (NSDI 2024): a switch at each
 //! host, with a link of 400 Gb/s to each of its neighbors:
-//!   cargo run --release --features mimalloc --example swing_2024 -- 8x8 swing [bytes=32,8192] [variant=bandwidth] [gbps=400] [threads=1]
+//!   cargo run --release --features mimalloc --example swing_2024 -- 8x8 swing [bytes=32,8192] [variant=bandwidth] [channels=2] [gbps=400] [threads=1]
 //! prints for each size of the vector when the last host has it, and the goodput: the size over that
 //! time. algorithms: swing, doubling (recursive doubling), mirrored (the same with all ports, by a
 //! mirror image for each dimension), bucket, and rings (2 Hamiltonian ones, on 2 dimensions). the
-//! first 3 have a variant for latency and one for bandwidth
+//! first 3 have a variant for latency and one for bandwidth. with channels=1 a link has no second
+//! virtual channel
 
 mod options;
 
@@ -21,7 +22,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 const USAGE: &str =
-    "usage: swing_2024 <shape> <algorithm> [bytes=32] [variant=] [gbps=] [threads=1]";
+    "usage: swing_2024 <shape> <algorithm> [bytes=32] [variant=] [channels=2] [gbps=] [threads=1]";
 
 /// what a lane does in one stage: so many messages of so many elements of 4 bytes, each sent once the
 /// one before has left and one has come in its place
@@ -365,7 +366,13 @@ fn run(plan: Plan, options: &Options) -> Result<Duration, Box<dyn Error>> {
         fabric_link: link,
         ..swing_2024::FABRIC
     };
-    let mut network = Network::with_program(1, DimensionOrder::new(&plan.shape));
+    let routing = DimensionOrder::new(&plan.shape);
+    let routing = match options.number("channels", 2)? {
+        1 => routing.without_dateline(),
+        2 => routing,
+        _ => return Err("1 or 2 virtual channels".into()),
+    };
+    let mut network = Network::with_program(1, routing);
     network.cut_through(swing_2024::FLIT);
     let sender = OpenLoop::new(open_loop::Config {
         mss: swing_2024::PACKET,
@@ -395,7 +402,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(USAGE.into());
     };
     let shape: Vec<u32> = (shape.split('x').map(str::parse)).collect::<Result<_, _>>()?;
-    let options = Options::new(rest, "bytes variant gbps threads")?;
+    let options = Options::new(rest, "bytes variant channels gbps threads")?;
     let is_short = match options.word("variant").unwrap_or("bandwidth") {
         "latency" => true,
         "bandwidth" => false,

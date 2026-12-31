@@ -270,6 +270,7 @@ impl Transport for OpenLoop {
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");
+        flow.packets(self.config.mss);
         let ports: u64 = match (nic.ports(), flow.port) {
             (1, _) => 1,
             (_, Some(_)) => 1 << port_of(&flow, nic),

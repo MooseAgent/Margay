@@ -1,8 +1,8 @@
 //! dimension-order routing on a `Torus`: a packet goes the shorter way around a ring of the first
 //! dimension, then of the next. with credits or PFC the packets of a ring can fill every buffer on it
-//! and wait for each other. so a packet that passes the first switch of a ring goes on in the class
-//! after its own, in which none enters the ring: these 2 classes are the virtual channels of Dally and
-//! Seitz (1987)
+//! and wait for each other. so the first switch of a ring is its dateline: a packet that passes it goes
+//! on in the class after its own, in which none enters the ring. these 2 classes are the virtual
+//! channels of Dally and Seitz (1987)
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::model::packet::SwitchId;
@@ -10,12 +10,13 @@ use std::cmp::Ordering;
 use std::convert::Infallible;
 use std::sync::Arc;
 
-/// for a network of one `Torus`. hosts send in even classes
+/// for a network of one `Torus`. hosts send in even classes if there is a dateline
 #[derive(Clone, Debug)]
 pub struct DimensionOrder {
     shape: Arc<[u32]>,
     /// of one switch after the other
     coordinates: Arc<[u32]>,
+    dateline: bool,
 }
 
 impl DimensionOrder {
@@ -33,6 +34,15 @@ impl DimensionOrder {
         DimensionOrder {
             shape: shape.into(),
             coordinates: coordinates.into(),
+            dateline: true,
+        }
+    }
+
+    /// packets stay in their class, for a network without credits and PFC
+    pub fn without_dateline(self) -> DimensionOrder {
+        DimensionOrder {
+            dateline: false,
+            ..self
         }
     }
 
@@ -75,11 +85,13 @@ impl<H> Program<H> for DimensionOrder {
         let dimension = dimension as u32;
         // `TorusIds` has the order of the ports
         let port = 2 * dimension + u32::from(is_ahead == (at > 0));
-        let class = match from / 2 == dimension {
-            true => packet.class() | u8::from(at == 0),
-            false => packet.class() & !1,
-        };
-        packet.set_class(class);
+        if self.dateline {
+            let class = match from / 2 == dimension {
+                true => packet.class() | u8::from(at == 0),
+                false => packet.class() & !1,
+            };
+            packet.set_class(class);
+        }
         asic.send(port, packet);
     }
 }

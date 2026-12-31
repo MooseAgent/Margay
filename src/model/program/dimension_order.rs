@@ -53,22 +53,30 @@ impl<H> Program<H> for DimensionOrder {
     const EVENTS: Events = Events::NONE.ingress();
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
-        let own = self.at(asic.switch()).iter().zip(&*self.shape);
-        let dst = self.at(packet.dst().switch());
-        let mut ways = (0..).zip(own).zip(dst);
-        let Some(((dimension, (at, size)), to)) = ways.find(|((_, (at, _)), to)| at != to) else {
-            return asic.forward(packet);
+        let (own, dst) = (self.at(asic.switch()), self.at(packet.dst().switch()));
+        let mut dimension = 0;
+        let (at, to, size) = loop {
+            match (
+                own.get(dimension),
+                dst.get(dimension),
+                self.shape.get(dimension),
+            ) {
+                (Some(at), Some(to), Some(size)) if at != to => break (*at, *to, *size),
+                (Some(_), ..) => dimension += 1,
+                _ => return asic.forward(packet),
+            }
         };
         let ahead = if to > at { to - at } else { to + size - at };
-        let is_ahead = match (2 * ahead).cmp(size) {
+        let is_ahead = match (2 * ahead).cmp(&size) {
             Ordering::Less => true,
             Ordering::Equal => packet.entropy().is_multiple_of(2),
             Ordering::Greater => false,
         };
+        let dimension = dimension as u32;
         // `TorusIds` has the order of the ports
-        let port = 2 * dimension + u32::from(is_ahead == (*at > 0));
+        let port = 2 * dimension + u32::from(is_ahead == (at > 0));
         let class = match from / 2 == dimension {
-            true => packet.class() | u8::from(*at == 0),
+            true => packet.class() | u8::from(at == 0),
             false => packet.class() & !1,
         };
         packet.set_class(class);

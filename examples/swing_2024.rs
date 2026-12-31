@@ -10,9 +10,10 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::swing_2024;
+use margay::model::program::dimension_order::DimensionOrder;
 use margay::model::{
-    Address, Application, Asic, Descriptor, Events, Flow, Host, HostId, Link, Network, Nic, Packet,
-    Program, Queue, ReceivedFlow, Record, RoundRobin, Speed, Torus, Transport,
+    Address, Application, Flow, Host, HostId, Link, Network, Nic, Packet, ReceivedFlow, Record,
+    Speed, Torus, Transport,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -78,8 +79,16 @@ impl Transport for InOrder {
         let ends = is_last.then_some((nic.host(), flow.id, flow.tag));
         let bytes = payload.next_multiple_of(swing_2024::FLIT);
         let packet = Packet::new(*to, nic.address(port), bytes, Header { ends });
+        let entropy = flow.id;
         // half a ring may be more than 64 hops
-        nic.send(port, Packet { ttl: 127, ..packet });
+        nic.send(
+            port,
+            Packet {
+                entropy,
+                ttl: 127,
+                ..packet
+            },
+        );
         match is_last {
             false => nic.notify_idle(port),
             true => {
@@ -97,32 +106,6 @@ impl Transport for InOrder {
 
     fn timer<N: Nic<InOrder>>(&mut self, timer: Infallible, _: &mut N) {
         match timer {}
-    }
-}
-
-/// every packet goes in the class of the port it came in at, and those of the hosts are one. where these
-/// take turns a switch is as one with a queue at each input, and what a host sends gets no more of a
-/// link than what comes through
-#[derive(Clone)]
-struct ByInput {
-    /// ports of a switch that lead to others
-    fabric_ports: u32,
-}
-
-impl<H> Program<H> for ByInput {
-    type Shim = ();
-    type Message = Infallible;
-    type Timer = Infallible;
-    type Input = Infallible;
-    type Record = Infallible;
-    type Registers = ();
-
-    const EVENTS: Events = Events::NONE.ingress();
-    const PICKS_NEXT_HOPS: bool = false;
-
-    fn ingress<X: Asic<H, ByInput>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
-        packet.set_class(from.min(self.fabric_ports) as u8);
-        asic.forward(packet);
     }
 }
 
@@ -456,22 +439,15 @@ fn run(plan: Plan, options: &Options) -> Result<Duration, Box<dyn Error>> {
         speed: Speed::gbps(options.number("gbps", 400)?),
         ..swing_2024::LINK
     };
-    let fabric_ports = plan.lanes.len() as u32;
-    let in_turn = Queue {
-        round_robin: Some(RoundRobin::Packet),
-        ..Queue::new(u64::MAX)
-    };
     let fabric = Torus {
         shape: &plan.shape,
-        links_per_host: fabric_ports,
+        links_per_host: plan.lanes.len() as u32,
         host_link: link,
         fabric_link: link,
-        switch_queues: &vec![in_turn; fabric_ports as usize + 1],
         ..swing_2024::FABRIC
     };
-    let mut network = Network::with_program(1, ByInput { fabric_ports });
+    let mut network = Network::with_program(1, DimensionOrder::new(&plan.shape));
     network.cut_through(swing_2024::FLIT);
-    network.multipath(swing_2024::MULTIPATH);
     let member = |_| (InOrder::default(), Member::new(plan.clone()));
     let ids = fabric.build(&mut network, member)?;
     for host in &ids.hosts {

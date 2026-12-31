@@ -806,7 +806,7 @@ fn run_threads<N>(
         report: Mutex::new(Report::new()),
     };
     let executor = |thread: usize| {
-        let own = (0..count).filter(move |domain| domain * threads / count == thread);
+        let own = (thread..count).step_by(threads);
         Executor::new(&shared, own)
     };
     thread::scope(|scope| {

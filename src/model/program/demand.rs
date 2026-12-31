@@ -217,8 +217,7 @@ impl Tor {
     /// one packet at a time for each port, so that what waits can still go another way
     fn serve<H, X: Asic<H, DemandAware>>(&mut self, asic: &mut X) {
         let fiber = self.rack.fiber.0;
-        let now = asic.now();
-        let lit = asic.port(fiber).is_up(now);
+        let lit = asic.port(fiber).is_up();
         for (lane, port) in [Some(fiber), self.rack.uplink].iter().enumerate() {
             if let (Some(port), false) = (*port, self.busy[lane])
                 && let Some(packet) = self.next(lane == 1, lit)
@@ -234,8 +233,7 @@ impl Tor {
     fn connected<H, X: Asic<H, DemandAware>>(&mut self, to: Option<u32>, asic: &mut X) {
         self.circuit = to;
         let port = self.rack.fiber.0;
-        let now = asic.now();
-        if !self.busy[0] && !asic.port(port).is_up(now) {
+        if !self.busy[0] && !asic.port(port).is_up() {
             self.busy[0] = true;
             asic.notify_idle(port);
         }
@@ -367,8 +365,7 @@ impl<H> Program<H> for DemandAware {
         if let Role::Tor(tor) = &mut self.role
             && port == tor.rack.fiber.0
         {
-            let now = asic.now();
-            let is_dark = !asic.port(port).is_up(now);
+            let is_dark = !asic.port(port).is_up();
             // the circuit that began as it went dark is up
             if std::mem::replace(&mut tor.is_dark, is_dark) && !is_dark {
                 return;

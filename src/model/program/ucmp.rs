@@ -11,7 +11,7 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
-use crate::model::ocs::CircuitSchedule;
+use crate::model::ocs::{CircuitSchedule, Uplink};
 use crate::model::packet::{Fields, SwitchId, Trim};
 use crate::model::port::Queue;
 use crate::model::random::Random;
@@ -28,7 +28,9 @@ use std::sync::Arc;
 pub struct Paths {
     first: Time,
     slot: Duration,
+    /// at the start of a slot, and at its end for a clock that is behind
     dark: Duration,
+    early: Duration,
     /// before the matchings start over
     slots: u32,
     switches: u32,
@@ -81,14 +83,22 @@ impl Paths {
     fn empty(circuits: &CircuitSchedule) -> Option<Paths> {
         let all = || circuits.uplinks.iter().flatten();
         let one = all().next()?;
-        let alike = all().all(|uplink| {
-            (uplink.first, uplink.slot, uplink.dark, uplink.peers.len())
-                == (one.first, one.slot, one.dark, one.peers.len())
-        });
+        let times = |uplink: &Uplink| {
+            let Uplink {
+                first,
+                slot,
+                dark,
+                early,
+                ..
+            } = *uplink;
+            (first, slot, dark, early, uplink.peers.len())
+        };
+        let alike = all().all(|uplink| times(uplink) == times(one));
         alike.then(|| Paths {
             first: one.first,
             slot: one.slot,
             dark: one.dark,
+            early: one.early,
             slots: one.peers.len() as u32,
             switches: circuits.uplinks.len() as u32,
             groups: vec![0],
@@ -297,12 +307,13 @@ impl Paths {
 
     /// when the circuits of `slot` are lit, and when they end
     fn circuits(&self, slot: u32) -> (Time, Time) {
-        let until = self.first + self.slot * u64::from(slot);
+        let ends = self.first + self.slot * u64::from(slot);
         let from = match slot {
             0 => Time::ZERO,
             _ => self.first + self.slot * u64::from(slot - 1) + self.dark,
         };
-        (from, until)
+        let until = ends.as_ps().saturating_sub(self.early.as_ps());
+        (from, Time::from_ps(until))
     }
 }
 
@@ -346,7 +357,7 @@ pub struct Counts {
 #[derive(Clone, Default)]
 struct Waiting {
     packets: VecDeque<Descriptor<Option<Route>>>,
-    /// how long what the port keeps of them will take
+    /// how long what the port keeps of them will take, until the next may begin
     takes: Duration,
     /// bytes by class
     bytes: BTreeMap<u8, u64>,
@@ -423,7 +434,8 @@ impl<F: Clone + Send> Ucmp<F> {
         }
     }
 
-    /// whether `packet` can leave from `port` in `slot`. none if it is too late
+    /// whether `packet` can leave from `port` in `slot`, and its queue has room for some of it. none
+    /// if it is too late
     fn has_room<H, X: Asic<H, Self>>(
         &self,
         (port, slot): (u32, u32),
@@ -435,21 +447,24 @@ impl<F: Clone + Send> Ucmp<F> {
     {
         let Config { paths, guard, .. } = &self.config;
         let (now, there) = (asic.now(), asic.port(port));
+        let queue = there.queue(packet.class());
         if slot <= self.slot {
-            let takes = there.speed().time(packet.bytes().into()) + *guard;
             let (_, until) = paths.circuits(self.slot);
-            let in_time = slot == self.slot && now + takes <= until;
-            return in_time.then(|| there.clears_at(now) + takes <= until);
+            let arrives = |takes: Duration| now + takes + *guard <= until;
+            let in_time = slot == self.slot && arrives(there.link().serialization(packet.bytes()));
+            let queued = there.class_queue_length(packet.class());
+            let is_kept = keeps(queue, queued, packet) > 0;
+            return in_time.then(|| is_kept && arrives(there.sojourn_time(packet.bytes())));
         }
         let slots = self.calendars.get(port as usize);
         let waiting = slots.and_then(|slots| slots.get((slot % paths.slots) as usize));
-        let Some(waiting) = waiting else {
-            return Some(true);
-        };
-        let queued = waiting.bytes.get(&packet.class()).unwrap_or(&0);
-        let keeps = keeps(there.queue(packet.class()), *queued, packet);
-        let takes = there.speed().time(keeps.into());
-        Some(waiting.takes + takes + *guard + paths.dark <= paths.slot)
+        let (before, queued) = waiting.map_or((Duration::ZERO, 0), |waiting| {
+            let queued = waiting.bytes.get(&packet.class());
+            (waiting.takes, queued.copied().unwrap_or(0))
+        });
+        let keeps = keeps(queue, queued, packet);
+        let takes = before + there.link().serialization(keeps) + *guard;
+        Some(keeps > 0 && paths.dark + takes + paths.early <= paths.slot)
     }
 
     /// sends `packet` from `port` in `slot`, now or later. there is room
@@ -478,7 +493,7 @@ impl<F: Clone + Send> Ucmp<F> {
         if keeps == packet.bytes() {
             *queued += u64::from(keeps);
         }
-        waiting.takes = waiting.takes + there.speed().time(keeps.into());
+        waiting.takes = waiting.takes + there.link().interval(keeps);
         waiting.packets.push_back(packet);
         self.waiting += 1;
         self.arm(asic);

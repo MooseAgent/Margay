@@ -24,7 +24,7 @@ pub use managed::{Managed, Queues, TrafficManager};
 
 use super::directory::{Destination, Source};
 use super::packet::{Address, CONTROL, Connections, Descriptor, Fields, Headers, Packet, SwitchId};
-use super::port::{Admission, Port, Speed};
+use super::port::{Admission, PortView, Speed};
 use super::random::Random;
 use super::routes::Routes;
 use crate::kernel::{Duration, Slot, Store, Time};
@@ -208,6 +208,25 @@ pub(super) struct EgressHop<'a, H, G, M, Q> {
     pub store: &'a mut Store<Headers<H, M>>,
 }
 
+impl<H, G: Copy, M, Q: FnMut() -> u64> EgressHop<'_, H, G, M, Q> {
+    /// `Program::egress`. a packet of a class with credits, a bit each in `credited`, has those of
+    /// its class
+    #[inline(always)]
+    pub fn run<S: Program<H, Shim = G, Message = M>>(
+        &mut self,
+        registers: &mut S::Registers,
+        credited: u32,
+    ) {
+        let class = self.packet.class();
+        S::egress(registers, self);
+        let classes = 1 << class | 1 << self.packet.class();
+        assert!(
+            class == self.packet.class() || credited & classes == 0,
+            "with credits, a packet gets another class at ingress, not at egress"
+        );
+    }
+}
+
 impl<H, G, M, Q: FnMut() -> u64> Hop<H, G> for EgressHop<'_, H, G, M, Q> {
     #[inline(always)]
     fn now(&self) -> Time {
@@ -260,8 +279,7 @@ pub trait Asic<H, S: Program<H>> {
     fn set_routes(&mut self, routes: Routes);
     /// how many ports the switch has
     fn ports(&self) -> u32;
-    /// a port as it is now
-    fn port(&mut self, port: u32) -> &Port<S::Shim>;
+    fn port(&mut self, port: u32) -> PortView<'_, S::Shim>;
     /// of a port, as they are now
     fn registers(&mut self, port: u32) -> &S::Registers;
     /// of the transport. none for a message

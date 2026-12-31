@@ -10,7 +10,7 @@
 
 use super::Wire;
 use super::packet::{Fields, Frame};
-use super::port::{HeldBy, Port};
+use super::port::{HeldBy, Port, PortCounters};
 use super::port_set::PortSet;
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Outbox, Time};
@@ -165,9 +165,11 @@ impl Costs {
     }
 }
 
-/// packets that a port has sent and its link corrupted, before it may send one more
+/// packets and bytes that a port has sent, and packets that its link corrupted, before it may send
+/// one more
 pub(super) struct Before {
     packets: u64,
+    bytes: u64,
     corrupted: u64,
 }
 
@@ -199,6 +201,11 @@ impl Credits {
             loses: ports.iter().any(Port::loses_packets),
             arriving: None,
         }
+    }
+
+    /// the lossless classes, a bit each
+    pub(super) fn classes(&self) -> u32 {
+        self.costs.cbfc.classes
     }
 
     /// what port `at` has used of `class`. none if that has no credits
@@ -282,8 +289,10 @@ impl Credits {
     #[inline(always)]
     pub(super) fn before<G: Copy>(&mut self, now: Time, at: u32, port: &mut Port<G>) -> Before {
         port.owes(*self.links[at as usize].sets.owed(now));
+        let PortCounters { packets, bytes, .. } = port.counters();
         Before {
-            packets: port.counters().packets,
+            packets,
+            bytes,
             corrupted: port.corrupted_for_good(),
         }
     }
@@ -320,20 +329,22 @@ impl Credits {
         port: &mut Port<G>,
         before: Before,
     ) {
-        let (class, bytes) = port.last_sent();
-        let credits = self.costs.of(class, bytes);
+        let class = port.last_class();
+        let PortCounters { packets, bytes, .. } = port.counters();
         let link = &mut self.links[at as usize];
         // the new packet, or the one before if the cable is cut
-        if port.corrupted_for_good() > before.corrupted && credits > 0 {
+        if port.corrupted_for_good() > before.corrupted && self.costs.cbfc.is_lossless(class) {
             link.resynchronize(now, &self.costs.cbfc);
             self.cc_update = self.cc_update.min(link.cc_update);
         }
-        if port.counters().packets == before.packets {
+        if packets == before.packets {
             return port.owes(0);
         }
+        // a program may have made it longer as it left
+        let bytes = (bytes - before.bytes) as u32;
         link.sets.owed = 0;
-        link.spends(class, credits);
-        link.heads.push((now, port.past_head(AHEAD)));
+        link.spends(class, self.costs.of(class, bytes));
+        link.heads.push((now, port.past_head(bytes, AHEAD)));
         self.waiting.insert(at);
         self.review(at, 1 << class, port);
     }

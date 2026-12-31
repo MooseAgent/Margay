@@ -71,7 +71,7 @@ pub use packet::{Address, Connections, Descriptor, Ecn, Fields, Headers, Packet,
 pub use per_port::PerPort;
 pub use phost::Phost;
 pub use port::{
-    Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,
+    Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, PortView, Queue,
     QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
 };
 pub use program::{

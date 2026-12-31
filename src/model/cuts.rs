@@ -43,6 +43,15 @@ impl Cuts {
         self.cuts.push(Cut { port, from, until });
     }
 
+    /// what comes over the cable at `port`, which is this one, has another speed from here on. a
+    /// packet may have begun at that before a cut
+    pub(super) fn at_speed<G: Copy>(&mut self, now: Time, at: &Port<G>, port: u32) {
+        for cut in self.cuts.iter().filter(|cut| cut.port == port) {
+            let latest = at.last_arrival_after_cut(now, cut.until);
+            self.until = self.until.max(latest.unwrap_or_default());
+        }
+    }
+
     /// whether the packet that comes in now at `port`, which is this one, was on its cable as
     /// that was cut
     pub(super) fn hit<G: Copy>(&self, now: Time, at: &Port<G>, port: u32, bytes: u32) -> bool {

@@ -1,7 +1,9 @@
 //! an open-loop sender: each flow goes out as full packets at link speed, one flow after
 //! another. no ACK, no retransmission, no congestion control. for tests of ports and
-//! switches, for networks that lose nothing, and as the least example of a `Transport`. a flow
-//! that loses a packet never completes: `OpenLoop::received` has what came of it.
+//! switches, for networks that lose nothing, and as the least example of a `Transport`. a flow is
+//! complete once each of its packets has arrived, and one that loses a packet never is:
+//! `OpenLoop::received` has what came of it. a complete flow is forgotten, so where switches copy
+//! packets, copies of all of them complete it again.
 //! on a host with several ports, the entropy value of a packet picks one that leads to the
 //! receiver
 
@@ -9,6 +11,7 @@ use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
+use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -34,7 +37,7 @@ pub struct OpenLoop {
     /// by sender and `Flow::id`, the place in `arrived` of a flow that is not complete
     places: BTreeMap<(HostId, u32), u32>,
     /// what has arrived of each
-    arrived: Vec<Received>,
+    arrived: Vec<Arrived>,
     /// places there that no flow has
     free: Vec<u32>,
     /// flow and place of the packet before: the next is often of the same
@@ -46,7 +49,8 @@ pub struct OpenLoop {
 #[derive(Clone, Copy)]
 struct Waiting {
     flow: Flow,
-    packets: u32,
+    /// packets sent
+    sent: u32,
     /// payload bytes not yet sent
     left: u64,
     began: Time,
@@ -64,21 +68,30 @@ pub struct Header {
     flow: u32,
     /// a packet has 65,535 bytes at most
     payload: u16,
-    /// of the flow
-    packets: u32,
+    is_last: bool,
+    /// of the packets of the flow, from 0
+    number: u32,
     /// `Transport::start` of its flow
     began: Time,
     /// `Flow::tag`
     tag: u64,
 }
 
+#[derive(Clone, Default)]
+struct Arrived {
+    received: Received,
+    packets: PsnSet,
+    /// how many the flow has. 0: the last has not come
+    all: u64,
+}
+
 /// what has arrived of one flow
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[non_exhaustive]
 pub struct Received {
-    /// payload bytes
+    /// payload bytes, copies not counted
     pub bytes: u64,
-    /// packets that came whole, and trimmed
+    /// packets that came whole, copies not counted, and trimmed
     pub packets: u64,
     pub trimmed: u64,
     /// when the latest of them came
@@ -119,7 +132,7 @@ impl OpenLoop {
     /// what has arrived of flow `flow` from `src`. none once it is complete, or if nothing has
     pub fn received(&self, src: HostId, flow: u32) -> Option<Received> {
         let place = self.places.get(&(src, flow))?;
-        Some(self.arrived[*place as usize])
+        Some(self.arrived[*place as usize].received)
     }
 
     /// flows to this host that are complete
@@ -136,12 +149,20 @@ impl OpenLoop {
         }
         let place = *self.places.entry(flow).or_insert_with(|| {
             self.free.pop().unwrap_or_else(|| {
-                self.arrived.push(Received::default());
+                self.arrived.push(Arrived::default());
                 self.arrived.len() as u32 - 1
             })
         });
         self.latest = Some((flow, place));
         place as usize
+    }
+
+    fn forget(&mut self, flow: (HostId, u32)) {
+        if let Some(place) = self.places.remove(&flow) {
+            self.arrived[place as usize] = Arrived::default();
+            self.free.push(place);
+            self.latest = None;
+        }
     }
 
     /// entropy value of the next packet of a flow, and the port it picks of `ports`
@@ -176,7 +197,7 @@ impl OpenLoop {
         } = self.config;
         while let Some(Waiting {
             flow,
-            packets,
+            sent,
             left,
             began,
             ports,
@@ -193,11 +214,14 @@ impl OpenLoop {
             };
             let payload = (*left).min(u64::from(mss)) as u32;
             *left -= u64::from(payload);
+            let number = *sent;
+            *sent += 1;
             let segment = Header {
                 src: nic.host(),
                 flow: flow.id,
                 payload: payload as u16,
-                packets: *packets,
+                is_last: *left == 0,
+                number,
                 began: *began,
                 tag: flow.tag,
             };
@@ -254,7 +278,7 @@ impl Transport for OpenLoop {
         };
         self.waiting.push_back(Waiting {
             flow,
-            packets: flow.packets(self.config.mss),
+            sent: 0,
             left: flow.size,
             began: nic.now(),
             ports,
@@ -277,30 +301,43 @@ impl Transport for OpenLoop {
             src,
             flow,
             payload,
-            packets,
+            is_last,
+            number,
             began,
             tag,
         } = packet.header;
         let is_whole = !packet.trim.is_trimmed();
         let mut size = u64::from(payload);
         // a flow of one packet is not worth a place
-        if packets > 1 || !is_whole {
+        if is_whole && is_last && number == 0 {
+            if !self.places.is_empty() {
+                self.forget((src, flow));
+            }
+        } else {
             let place = self.place((src, flow));
-            let arrived = &mut self.arrived[place];
-            arrived.latest = nic.now();
+            let Arrived {
+                received,
+                packets,
+                all,
+            } = &mut self.arrived[place];
+            received.latest = nic.now();
             if !is_whole {
-                arrived.trimmed += 1;
+                received.trimmed += 1;
                 return;
             }
-            arrived.bytes += size;
-            arrived.packets += 1;
-            if arrived.packets < packets.into() {
+            if !packets.insert(number) {
                 return;
             }
-            size = std::mem::take(arrived).bytes;
-            self.places.remove(&(src, flow));
-            self.free.push(place as u32);
-            self.latest = None;
+            received.bytes += size;
+            received.packets += 1;
+            if is_last {
+                *all = u64::from(number) + 1;
+            }
+            if *all == 0 || packets.next() < *all {
+                return;
+            }
+            size = received.bytes;
+            self.forget((src, flow));
         }
         self.completed += 1;
         let fct = nic.now().since(began);

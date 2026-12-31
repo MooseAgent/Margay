@@ -46,6 +46,8 @@ pub(super) struct Hardware<H, S: Program<H>> {
     pub scratch: Scratch,
     pub buffer: Option<Box<Shared>>,
     pub credits: Option<Box<Credits>>,
+    /// the classes with credits, a bit each
+    pub credited: u32,
     /// a port leads to an optical circuit switch
     pub on_circuits: bool,
     /// per port: the program asked for `port_idle`
@@ -65,6 +67,7 @@ pub(super) struct EgressPort<'a, H, S: Program<H>, E> {
     port: u32,
     registers: &'a mut [S::Registers],
     dequeued: &'a mut Vec<(u32, u8)>,
+    credited: u32,
     out: &'a mut E,
 }
 
@@ -100,6 +103,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             routes,
             turns,
             buffer,
+            credited: credits.as_ref().map_or(0, |credits| credits.classes()),
             credits,
             random,
             directory,
@@ -129,7 +133,9 @@ impl<H, S: Program<H>> Hardware<H, S> {
                     shared.longest = shared.longest.max(packet.bytes());
                 }
                 Frame::Control(
-                    Control::Pause { .. } | Control::Credits(CreditUpdate::Freed, _),
+                    Control::Pause { .. }
+                    | Control::Credits(CreditUpdate::Freed, _)
+                    | Control::LinkSpeed { .. },
                 ) => {}
                 // a port that drops all it has queued gives that back in order alone
                 Frame::Control(
@@ -226,13 +232,14 @@ impl<H, S: Program<H>> Hardware<H, S> {
 
     fn egress_port<'a, E>(
         (registers, dequeued): (&'a mut [S::Registers], &'a mut Vec<(u32, u8)>),
-        port: u32,
+        (port, credited): (u32, u32),
         out: &'a mut E,
     ) -> EgressPort<'a, H, S, E> {
         EgressPort {
             port,
             registers,
             dequeued,
+            credited,
             out,
         }
     }
@@ -252,7 +259,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
     ) -> Admission {
         let port = &mut self.ports[to as usize];
         let registers = (&mut self.registers[..], &mut self.dequeued);
-        let wire = &mut Hardware::<H, S>::egress_port(registers, to, out);
+        let wire = &mut Hardware::<H, S>::egress_port(registers, (to, self.credited), out);
         let (class, bytes) = (packet.class(), packet.bytes());
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };
@@ -353,7 +360,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
     ) -> R {
         let at = &mut self.ports[port as usize];
         let registers = (&mut self.registers[..], &mut self.dequeued);
-        let wire = &mut Hardware::<H, S>::egress_port(registers, port, out);
+        let wire = &mut Hardware::<H, S>::egress_port(registers, (port, self.credited), out);
         let Some(shared) = &mut self.buffer else {
             return next(at, wire);
         };
@@ -364,7 +371,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             .map(|credits| credits.before(now, port, at));
         let done = next(at, wire);
         let after = at.queue_length();
-        let (class, _) = at.last_sent();
+        let class = at.last_class();
         if let Some((credits, own)) = credits.zip(own) {
             credits.after(now, port, at, own);
             if after < before {
@@ -462,7 +469,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
         }
         let registers = (&mut self.registers[..], &mut self.dequeued);
-        let wire = &mut Hardware::<H, S>::egress_port(registers, port, out);
+        let wire = &mut Hardware::<H, S>::egress_port(registers, (port, self.credited), out);
         let mut credits = self.credits.as_mut();
         let own = credits
             .as_mut()
@@ -538,7 +545,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Wire for EgressPort<'_, H, S, E> {
                 headers,
                 store: self.out.headers(),
             };
-            S::egress(registers, hop);
+            hop.run::<S>(registers, self.credited);
         }
     }
 }

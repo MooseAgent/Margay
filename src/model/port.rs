@@ -3,7 +3,7 @@
 //! simplified: every packet has the same preamble and IFG, where real ports align packets to
 //! 8 bytes and let the IFG vary around 12
 
-use super::packet::{Control, Ecn, Fields, Frame, Queued, Trim};
+use super::packet::{Control, Ecn, Fields, Frame, PackedTime, Queued, Trim};
 use super::program::EgressMetadata;
 use super::random::Random;
 use super::scheduler::{Scheduler, Shaper};
@@ -104,9 +104,15 @@ impl Link {
         }
     }
 
-    /// what a packet of `bytes` takes from its first bit to its last
-    fn wire(&self, bytes: u32) -> Duration {
-        self.speed.time((self.preamble + bytes).into())
+    /// what a packet of `bytes` takes from its first bit to its last, with the preamble
+    pub const fn serialization(&self, bytes: u32) -> Duration {
+        self.speed.time(self.preamble as u64 + bytes as u64)
+    }
+
+    /// and to the first bit of the next one
+    pub const fn interval(&self, bytes: u32) -> Duration {
+        self.speed
+            .time(self.preamble as u64 + bytes as u64 + self.ifg as u64)
     }
 }
 
@@ -351,6 +357,8 @@ pub(super) struct Profile {
     made: (Speed, u32),
     /// what the ifg takes
     gap: Duration,
+    /// what comes over the link takes this at least, besides `Link::delay`
+    least: Duration,
     /// the far end is a host
     faces_host: bool,
     classes: Box<[Limits]>,
@@ -427,6 +435,7 @@ impl Profile {
             head: u32::MAX,
             made: (link.speed, u32::MAX),
             gap: link.speed.time(link.ifg.into()),
+            least: Duration::ZERO,
             faces_host: false,
             mark_free: limits
                 .iter()
@@ -468,6 +477,7 @@ impl Profile {
             head,
             made: self.made,
             gap: speed.time(link.ifg.into()),
+            least: self.least,
             faces_host: self.faces_host,
             classes: self.classes.clone(),
             mark_free: self.mark_free,
@@ -475,6 +485,11 @@ impl Profile {
             is_plain: self.is_plain,
             wire: Serialization::new(&link, head),
         }
+    }
+
+    /// nothing comes over the link in less time, `Link::delay` aside
+    pub(super) fn taking(self, least: Duration) -> Profile {
+        Profile { least, ..self }
     }
 
     /// with a host at the far end
@@ -528,8 +543,8 @@ struct Transmitter {
     /// when it may next send: the packet on the wire has left, ifg included, and the
     /// link is up
     free_at: Time,
-    /// when the last bit of the packet on the wire leaves, its bytes and its class. it holds
-    /// its place in the class until then
+    /// when the last bit of the packet on the wire leaves. it holds its place in the queue of its
+    /// class until then, with the bytes that it came with
     until: Time,
     on_wire: u16,
     class: u8,
@@ -547,6 +562,8 @@ struct Transmitter {
     profile: Arc<Profile>,
     /// bytes of control ordered sets that go before the next packet
     sets: u32,
+    /// on a link that sends packets again, when the last one begins to get through
+    begins: Time,
     random: Random,
     marked: u64,
     trimmed: u64,
@@ -617,10 +634,10 @@ impl Transmitter {
             speed: profile.link.speed,
             tx_bytes: self.bytes,
         };
+        (self.on_wire, self.class) = (packet.bytes() as u16, class);
         out.egress(metadata, || behind, packet, headers);
         self.packets += 1;
         self.bytes += u64::from(packet.bytes());
-        (self.on_wire, self.class) = (packet.bytes() as u16, class);
         if profile.link.loss != LossModel::None {
             return self.transmit_slow(now, (packet, headers), sets, out);
         }
@@ -659,6 +676,7 @@ impl Transmitter {
             LossModel::None => (now, true),
             _ => self.corrupt_or_retry(now, sent),
         };
+        self.begins = begins;
         self.until = begins + sent;
         self.free_at = self.until + gap;
         // a corrupted packet takes its time on the wire all the same
@@ -762,6 +780,7 @@ impl<G: Copy> Port<G> {
                 bytes: 0,
                 profile,
                 sets: 0,
+                begins: Time::ZERO,
                 random,
                 marked: 0,
                 trimmed: 0,
@@ -785,13 +804,23 @@ impl<G: Copy> Port<G> {
         self.inbound = Some(inbound);
     }
 
-    /// the link goes on at `speed`, for what the port sends. a packet on the wire goes on as it began
-    pub(super) fn set_speed(&mut self, speed: Speed) {
-        self.tx.profile = Arc::new(self.tx.profile.at_speed(speed));
+    /// the link goes on at `speed`, for what the port sends. a packet on the wire goes on as it
+    /// began. the far end hears of it behind that one, and ahead of the next
+    pub(super) fn set_speed(&mut self, now: Time, speed: Speed, out: &mut impl Wire<Shim = G>) {
+        let profile = self.tx.profile.at_speed(speed);
+        let down = self.down().filter(|down| now < down.until());
+        let wire = down.map_or(self.tx.free_at, |down| down.wire);
+        let sent = wire.max(now + profile.least);
+        let times = (now, sent - now + profile.link.delay);
+        self.tx.profile = Arc::new(profile);
+        let eight_bytes = Time::from_ps(speed.0.as_ps()).into();
+        let change = Frame::Control(Control::LinkSpeed { eight_bytes });
+        out.send(times, OutEdge(self.tx.number.into()), &change, None);
     }
 
-    /// and for what comes in
-    pub(super) fn set_inbound_speed(&mut self, speed: Speed) {
+    /// that comes in
+    pub(super) fn set_inbound_speed(&mut self, eight_bytes: PackedTime) {
+        let speed = Speed(Time::from(eight_bytes) - Time::ZERO);
         let inbound = self.inbound.take();
         self.inbound = inbound.map(|inbound| Arc::new(inbound.at_speed(speed)));
     }
@@ -804,8 +833,8 @@ impl<G: Copy> Port<G> {
     /// a packet of `bytes` comes in at `arrival`. when the far end sent its first bit, and its last
     pub(super) fn sent_by_peer(&self, arrival: Time, bytes: u32) -> Option<(Time, Time)> {
         let Profile { link, head, .. } = self.inbound.as_deref()?;
-        let (heard, whole) = (link.wire(bytes.min(*head)), link.wire(bytes));
-        let last = arrival + (whole - heard);
+        let whole = link.serialization(bytes);
+        let last = arrival + (whole - link.serialization(bytes.min(*head)));
         let before = |time: Time, span: Duration| time.as_ps().saturating_sub(span.as_ps());
         let last = Time::from_ps(before(last, link.delay));
         Some((Time::from_ps(before(last, whole)), last))
@@ -819,7 +848,7 @@ impl<G: Copy> Port<G> {
             LossModel::LinkLayerRetry { .. } => until,
             _ => now,
         };
-        let takes = link.wire(u32::from(u16::MAX).min(*head)) + link.delay;
+        let takes = link.serialization(u32::from(u16::MAX).min(*head)) + link.delay;
         Some(begins.checked_add(takes).unwrap_or(Time::MAX))
     }
 
@@ -1252,12 +1281,12 @@ impl<G: Copy> Port<G> {
         !matches!(loss, LossModel::None | LossModel::LinkLayerRetry { .. })
     }
 
-    /// when the first `bytes` of the last packet have left
+    /// when the first `head` bytes of the last packet have left, which has `bytes`
     #[inline(always)]
-    pub(super) fn past_head(&self, bytes: u32) -> Time {
-        let (wire, all) = (&self.tx.profile.wire, self.tx.on_wire.into());
-        let begins = self.tx.until.as_ps() - wire.with_preamble(all);
-        Time::from_ps(begins + wire.with_preamble(all.min(bytes)))
+    pub(super) fn past_head(&self, bytes: u32, head: u32) -> Time {
+        let wire = &self.tx.profile.wire;
+        let begins = self.tx.until.as_ps() - wire.with_preamble(bytes);
+        Time::from_ps(begins + wire.with_preamble(bytes.min(head)))
     }
 
     /// `bytes` of control ordered sets go ahead of the next packet, and no others
@@ -1352,8 +1381,10 @@ impl<G: Copy> Port<G> {
         {
             let (count, latest) = &mut slow_path.cut;
             let last = self.tx.until;
-            let takes = self.tx.profile.link.wire(self.tx.on_wire.into());
-            let begins = Time::from_ps(last.as_ps().saturating_sub(takes.as_ps()));
+            let begins = match self.tx.profile.link.loss {
+                LossModel::LinkLayerRetry { .. } => self.tx.begins,
+                _ => now,
+            };
             // several cuts lose it once
             if now < last && begins < until && *latest < last {
                 (*count, *latest) = (*count + 1, last);
@@ -1394,7 +1425,7 @@ impl<G: Copy> Port<G> {
         self.tx_done(now, out)
     }
 
-    pub fn is_up(&self, now: Time) -> bool {
+    pub(super) fn is_up(&self, now: Time) -> bool {
         now >= self.up_at()
     }
 
@@ -1405,6 +1436,11 @@ impl<G: Copy> Port<G> {
 
     pub fn speed(&self) -> Speed {
         self.tx.profile.link.speed
+    }
+
+    /// what the port sends over
+    pub fn link(&self) -> &Link {
+        &self.tx.profile.link
     }
 
     /// how the queue of `class` is set up. a class that the port does not have panics
@@ -1436,10 +1472,10 @@ impl<G: Copy> Port<G> {
         })
     }
 
-    /// class and bytes of the packet sent last
+    /// class of the packet sent last
     #[inline(always)]
-    pub(super) fn last_sent(&self) -> (u8, u32) {
-        (self.tx.class, self.tx.on_wire.into())
+    pub(super) fn last_class(&self) -> u8 {
+        self.tx.class
     }
 
     /// bytes of the packet that `class` sends next, if it is a FIFO
@@ -1507,17 +1543,8 @@ impl<G: Copy> Port<G> {
         classes & ((1 << last) - 1) | u32::from(beyond) << last
     }
 
-    /// a packet would go on the wire at once
-    pub fn is_idle(&self, now: Time) -> bool {
+    pub(super) fn is_idle(&self, now: Time) -> bool {
         now >= self.tx.free_at && !self.tx.armed
-    }
-
-    /// when all that is queued at `now` has been sent, if nothing is paused and no more comes
-    pub fn clears_at(&self, now: Time) -> Time {
-        let link = &self.tx.profile.link;
-        let packets: usize = self.queues.iter().map(|class| class.packets.len()).sum();
-        let between = u64::from(link.preamble + link.ifg) * packets as u64;
-        self.tx.free_at.max(now) + link.speed.time(self.queued + between)
     }
 
     /// the far end or the program of the switch has paused `class`, or it has no credits
@@ -1613,6 +1640,49 @@ impl<G: Copy> Port<G> {
             bytes: packet.bytes(),
         });
         Admission::Dropped
+    }
+}
+
+/// a port as it is now. what it says of time is in durations, which are the same by every clock
+#[derive(Clone, Copy)]
+pub struct PortView<'a, Shim = ()> {
+    port: &'a Port<Shim>,
+    now: Time,
+}
+
+impl<Shim> std::ops::Deref for PortView<'_, Shim> {
+    type Target = Port<Shim>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Port<Shim> {
+        self.port
+    }
+}
+
+impl<'a, G: Copy> PortView<'a, G> {
+    #[inline(always)]
+    pub(super) fn new(port: &'a Port<G>, now: Time) -> PortView<'a, G> {
+        PortView { port, now }
+    }
+
+    /// the link is up, for what the port sends
+    pub fn is_up(&self) -> bool {
+        self.port.is_up(self.now)
+    }
+
+    /// a packet would go on the wire at once
+    pub fn is_idle(&self) -> bool {
+        self.port.is_idle(self.now)
+    }
+
+    /// how long a packet of `bytes` that came now would stay, until its last bit has left: if all
+    /// that is queued goes ahead of it, nothing is paused and no more comes
+    pub fn sojourn_time(&self, bytes: u32) -> Duration {
+        let (port, link) = (self.port, self.port.link());
+        let packets: usize = port.queues.iter().map(|class| class.packets.len()).sum();
+        let between = u64::from(link.preamble + link.ifg) * packets as u64;
+        let queued = link.speed.time(port.queued + between);
+        port.tx.free_at.max(self.now) - self.now + queued + link.serialization(bytes)
     }
 }
 

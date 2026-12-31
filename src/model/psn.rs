@@ -48,8 +48,19 @@ impl PsnSet {
     }
 
     /// false if it was in the set
+    #[inline(always)]
     pub fn insert(&mut self, psn: impl Into<u64>) -> bool {
         let psn = psn.into();
+        let with = self.first | 1 << (psn % 64);
+        // most fall into the first word, and do not fill it
+        if psn / 64 != self.next / 64 || with == u64::MAX {
+            return self.insert_slow(psn);
+        }
+        self.next = self.next / 64 * 64 + u64::from(with.trailing_ones());
+        std::mem::replace(&mut self.first, with) != with
+    }
+
+    fn insert_slow(&mut self, psn: u64) -> bool {
         if self.has(psn) {
             return false;
         }
@@ -62,13 +73,11 @@ impl PsnSet {
             }
             self.others[above - 1] |= 1 << (psn % 64);
         }
-        if psn == self.next {
-            while self.first == u64::MAX {
-                self.first = self.others.pop_front().unwrap_or(0);
-                self.next = (self.next / 64 + 1) * 64;
-            }
-            self.next = self.next / 64 * 64 + u64::from(self.first.trailing_ones());
+        while self.first == u64::MAX {
+            self.first = self.others.pop_front().unwrap_or(0);
+            self.next = (self.next / 64 + 1) * 64;
         }
+        self.next = self.next / 64 * 64 + u64::from(self.first.trailing_ones());
         true
     }
 

@@ -283,6 +283,7 @@ impl<G: Copy> Port<G> {
                 next += 1;
             }
             // `Transmitter::transmit`
+            noted_last = noted;
             if W::EGRESS {
                 let metadata = EgressMetadata {
                     now: Time::from_ps(now),
@@ -299,7 +300,6 @@ impl<G: Copy> Port<G> {
             let times = (Time::from_ps(now), delay);
             let edge = OutEdge((*number).into());
             out.send(times, edge, &Frame::Packet(packet), Some(headers));
-            noted_last = noted;
             sent += u64::from(noted & 0xffff);
             left += 1;
         }

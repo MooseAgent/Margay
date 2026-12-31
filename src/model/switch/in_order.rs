@@ -5,7 +5,7 @@ use super::asic::Execution;
 use super::due_ports::DuePorts;
 use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch, Timer};
 use crate::kernel::{Duration, Effects, OutEdge, Slot, Store, Time};
-use crate::model::packet::Frame;
+use crate::model::packet::{Control, Frame};
 use crate::model::port::Outage;
 use crate::model::program::{HeadersOf, Program};
 use crate::model::{Input, Loss, Record, Wire};
@@ -79,16 +79,9 @@ impl<H, S: Program<H>> Switch<H, S> {
                             data_plane.link_down(now, port, outage, run);
                         }
                     }
-                    Some((_, Input::LinkSpeed { port, speed })) => {
-                        let ports = &mut data_plane.hardware.ports;
-                        let Some(at) = ports.get_mut(port as usize) else {
-                            continue;
-                        };
-                        if is_whole || !sends(port) {
-                            at.set_inbound_speed(speed);
-                        }
-                        if sends(port) {
-                            at.set_speed(speed);
+                    Some((_, Input::LinkSpeed { port, speed })) if sends(port) => {
+                        if let Some(at) = data_plane.hardware.ports.get_mut(port as usize) {
+                            at.set_speed(now, speed, run);
                         }
                     }
                     _ => {}
@@ -98,10 +91,17 @@ impl<H, S: Program<H>> Switch<H, S> {
                     continue;
                 };
                 let port = delivery.from.0;
+                if let Frame::Control(Control::LinkSpeed { eight_bytes }) = delivery.message
+                    && let Some(at) = data_plane.hardware.ports.get_mut(port as usize)
+                {
+                    at.set_inbound_speed(eight_bytes);
+                    cuts.at_speed(now, at, port);
+                    continue;
+                }
                 if cuts.may_hit(now)
                     && let (Frame::Packet(packet), Some(headers)) =
                         (&delivery.message, delivery.body)
-                    && let Some(at) = ports.get(port as usize)
+                    && let Some(at) = data_plane.hardware.ports.get(port as usize)
                     && cuts.hit(now, at, port, packet.bytes())
                 {
                     out.bodies.take(headers);

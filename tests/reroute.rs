@@ -251,9 +251,9 @@ impl<H> Program<H> for Repair {
     fn link_changed<X: Asic<H, Self>>(&mut self, _: u32, asic: &mut X) {
         let healthy = self.healthy.get_or_insert_with(|| asic.routes().clone());
         let mut routes = healthy.clone();
-        let (to, now) = (SwitchId(1), asic.now());
+        let to = SwitchId(1);
         let ports = routes.next_hops(to).iter().copied();
-        let ports: Vec<u32> = ports.filter(|port| asic.port(*port).is_up(now)).collect();
+        let ports: Vec<u32> = ports.filter(|port| asic.port(*port).is_up()).collect();
         routes.set_next_hops(to, &ports);
         asic.set_routes(routes);
     }
@@ -299,8 +299,7 @@ impl<H> Program<H> for Listener {
     const EVENTS: Events = Events::NONE.link_changed();
 
     fn link_changed<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {
-        let now = asic.now();
-        let is_up = asic.port(port).is_up(now);
+        let is_up = asic.port(port).is_up();
         asic.record(|| (port, is_up));
     }
 }

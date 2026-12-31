@@ -73,7 +73,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             let before = at.queued_in(others);
             let mut own = credits.of_port(port, arrivals);
             let are_few = is_plain && arrivals.len() < MANY && !S::EVENTS.has_egress();
-            let handler = &mut Egress::<H, S>(registers);
+            let handler = &mut Egress::<H, S>(registers, self.credited);
             if are_few && at.run_few(arrivals, until, out, &mut own)
                 || at.run_uncongested(arrivals, until, out, handler, &mut own)
             {
@@ -84,7 +84,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
         }
         let run = CreditedRun::<H, S, R, A> {
-            wire: PortWire::new(port, registers, out),
+            wire: PortWire::new((port, self.credited), registers, out),
             at,
             credits,
             shared,
@@ -153,7 +153,7 @@ impl<H, S: Program<H>, R, A> CreditedRun<'_, H, S, R, A> {
         self.credits.after(now, port, self.at, own);
         let after = self.at.queue_length();
         if after < before {
-            let (class, _) = self.at.last_sent();
+            let class = self.at.last_class();
             self.shared.changed(class, before, after);
             self.shared.released(port, class);
             self.credits.unqueues(now, port, class);
@@ -194,6 +194,9 @@ impl<H, S: Program<H>, R, A> CreditedRun<'_, H, S, R, A> {
                 self.send(now, |at, wire| {
                     at.pause(now, HeldBy::FarEnd, pause, wire);
                 });
+            }
+            (&Frame::Control(Control::LinkSpeed { eight_bytes }), _) => {
+                self.at.set_inbound_speed(eight_bytes);
             }
             (_, Some(headers)) => self.wire.free(headers),
             (_, None) => {}

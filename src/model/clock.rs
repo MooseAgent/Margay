@@ -5,7 +5,7 @@ use super::app::{Application, Host, ReceivedFlow};
 use super::directory::{Destination, Directory, HostId, OcsId, Source};
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Connections, Descriptor, Fields, Packet, SwitchId};
-use super::port::{Admission, Port, Speed};
+use super::port::{Admission, PortView, Speed};
 use super::program::{Asic, Events, HeadersOf, Hop, Program, Signal};
 use super::random::Random;
 use super::routes::Routes;
@@ -453,7 +453,7 @@ impl<H, P: Program<H>, X: Asic<H, Clocked<P>>> Asic<H, P> for ByClock<'_, X> {
         self.node.ports()
     }
 
-    fn port(&mut self, port: u32) -> &Port<P::Shim> {
+    fn port(&mut self, port: u32) -> PortView<'_, P::Shim> {
         self.node.port(port)
     }
 

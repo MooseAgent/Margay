@@ -282,8 +282,7 @@ impl<H: Clone, const INGRESS: bool, const EGRESS: bool> Program<H> for Anything<
     }
 
     fn link_changed<X: Asic<H, Self>>(&mut self, port: u32, asic: &mut X) {
-        let now = asic.now();
-        let is_up = asic.port(port).is_up(now);
+        let is_up = asic.port(port).is_up();
         asic.record(|| [15, port.into(), is_up.into()]);
     }
 

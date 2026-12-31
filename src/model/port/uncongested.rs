@@ -19,7 +19,8 @@ use std::collections::VecDeque;
 /// with more classes in one visit a port goes through its queues
 const MOST: usize = 8;
 
-/// what a program does with each packet as it leaves. it may change its size
+/// what a program does with each packet as it leaves. it may change its size: the queue that it was
+/// in counts what it came with
 pub(in crate::model) trait EgressHandler<G, B> {
     /// it does nothing
     const IS_EMPTY: bool;
@@ -715,14 +716,14 @@ impl<G: Copy> Visit<'_, G> {
         // sends a packet at `now`, and returns how long it takes
         let mut send = |now, at_once, (packet, headers): (&mut Fields<G>, Slot)| {
             let handler = (&mut *handler, &mut store);
+            last = packet.bytes();
             self.egress(
                 (now, at_once),
                 (&mut *packet, headers),
                 &mut backlog,
                 handler,
             );
-            last = packet.bytes();
-            let (takes, delay) = self.wire.of(last);
+            let (takes, delay) = self.wire.of(packet.bytes());
             free_at.set(now + takes);
             delay
         };
@@ -899,11 +900,10 @@ impl<G: Copy> Visit<'_, G> {
                         &mut backlog,
                         handler,
                     );
-                    last.0 = packet.bytes();
                 }
-                let sent = (classes[at], last.0);
+                let sent = (classes[at], packet.bytes());
                 let sets = credits.sends(self.base + now, sent, came, self.wire);
-                let (takes, delay) = self.wire.of(last.0);
+                let (takes, delay) = self.wire.of(packet.bytes());
                 free_at = now + sets + takes;
                 let now = Time::from_ps(self.base + now);
                 let delay = delay + Duration::from_ps(sets);

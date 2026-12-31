@@ -1450,7 +1450,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 let (from, minimum) = ((switch, number), link.delay + least);
                 edges.push((near, Direction { from, minimum }));
                 let random = Random::new(self.seed, unit as u32, number);
-                let profile = Profile::new(link, queues);
+                let profile = Profile::new(link, queues).taking(least);
                 let profile = match (far, head) {
                     (_, Some(bytes)) => profile.cut_through(bytes),
                     (CableEnd::Host(_), _) => profile.facing_host(),

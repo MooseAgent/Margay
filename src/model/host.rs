@@ -494,9 +494,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             Input::App(input) => self.start(now, input, out),
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
             Input::LinkSpeed { port, speed } if port < self.link.ports.all().len() as u32 => {
-                let port = &mut self.link.ports[port].port;
-                port.set_speed(speed);
-                port.set_inbound_speed(speed);
+                self.link.ports[port].port.set_speed(now, speed, out);
             }
             _ => {}
         }
@@ -600,6 +598,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             let until = until.into();
             return self.link_down(now, port, Outage::Disabled { until, packets }, out);
         }
+        if let Frame::Control(Control::LinkSpeed { eight_bytes }) = delivery.message {
+            let LinkLayer { cuts, ports, .. } = &mut self.link;
+            let at = &mut ports[port].port;
+            at.set_inbound_speed(eight_bytes);
+            if let Some(cuts) = cuts {
+                cuts.at_speed(now, at, port);
+            }
+            return;
+        }
         let (_, mut host) = self.parts(now, out);
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
@@ -615,7 +622,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             Frame::Control(Control::Credits(update, counts)) => {
                 host.nic.credits(port, update, counts, host.transport);
             }
-            Frame::Control(Control::Connect(_) | Control::LossOfSignal { .. })
+            Frame::Control(
+                Control::Connect(_) | Control::LossOfSignal { .. } | Control::LinkSpeed { .. },
+            )
             | Frame::Packet(_) => {}
         }
         if let Some(headers) = delivery.body {

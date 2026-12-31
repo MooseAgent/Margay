@@ -13,7 +13,8 @@ use crate::model::routes::Routes;
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-/// all packets go by it on their way into the queues of a switch, those that the switch makes too
+/// all packets go by it on their way into the queues of a switch, those that the switch makes too.
+/// what `EVENTS` does not name is not called
 pub trait TrafficManager<H>: Clone + Send {
     type Timer: Hash + Clone + Send;
     /// what `egress` keeps of each port, as `Program::Registers`
@@ -327,7 +328,19 @@ where
             threshold,
             managed: PhantomData,
         };
-        self.manager.enqueue(port, packet, queues)
+        match M::EVENTS.has_ingress() {
+            true => self.manager.enqueue(port, packet, queues),
+            false => queues.enqueue(port, packet, u64::MAX),
+        }
+    }
+
+    #[inline(always)]
+    fn send(&mut self, port: u32, packet: Descriptor<P::Shim>) {
+        if M::EVENTS.has_ingress() {
+            self.enqueue(port, packet, u64::MAX);
+        } else {
+            self.asic.send(port, packet);
+        }
     }
 
     #[inline(always)]

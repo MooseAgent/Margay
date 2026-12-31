@@ -4,7 +4,7 @@ This page shows how to build a network, give it traffic, run it, and add a proto
 
 ## Networks
 
-A `Network` is a list of switches, hosts and links. `LeafSpine` and `FatTree` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
+A `Network` is a list of switches, hosts and links. `LeafSpine`, `FatTree` and `Torus` describe the common topologies, and their `build` adds one to a network. `LeafSpine` can have several planes, with a port of every host on each. On a torus the program `DimensionOrder` takes a packet around the rings of one dimension after the other, with 2 virtual channels against deadlock. `Topology::read` reads the topology files of HPCC's ns-3 and of ASTRA-sim. For anything else, add the parts one by one:
 
 ```rust
 let tor = network.switch(Duration::from_ns(250));
@@ -124,6 +124,8 @@ graph.requires(sent, computed);
 let received = graph.receive(previous, tag);
 ```
 
+Where several messages from one host have the same tag, the first that is sent goes to the receive that starts first, as in MPI.
+
 `OperationGraph::read_goal` reads such graphs from [GOAL](https://doi.org/10.1109/ICPP.2009.70), the format in which ATLAHS and LogGOPSim have collectives, AI training and MPI programs.
 
 Hosts can run different applications. In a network of `Either<RingAllReduce, ()>`, the members of a ring have `Either::First(ring)`, and hosts with other flows `Either::Second(())`.
@@ -213,7 +215,7 @@ Simulators differ in what they count. margay uses these definitions.
 | Queue size | bytes, including the packet on the wire until its last bit has left |
 | ECN marking | never up to Kmin, always above Kmax, and in between with a probability that rises to Pmax. By the queue at enqueue as in DCTCP, or at dequeue as in Ultra Ethernet |
 | Entropy value (EV) | the packet field that ECMP hashes together with the addresses. With source routing it is the number of a path |
-| TTL | 64 at the sending host. Each switch takes 1 off and drops the packet if that leaves 0, so a forwarding loop ends |
+| TTL | 64 at the sending host, and 127 with the open-loop transport. Each switch takes 1 off and drops the packet if that leaves 0, so a forwarding loop ends |
 | Plane | one of several parallel fabrics that share only the hosts |
 
 ## Compatibility

@@ -80,6 +80,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [GOAL schedules](atlahs-2025/README.md), as in ATLAHS, SC 2025 | LogGOPSim, 17 collectives and 2,000 random schedules | every rank ends at the same ns |
+| [Swing](swing-2024/README.md), NSDI 2024 | the authors' published output of SST, tori of 64 to 4,096 hosts | goodput of all-reduces of 32 B to 512 MiB within 2% to 3% on average. Swing gains up to 3.2x over other algorithms on 128x8, and 3.1x in SST |
 
 ## TCP
 

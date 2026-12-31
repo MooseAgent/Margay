@@ -19,17 +19,17 @@ The table lists what margay models.
 | --- | --- |
 | Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, EQDS, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, NegotiaToR, and any two of them at one host |
 | TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS, FlowBender, PLB, Protective ReRoute |
-| Switches | ECMP, WCMP, source routing, packet spraying, routes that change during a run, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
+| Switches | ECMP, WCMP, source routing, dimension order, packet spraying, routes that change during a run, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
 | Switch programs | CONGA, LetFlow, DRILL, ConWeave, BFC, InfiniFlow, LinkGuardian, Bolt, CSIG, and with any of them ABM, the buffer model of SONiC, Reverie or in-band telemetry |
 | Optical circuit switches | rotor schedules, multi-hop paths in time (UCMP), demand-aware circuits, circuits between NICs, tunable lasers (AWGR), reconfiguration and lock time |
-| Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
+| Topologies | leaf-spine, fat tree, torus, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
 | Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, GOAL schedules as ATLAHS and LogGOPSim replay them, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
 
 margay is early: interfaces can change until 0.1.0. [limits.md](https://github.com/BTreeMap/Margay/blob/main/docs/limits.md) lists what is not modeled.
 
 ## Validation
 
-We have reproduced results of [46 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [47 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 

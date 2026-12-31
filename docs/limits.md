@@ -10,6 +10,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.
 - `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
 - Homa and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
+- RotorLB and NegotiaToR count the bytes of a flow that arrive, and the open-loop transport forgets a flow that is complete. So if a program copies packets on the way, copies count as other packets with the first 2, and with the third a copy of every packet of a flow completes it again.
 
 ## Switches
 
@@ -22,7 +23,8 @@ This page lists what margay leaves out, within each section by how much we expec
 - ABM manages the buffer of classes without PFC only. The buffer model of SONiC and Reverie have both.
 - CONGA, LetFlow, DRILL, BFC and CSIG cannot be used in a network whose applications send messages to each other. `Forwarding` can.
 - BFC and the buffer model of SONiC and Reverie need FIFO queues.
-- Credit-based flow control: the 8 bytes of a CF_Update take their time from a packet that the port sends 1 to 4 RTTs of the link later, and not from the packet that they go through. The throughput is right, but a packet can leave up to 2% of an RTT of its link early.
+- Credit-based flow control: the 8 bytes of a CF_Update take their time from a packet that the port sends 1 to 4 RTTs of the link later, and not from the packet that they go through. The throughput is right, but a packet can leave up to 2% of an RTT of its link early. If the link is idle in between, they take nothing.
+- With credits a program cannot change the class of a packet at egress. If it makes a packet longer there, the port may send it with fewer credits than it takes, and makes up for them before the next one.
 - InfiniFlow: hosts take no part, so each needs a NIC, which is a switch with 2 ports. The credits of a packet that a link loses do not come back.
 - BFC, InfiniFlow, LetFlow, CONGA and ConWeave tell flows apart by their entropy values, so they are refused together with source routing, which uses these up on the way.
 
@@ -68,5 +70,5 @@ This page lists what margay leaves out, within each section by how much we expec
 
 - A network has at most 65,535 switches with 65,535 ports each, or 32,768 ports with credit-based flow control. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes.
 - The largest network we have run is a fat tree with 101,306 hosts and 6,845 switches, with Ultra Ethernet and 1 flow per host. The other transports have run with up to 1,024 hosts.
-- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, the open-loop transport 93, and the others nothing.
+- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, and the others nothing.
 - If switches share a buffer, use PFC, get new routes or run a program with more than `egress`, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

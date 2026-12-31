@@ -495,11 +495,11 @@ from 1000 kB: 515 of 515 flows, FCT median 917.0 us, mean 1358.0, 99th percentil
 from 15000 kB: 12 of 34 flows, FCT median 8068.6 us, mean 7756.2, 99th percentile 9480.4
 bandwidth efficiency 0.479, 2.38% of packets diverted, 3.09% rerouted, 87089 trimmed, 0 dropped, 29399150 events
 $ ucmp_2024 ms=1 drain=10 transport=dctcp sizes=known
-from 0 kB: 1033 of 1033 flows, FCT median 12.1 us, mean 34.9, 99th percentile 114.3
-from 100 kB: 279 of 279 flows, FCT median 73.4 us, mean 142.1, 99th percentile 472.3
-from 1000 kB: 510 of 515 flows, FCT median 1555.0 us, mean 2193.5, 99th percentile 7998.4
-from 15000 kB: 1 of 34 flows, FCT median 8986.8 us, mean 8986.8, 99th percentile 8986.8
-bandwidth efficiency 0.629, 3.24% of packets diverted, 2.04% rerouted, 0 trimmed, 30781 dropped, 22246434 events
+from 0 kB: 1033 of 1033 flows, FCT median 13.0 us, mean 24.3, 99th percentile 119.9
+from 100 kB: 279 of 279 flows, FCT median 78.4 us, mean 124.3, 99th percentile 595.0
+from 1000 kB: 513 of 515 flows, FCT median 1425.1 us, mean 1970.3, 99th percentile 7827.3
+from 15000 kB: 1 of 34 flows, FCT median 8988.1 us, mean 8988.1, 99th percentile 8988.1
+bandwidth efficiency 0.597, 5.67% of packets diverted, 2.80% rerouted, 0 trimmed, 2546 dropped, 23287228 events
 $ reverie_2024 tcp=60 ms=2 write=flows.txt
 179 pauses, 716 packets dropped, 3 timeouts of TCP
 99th percentile in the buffer of a leaf: 1597 kB of RDMA, 316 kB of TCP
@@ -523,3 +523,18 @@ TCP, from 1 MB              34    1.48    1.82    5.45
 $ printf 'num_ranks 2\nrank 0 {\nl1: calc 1000\nl2: send 8b to 1 tag 0\nl2 requires l1\n}\nrank 1 {\nl1: recv 8b from 0 tag 0\nl2: calc 500\nl2 requires l1\n}\n' >two.goal; atlahs_2025 two.goal
 Host 0: 2500
 Host 1: 7000
+$ swing_2024 8x8 swing bytes=32,32768 variant=latency
+32 bytes: 7.113 us, 0.04 Gb/s
+32768 bytes: 8.065 us, 32.50 Gb/s
+$ swing_2024 8x8 swing bytes=524288,8388608
+524288 bytes: 19.325 us, 217.04 Gb/s
+8388608 bytes: 102.250 us, 656.32 Gb/s
+$ swing_2024 8x8 swing bytes=8388608 channels=1
+8388608 bytes: 101.363 us, 662.07 Gb/s
+$ for algorithm in doubling mirrored bucket rings; do swing_2024 8x8 $algorithm bytes=524288; done
+524288 bytes: 39.368 us, 106.54 Gb/s
+524288 bytes: 22.812 us, 183.87 Gb/s
+524288 bytes: 30.648 us, 136.86 Gb/s
+524288 bytes: 119.851 us, 35.00 Gb/s
+$ swing_2024 4x4x4 bucket bytes=524288
+524288 bytes: 19.886 us, 210.91 Gb/s

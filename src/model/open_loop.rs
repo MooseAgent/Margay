@@ -43,7 +43,7 @@ pub struct OpenLoop {
     /// places there that no flow has
     free: Vec<u32>,
     /// flow and place of the packet before: the next is often of the same
-    latest: Option<((HostId, u32), u32)>,
+    latest: (u64, u32),
     completed: u64,
 }
 
@@ -112,6 +112,14 @@ pub struct Completion {
     pub fct: Duration,
 }
 
+/// a flow in one number. no host has the number of `NO_FLOW`
+#[inline(always)]
+fn key((src, flow): (HostId, u32)) -> u64 {
+    u64::from(src.0) << 32 | u64::from(flow)
+}
+
+const NO_FLOW: u64 = u64::MAX;
+
 impl OpenLoop {
     pub fn new(config: Config) -> OpenLoop {
         assert!(config.mss > 0, "a full packet has payload");
@@ -128,7 +136,7 @@ impl OpenLoop {
             places: BTreeMap::new(),
             arrived: Vec::new(),
             free: Vec::new(),
-            latest: None,
+            latest: (NO_FLOW, 0),
             completed: 0,
         }
     }
@@ -150,10 +158,8 @@ impl OpenLoop {
 
     #[inline(always)]
     fn place(&mut self, flow: (HostId, u32)) -> usize {
-        if let Some((latest, place)) = self.latest
-            && latest == flow
-        {
-            return place as usize;
+        if self.latest.0 == key(flow) {
+            return self.latest.1 as usize;
         }
         let place = *self.places.entry(flow).or_insert_with(|| {
             self.free.pop().unwrap_or_else(|| {
@@ -161,7 +167,7 @@ impl OpenLoop {
                 self.arrived.len() as u32 - 1
             })
         });
-        self.latest = Some((flow, place));
+        self.latest = (key(flow), place);
         place as usize
     }
 
@@ -169,7 +175,7 @@ impl OpenLoop {
         if let Some(place) = self.places.remove(&flow) {
             self.arrived[place as usize] = Arrived::default();
             self.free.push(place);
-            self.latest = None;
+            self.latest = (NO_FLOW, 0);
         }
     }
 

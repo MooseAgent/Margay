@@ -269,22 +269,29 @@ impl Credits {
         }
     }
 
-    /// what `classes`, a bit each, have used at port `at` or have to send has changed. holds
-    /// those whose next packet has no credits, and lets the others go
+    /// what `class` has used at port `at` or has to send has changed. holds each class whose next
+    /// packet has no credits, and lets the others go
     #[inline(always)]
-    fn review<G: Copy>(&mut self, at: u32, classes: u32, port: &mut Port<G>) {
-        let classes = match self.costs.cbfc.limit {
-            CreditLimit::PerClass(_) => classes & self.costs.cbfc.classes,
-            CreditLimit::Port(_) => self.costs.cbfc.classes,
-        };
-        for class in ones(classes.into()).map(|class| class as u8) {
-            if let Some(bytes) = port.next_bytes(class) {
-                let credits = self.costs.of(class, bytes);
-                let suffice = self.links[at as usize].suffice(class, credits);
-                port.hold(HeldBy::Credits, class, !suffice);
+    fn review<G: Copy>(&mut self, at: u32, class: u8, port: &mut Port<G>) {
+        match self.costs.cbfc.limit {
+            CreditLimit::PerClass(_) if !self.costs.cbfc.is_lossless(class) => {}
+            CreditLimit::PerClass(_) => self.review_class(at, class, port),
+            CreditLimit::Port(_) => {
+                for class in ones(self.costs.cbfc.classes.into()) {
+                    self.review_class(at, class as u8, port);
+                }
             }
         }
         port.disarm();
+    }
+
+    #[inline(always)]
+    fn review_class<G: Copy>(&mut self, at: u32, class: u8, port: &mut Port<G>) {
+        if let Some(bytes) = port.next_bytes(class) {
+            let credits = self.costs.of(class, bytes);
+            let suffice = self.links[at as usize].suffice(class, credits);
+            port.hold(HeldBy::Credits, class, !suffice);
+        }
     }
 
     /// port `at` may begin to send a packet. `after` follows
@@ -350,7 +357,7 @@ impl Credits {
         link.spends(class, self.costs.of(class, bytes));
         link.heads.push((now, port.past_head(bytes, AHEAD)));
         self.waiting.insert(at);
-        self.review(at, 1 << class, port);
+        self.review(at, class, port);
     }
 
     /// a CF_Update has come to port `at`. whether `Port::resume` is to follow: a class was held
@@ -365,8 +372,11 @@ impl Credits {
         self.links[at as usize].learns_all(counts);
         let holds = port.holds(self.costs.cbfc.classes);
         if holds {
-            let classes = counts.classes.map(|class| 1 << class);
-            self.review(at, classes[0] | classes[1], port);
+            let [one, other] = counts.classes;
+            self.review(at, one, port);
+            if other != one {
+                self.review(at, other, port);
+            }
         }
         holds
     }

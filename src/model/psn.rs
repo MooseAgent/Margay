@@ -70,15 +70,13 @@ impl PsnSet {
     #[inline(always)]
     pub fn insert(&mut self, psn: impl Into<u64>) -> bool {
         let psn = psn.into();
-        let above = psn.wrapping_sub(self.base);
-        let ring = match self.far.is_empty() {
-            true => &mut self.near[..],
-            false => &mut self.far[..],
+        let (at, above) = ((psn / 64) as usize, psn.wrapping_sub(self.base));
+        let last = self.far.len().wrapping_sub(1);
+        let word = match self.far.get_mut(at & last) {
+            None if above < 128 => &mut self.near[at % 2],
+            Some(word) if above / 64 <= last as u64 => word,
+            _ => return self.insert_outside(psn),
         };
-        if above >= 64 * ring.len() as u64 {
-            return self.insert_outside(psn);
-        }
-        let word = &mut ring[(psn / 64) as usize & (ring.len() - 1)];
         let (before, bit) = (*word, 1 << (psn % 64));
         *word = before | bit;
         // the other words wait for the first

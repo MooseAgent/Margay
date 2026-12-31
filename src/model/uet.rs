@@ -19,7 +19,7 @@ pub use spray::Spraying;
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, ports_to};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::peers::Peers;
 use super::psn::{PsnSet, nearest};
@@ -288,8 +288,10 @@ struct Sender {
 
 #[derive(Clone)]
 struct Plane {
-    /// where the receiver attaches
+    /// where the receiver attaches. if it does not, there are no EVs
     to: Address,
+    /// the number of its port there, if it has one
+    there: Option<u32>,
     paths: Paths,
 }
 
@@ -363,18 +365,29 @@ fn control(
 
 impl Sender {
     fn new<N: Nic<Uet>>(dst: HostId, config: &Config, random: &mut Random, nic: &N) -> Sender {
-        let directory = nic.directory();
+        let (directory, leads) = (nic.directory(), ports_to(nic, dst));
         let plane = |port| {
-            let to = directory.address(dst, port)?;
-            let count = directory.paths(nic.address(port), to);
+            let to = nic.remote_address(port, dst);
+            let count = to.map_or(0, |to| directory.paths(nic.address(port), to));
             let routes = (directory.multipath(), count);
-            let leads = directory.ports(nic.host(), dst).any(|leads| leads == port);
-            let evs = if leads { config.evs } else { 0 };
-            let paths = Paths::new(config.spraying, evs, routes, random);
-            Some(Plane { to, paths })
+            let evs = match leads.contains(&port) {
+                true => config.evs,
+                false => 0,
+            };
+            let mut addresses = directory.addresses(dst).iter();
+            Plane {
+                to: to.unwrap_or(Address::LINK),
+                there: (addresses.position(|at| Some(*at) == to)).map(|port| port as u32),
+                paths: Paths::new(config.spraying, evs, routes, random),
+            }
         };
-        let planes: Box<[Plane]> = (0..nic.ports()).map_while(plane).collect();
-        assert!(!planes.is_empty(), "no host {} to send to", dst.0);
+        let planes: Box<[Plane]> = (0..nic.ports()).map(plane).collect();
+        assert!(
+            !leads.is_empty(),
+            "a flow from host {} to host {}, which share no network",
+            nic.host().0,
+            dst.0
+        );
         Sender {
             dst,
             flows: VecDeque::new(),
@@ -451,6 +464,17 @@ impl Sender {
         fresh
     }
 
+    /// a bit per plane from `down`, a bit for each port of the receiver
+    fn planes_down(&self, down: u16) -> u16 {
+        if down == 0 {
+            return 0;
+        }
+        let planes = (0..).zip(&self.planes);
+        let is_down = |plane: &Plane| plane.there.is_some_and(|there| down & bit(there) != 0);
+        let down = planes.filter(|(_, plane)| is_down(plane));
+        down.fold(0, |bits, (port, _)| bits | bit(port))
+    }
+
     /// may send on plane `port`: its link is up at both ends, and an EV is left there
     fn uses(&self, port: u32, down: u16) -> bool {
         let plane = self.planes.get(port as usize);
@@ -466,7 +490,7 @@ impl Sender {
         nic: &mut N,
     ) {
         let now = nic.now();
-        let Plane { to, paths } = &mut self.planes[port as usize];
+        let Plane { to, paths, .. } = &mut self.planes[port as usize];
         let (dst, (ev, entropy)) = (*to, paths.next(random));
         let path = Path {
             port: port as u8,
@@ -750,7 +774,7 @@ impl Sender {
         if let Some(credit_target) = self.ccc.ask(config, nic.now(), rto, busy)
             && let Some(port) = (0..self.planes.len() as u32).find(|port| self.uses(*port, down))
         {
-            let Plane { to, paths } = &mut self.planes[port as usize];
+            let Plane { to, paths, .. } = &mut self.planes[port as usize];
             let (_, entropy) = paths.next(random);
             let request = CreditRequest {
                 src: nic.host(),
@@ -874,8 +898,8 @@ impl Uet {
         let (port, dst) = if up(&port) {
             (port, to)
         } else {
-            let mut others = nic.directory().ports(nic.host(), peer).filter(up);
-            let other = |port| Some((port, nic.directory().address(peer, port)?));
+            let mut others = ports_to(nic, peer).into_iter().filter(up);
+            let other = |port| Some((port, nic.remote_address(port, peer)?));
             match others.find_map(other) {
                 Some(other) => other,
                 None => return,
@@ -942,7 +966,8 @@ impl Uet {
         let mut newly_rcvd_bytes = 0;
         if let Some(more) = since(ack.rcvd_bytes, sender.rcvd_bytes) {
             newly_rcvd_bytes = u64::from(more) << 8;
-            (sender.rcvd_bytes, sender.peer_down) = (ack.rcvd_bytes, ack.down);
+            sender.rcvd_bytes = ack.rcvd_bytes;
+            sender.peer_down = sender.planes_down(ack.down);
         }
         match (p, m) {
             (true, _) => sender.paths(path).passed(path.ev),
@@ -1180,6 +1205,8 @@ impl Transport for Uet {
     type Header = Header;
     type Timer = Timer;
     type Record = Completion;
+
+    const USES_ALL_PORTS: bool = true;
 
     fn share(&mut self, other: &Uet) {
         if self.config == other.config {

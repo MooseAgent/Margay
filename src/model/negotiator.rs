@@ -480,6 +480,8 @@ impl Transport for Negotiator {
     type Timer = Timer;
     type Record = Completion;
 
+    const USES_ALL_PORTS: bool = true;
+
     fn start<N: Nic<Negotiator>>(&mut self, flow: Flow, nic: &mut N) {
         let now = nic.now();
         self.backlogs[flow.dst.0 as usize].add(&flow, now, self.config.demotion);

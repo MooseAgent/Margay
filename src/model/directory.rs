@@ -74,7 +74,8 @@ pub struct Directory {
     /// addresses of host `h`, by port: `addresses[first[h]..first[h + 1]]`
     first: Vec<u32>,
     addresses: Vec<Address>,
-    /// host at port `p` of switch `s`, `u32::MAX` for none: `hosts[ports[s] + p]`
+    /// host at port `p` of switch `s`, `u32::MAX` for none: `hosts[ports[s] + p]`. a host on an
+    /// optical circuit switch is at the one port of a number after those of the switches
     ports: Vec<u32>,
     hosts: Vec<u32>,
     /// per switch: its number among the switches hosts attach to, `u32::MAX` for none
@@ -94,7 +95,7 @@ pub struct Directory {
 pub(super) struct Wiring {
     /// by switch and port: the switch at the far end, over a circuit too
     pub neighbors: Vec<Vec<Option<u32>>>,
-    /// by switch: the network it is part of
+    /// by switch, or such a number: the network it is part of
     pub planes: Vec<u32>,
     /// by switch, once asked for: how many hops each switch is from there
     hops: Vec<OnceLock<Vec<u32>>>,
@@ -145,9 +146,14 @@ impl Directory {
         }
         for (host, addresses) in (0..).zip(hosts) {
             for address in addresses {
+                let Some(edge) = directory.edge.get_mut(address.switch().0 as usize) else {
+                    // these come in order
+                    directory.ports.push(directory.hosts.len() as u32);
+                    directory.hosts.push(host);
+                    continue;
+                };
                 let at = directory.ports[address.switch().0 as usize] + address.port();
                 directory.hosts[at as usize] = host;
-                let edge = &mut directory.edge[address.switch().0 as usize];
                 if *edge == u32::MAX {
                     *edge = directory.edges;
                     directory.edges += 1;
@@ -168,15 +174,29 @@ impl Directory {
         }
     }
 
-    /// the port of `from` that leads to `to`, and where that attaches
+    /// the port of `from` that leads to `to`, and where that attaches. one at a switch if there is
+    /// such a port, as a circuit may lead elsewhere
     pub(super) fn port_to(&self, from: HostId, to: DeviceId) -> Option<(u32, Address)> {
-        let mut ports = (0..).zip(self.addresses(from));
-        ports.find_map(|(port, here)| Some((port, self.attachment(here.switch(), to)?)))
+        let ways = || {
+            let ports = (0..).zip(self.addresses(from));
+            ports.filter_map(|(port, here)| {
+                let there = self.attachment(here.switch(), to)?;
+                Some((here.switch(), (port, there)))
+            })
+        };
+        let is_switch = |switch: SwitchId| (switch.0 as usize) < self.edge.len();
+        let way = ways().find(|(switch, _)| is_switch(*switch));
+        way.or_else(|| ways().next()).map(|(_, way)| way)
+    }
+
+    /// the network that a switch is part of
+    fn plane(&self, switch: SwitchId) -> Option<u32> {
+        self.wiring.planes.get(switch.0 as usize).copied()
     }
 
     /// where `to` attaches on the network that switch `here` is part of
     pub(super) fn attachment(&self, here: SwitchId, to: DeviceId) -> Option<Address> {
-        let plane = |switch: SwitchId| self.wiring.planes.get(switch.0 as usize);
+        let plane = |switch| self.plane(switch);
         let there = match to {
             DeviceId::Host(host) => self.addresses(host),
             DeviceId::Switch(switch) => {
@@ -238,18 +258,32 @@ impl Directory {
         self.addresses(host).get(port as usize).copied()
     }
 
-    /// the ports of `from` that lead to `to`, where hosts have one port in a fabric of their
-    /// rack alone and another in that of all. every port both have, if no path is known, as
-    /// over circuits
+    /// where `to` attaches on the network that `here` is on, if it does. if both hosts have several
+    /// ports there, the first leads to the first, and so on
+    pub fn remote_address(&self, here: Address, to: HostId) -> Option<Address> {
+        let plane = self.plane(here.switch())?;
+        let ports = |host| {
+            let addresses = self.addresses(host).iter();
+            addresses.filter(|address| self.plane(address.switch()) == Some(plane))
+        };
+        let count = ports(to).count();
+        let own = self.host(here).into_iter().flat_map(ports);
+        let place = own.take_while(|address| **address != here).count();
+        ports(to).nth(place.checked_rem(count)?).copied()
+    }
+
+    /// the ports of `from` that lead to `to`: those with a path between switches if there are
+    /// any, and else those on the same network, as over circuits
     pub fn ports(&self, from: HostId, to: HostId) -> impl Iterator<Item = u32> {
         let leads = move || {
-            let ends = self.addresses(from).iter().zip(self.addresses(to));
-            ends.map(|(a, b)| self.paths(*a, *b) > 0)
+            let here = (0..).zip(self.addresses(from));
+            here.filter_map(move |(port, here)| {
+                let there = self.remote_address(*here, to)?;
+                Some((port, self.paths(*here, there) > 0))
+            })
         };
-        let known = leads().any(|leads| leads);
-        let ports = (0..)
-            .zip(leads())
-            .filter(move |(_, leads)| *leads || !known);
+        let known = leads().any(|(_, leads)| leads);
+        let ports = leads().filter(move |(_, leads)| *leads || !known);
         ports.map(|(port, _)| port)
     }
 
@@ -330,9 +364,11 @@ mod tests {
         let ports = |directory: &Directory, from, to| -> Vec<u32> {
             directory.ports(HostId(from), HostId(to)).collect()
         };
-        let mut directory = Directory::new(&hosts(2), &[2, 2, 4], Multipath::Ecmp);
+        let directory = Directory::new(&hosts(2), &[2, 2, 4], Multipath::Ecmp);
+        let mut directory = directory.wired(Wiring::new(Vec::new(), vec![0, 1, 2]), Vec::new());
         // no path is known yet
-        assert_eq!(ports(&directory, 0, 2), [0, 1]);
+        assert_eq!(ports(&directory, 0, 1), [0, 1]);
+        assert_eq!(ports(&directory, 0, 2), [1]);
         directory.set_paths(0, &[1, 0, 0]);
         directory.set_paths(1, &[0, 1, 0]);
         directory.set_paths(2, &[0, 0, 1]);

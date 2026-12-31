@@ -7,7 +7,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, VecDeque};
@@ -166,9 +166,9 @@ impl OpenLoop {
             if self.busy & (1 << port) != 0 {
                 return;
             }
-            let dst = match port {
-                0 => first,
-                port => resolve(flow.dst, port, nic),
+            let dst = match port == ports.trailing_zeros() {
+                true => first,
+                false => resolve(nic, port, flow.dst),
             };
             let Config {
                 mss, header, class, ..
@@ -214,27 +214,23 @@ impl OpenLoop {
     }
 }
 
-fn resolve<N: Nic<OpenLoop>>(host: HostId, port: u32, nic: &N) -> Address {
-    (nic.directory().address(host, port))
-        .unwrap_or_else(|| panic!("a flow to host {}, which has no port {port}", host.0))
-}
-
 impl Transport for OpenLoop {
     type Header = Header;
     type Timer = ();
     type Record = Completion;
 
     const FLOW_CLASSES: bool = true;
+    const FLOW_PORTS: bool = true;
+    const USES_ALL_PORTS: bool = true;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");
-        let first = resolve(flow.dst, 0, nic);
-        let ports = match nic.ports() {
-            1 => 1,
-            _ => {
-                (nic.directory().ports(nic.host(), flow.dst)).fold(0, |bits, port| bits | 1 << port)
-            }
+        let ports: u64 = match (nic.ports(), flow.port) {
+            (1, _) => 1,
+            (_, Some(_)) => 1 << port_of(&flow, nic),
+            _ => (ports_to(nic, flow.dst).iter()).fold(0, |bits, port| bits | 1 << port),
         };
+        let first = resolve(nic, ports.trailing_zeros().min(nic.ports() - 1), flow.dst);
         self.waiting.push_back(Waiting {
             flow,
             packets: flow.packets(self.config.mss),

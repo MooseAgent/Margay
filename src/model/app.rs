@@ -46,12 +46,18 @@ pub trait Application<M = Infallible>: Sized {
     fn received<H: Host<Self, M>>(&mut self, _arrival: ReceivedFlow, _host: &mut H) {}
     /// a message for this host, which the transport has passed on
     fn message<H: Host<Self, M>>(&mut self, _from: Source, _message: M, _host: &mut H) {}
+    /// an outage of the link of `port` has begun, during another perhaps, or the link is up again:
+    /// `Host::is_up` says which. so a host on an optical circuit switch hears of its circuits, if
+    /// loss of signal is detected there
+    fn link_changed<H: Host<Self, M>>(&mut self, _port: u32, _host: &mut H) {}
 }
 
 /// a host as its application sees it: what the application may do during one call
 pub trait Host<A: Application<M>, M = Infallible> {
     fn now(&self) -> Time;
     fn id(&self) -> HostId;
+    /// the link of `port` is up, for what the host sends
+    fn is_up(&self, port: u32) -> bool;
     /// hands `flow` to the transport
     fn start(&mut self, flow: Flow);
     /// a packet of `bytes` with `message`. it can be lost, and nothing sends it again
@@ -230,6 +236,9 @@ mod tests {
         }
         fn id(&self) -> HostId {
             unreachable!("a member knows its neighbors alone")
+        }
+        fn is_up(&self, _: u32) -> bool {
+            true
         }
         fn start(&mut self, flow: Flow) {
             self.flows.push(flow.id);

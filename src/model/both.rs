@@ -175,6 +175,8 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
 
     const SYMMETRIC_ROUTING: bool = A::SYMMETRIC_ROUTING || B::SYMMETRIC_ROUTING;
     const FLOW_CLASSES: bool = A::FLOW_CLASSES || B::FLOW_CLASSES;
+    const FLOW_PORTS: bool = A::FLOW_PORTS || B::FLOW_PORTS;
+    const USES_ALL_PORTS: bool = A::USES_ALL_PORTS && B::USES_ALL_PORTS;
 
     fn share(&mut self, other: &Self) {
         self.first.transport.share(&other.first.transport);

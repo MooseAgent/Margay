@@ -11,7 +11,7 @@ use super::{Flags, Rank, Receiver, Tcp, Tdn};
 use crate::kernel::{Duration, Time};
 use crate::model::app::ReceivedFlow;
 use crate::model::directory::{Directory, HostId};
-use crate::model::host::{Flow, Nic, Transport};
+use crate::model::host::{Flow, Nic, Transport, ports_to, resolve};
 use crate::model::packet::{Address, Ecn, Packet};
 use crate::model::port::Admission;
 use crate::model::program::Signal;
@@ -521,15 +521,15 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     type Record = Record;
 
     const FLOW_CLASSES: bool = true;
+    const USES_ALL_PORTS: bool = true;
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));
-        let ports: Vec<u32> = nic.directory().ports(nic.host(), flow.dst).collect();
+        let ports = ports_to(nic, flow.dst);
         let lane = |subflow: u32| {
             let port = ports.get(subflow as usize % ports.len().max(1));
-            let to = port.and_then(|port| nic.directory().address(flow.dst, *port));
-            let (port, dst) = (port.zip(to))
-                .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+            let port = port.copied().unwrap_or(0);
+            let dst = resolve(nic, port, flow.dst);
             // it gets its data piece by piece
             let nothing = Flow { size: 0, ..flow };
             let congestion = self.congestion.clone();
@@ -538,7 +538,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                 pieces: VecDeque::new(),
                 first: 0,
                 fresh: 0,
-                port: *port,
+                port,
                 entropy: (self.config.entropy)(flow.id, subflow as u8),
             }
         };

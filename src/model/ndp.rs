@@ -6,7 +6,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet, Trim};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -280,8 +280,7 @@ impl Transport for Ndp {
 
     /// its packets take every shortest path to `flow.dst` in turn
     fn start<N: Nic<Ndp>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let paths = nic.directory().paths(nic.address(0), dst);
         let packets = flow.packets(self.config.mss);
         let mut sender = Sender {

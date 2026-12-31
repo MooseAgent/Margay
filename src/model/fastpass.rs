@@ -9,7 +9,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
@@ -221,7 +221,7 @@ impl Fastpass {
             flow: flow.id,
             timeslots,
         };
-        let to = address(arbiter, nic);
+        let to = resolve(nic, 0, arbiter);
         self.packet(to, 0, request, nic);
     }
 
@@ -254,10 +254,6 @@ impl Fastpass {
     }
 }
 
-fn address<N: Nic<Fastpass>>(host: HostId, nic: &N) -> Address {
-    (nic.directory().address(host, 0)).unwrap_or_else(|| panic!("host {} is not there", host.0))
-}
-
 /// what a timer of a host is for
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
@@ -282,7 +278,7 @@ impl Transport for Fastpass {
         };
         let state = Sending {
             flow,
-            dst: address(flow.dst, nic),
+            dst: resolve(nic, 0, flow.dst),
             packets,
             began: nic.now(),
             acked: PsnSet::default(),
@@ -395,7 +391,7 @@ impl Transport for Fastpass {
                     nic.timer(epoch, Timer::Epoch);
                 }
                 for (host, allocation) in allocations {
-                    let to = address(host, nic);
+                    let to = resolve(nic, 0, host);
                     self.packet(to, 0, Header::Allocation(allocation), nic);
                 }
             }

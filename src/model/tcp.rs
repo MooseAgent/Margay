@@ -32,7 +32,7 @@ pub use vegas::Vegas;
 
 use super::app::ReceivedFlow;
 use super::directory::{HostId, Source};
-use super::host::{Flow, MessageHandler, Nic, Transport};
+use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
 use crate::kernel::{Duration, Time};
 use repath::AckEntropy;
@@ -743,8 +743,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
     const FLOW_CLASSES: bool = true;
 
     fn start<N: Nic<Tcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let congestion = self.congestion.clone();
         let mut sender = Sender::new(&self.config, congestion, (flow, dst), nic.now());
         if let Some(kept) = self.idle.remove(&flow.dst) {

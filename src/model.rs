@@ -22,6 +22,7 @@ mod ocs;
 pub mod open_loop;
 mod packet;
 mod peers;
+mod per_port;
 pub mod phost;
 mod port;
 mod port_set;
@@ -60,6 +61,7 @@ pub use network::{LinkState, Network, NetworkError, NetworkInputs, NodeMap, Port
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
 pub use packet::{Address, Connections, Descriptor, Ecn, Fields, Headers, Packet, SwitchId, Trim};
+pub use per_port::PerPort;
 pub use phost::Phost;
 pub use port::{
     Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, Queue,

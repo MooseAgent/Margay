@@ -11,7 +11,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::random::Random;
 use super::rate::Rate;
@@ -496,8 +496,7 @@ impl Transport for ExpressPass {
     const SYMMETRIC_ROUTING: bool = true;
 
     fn start<N: Nic<ExpressPass>>(&mut self, flow: Flow, nic: &mut N) {
-        let dst = (nic.directory().address(flow.dst, 0))
-            .unwrap_or_else(|| panic!("a flow to host {}, which is not there", flow.dst.0));
+        let dst = resolve(nic, 0, flow.dst);
         let sending = Sending {
             flow,
             dst,

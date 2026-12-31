@@ -1,6 +1,6 @@
 //! the switches of a network with what joins them, and the shortest paths between them
 
-use super::{CableEnd, OcsConfig, PortId, SALT};
+use super::{CableEnd, PortId, SALT};
 use crate::kernel::Duration;
 use crate::model::directory::OcsId;
 use crate::model::packet::SwitchId;
@@ -44,9 +44,12 @@ pub(super) type Circuits = Vec<Vec<Option<u32>>>;
 pub(super) struct Graph<'a> {
     pub seed: u64,
     pub multipath: Multipath,
-    /// `Network::switches`, and `Network::ocs`
+    /// `Network::switches`. the hosts on circuit switches have the numbers after theirs, as
+    /// switches with one port: `endpoints` says which port of which circuit switch that is on
     pub switches: &'a [(Duration, Vec<CableEnd>)],
-    pub ocs: &'a [OcsConfig],
+    pub endpoints: Vec<(u32, u32)>,
+    /// by circuit switch and port, which of them is at the far end
+    pub fibers: Vec<Vec<u32>>,
     pub circuits: Circuits,
     /// switch and port at both ends of the cables that are down
     pub down: BTreeSet<(u32, u32)>,
@@ -84,19 +87,22 @@ impl Graph<'_> {
         if !self.down.is_empty() && self.down.contains(&(switch, port)) {
             return None;
         }
-        match self.switches[switch as usize].1[port as usize] {
-            CableEnd::Switch(switch) => Some(switch),
-            CableEnd::Host(_) => None,
-            CableEnd::Ocs(ocs, port) => {
-                let peer = self.circuits[ocs as usize][port as usize]?;
-                Some(self.ocs[ocs as usize].ports[peer as usize].switch)
-            }
-        }
+        let (ocs, port) = match self.switches.get(switch as usize) {
+            Some((_, ports)) => match ports[port as usize] {
+                CableEnd::Switch(switch) => return Some(switch),
+                CableEnd::Host(_) => return None,
+                CableEnd::Ocs(ocs, port) => (ocs, port),
+            },
+            None => self.endpoints[switch as usize - self.switches.len()],
+        };
+        let peer = self.circuits[ocs as usize][port as usize]?;
+        Some(self.fibers[ocs as usize][peer as usize])
     }
 
     /// by port of `switch`
     pub fn by_port(&self, switch: u32) -> impl Iterator<Item = Option<u32>> {
-        let ports = self.switches[switch as usize].1.len() as u32;
+        let ports = self.switches.get(switch as usize);
+        let ports = ports.map_or(1, |(_, ports)| ports.len() as u32);
         (0..ports).map(move |port| self.neighbor(switch, port))
     }
 
@@ -109,7 +115,7 @@ impl Graph<'_> {
 
     /// how far every switch is from switch `to`
     pub fn distances_to(&self, to: u32) -> Distances {
-        let count = self.switches.len();
+        let count = self.switches.len() + self.endpoints.len();
         let (mut hops, mut paths) = (vec![u32::MAX; count], vec![0u32; count]);
         (hops[to as usize], paths[to as usize]) = (0, 1);
         let mut reached = vec![to];
@@ -158,8 +164,9 @@ impl Graph<'_> {
         to: impl IntoIterator<Item = u32>,
         mut found: impl FnMut(u32, &[u32]),
     ) -> Vec<TableBuilder> {
-        let count = self.switches.len();
-        let mut builders: Vec<_> = (0..count).map(|_| TableBuilder::new(count)).collect();
+        let count = self.switches.len() + self.endpoints.len();
+        let builder = |_: &_| TableBuilder::new(count);
+        let mut builders: Vec<_> = self.switches.iter().map(builder).collect();
         // two that have the same neighbors, as the leaves of a Clos do, could change places:
         // the way to one is that to the other but for the last hop
         let mut alike: BTreeMap<Vec<u32>, Vec<u32>> = BTreeMap::new();
@@ -177,8 +184,9 @@ impl Graph<'_> {
             for to in others {
                 distances.swap(*first, *to);
                 for switch in neighbors.iter().chain([first]) {
-                    let next_hops = self.next_hops(*switch, &distances);
-                    builders[*switch as usize].set(*to, next_hops);
+                    if let Some(builder) = builders.get_mut(*switch as usize) {
+                        builder.set(*to, self.next_hops(*switch, &distances));
+                    }
                 }
                 found(*to, &distances.paths);
                 distances.swap(*first, *to);

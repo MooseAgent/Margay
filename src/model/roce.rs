@@ -14,7 +14,7 @@ pub mod timely;
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport};
+use super::host::{Flow, Nic, Transport, port_of, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
@@ -587,17 +587,14 @@ impl<C: RateControl> Transport for Roce<C> {
     type Record = Record;
 
     const FLOW_CLASSES: bool = true;
+    const FLOW_PORTS: bool = true;
+    const USES_ALL_PORTS: bool = true;
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them
         let _ = flow.packets(self.config.mss);
-        let (dst, directory) = (flow.dst, nic.directory());
-        let ports = || directory.ports(nic.host(), dst);
-        assert!(ports().count() > 0, "no host {} to send to", dst.0);
-        let port = ports()
-            .nth(flow.id as usize % ports().count())
-            .expect("one of them");
-        let dst = directory.address(dst, port).expect("both have it");
+        let port = port_of(&flow, nic);
+        let dst = resolve(nic, port, flow.dst);
         self.busy.resize(nic.ports() as usize, 0);
         let class = flow.class.unwrap_or_else(|| self.class(port));
         assert!(

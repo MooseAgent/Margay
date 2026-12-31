@@ -44,6 +44,19 @@ impl Edges {
         first
     }
 
+    /// where the last message over an edge went, by its place here
+    #[inline(always)]
+    pub(super) fn slot(&self, edge: u32) -> u32 {
+        self.edges[edge as usize].slot
+    }
+
+    /// the edges to places from `local` on, which are of other domains, and where each is from
+    pub(super) fn leaving(&self, local: u32) -> impl Iterator<Item = (u32, u32)> {
+        let edges = (0..).zip(&self.edges);
+        let edges = edges.filter(move |(_, edge)| edge.to >= local);
+        edges.map(|(number, edge)| (number, edge.from))
+    }
+
     /// all messages of a run have been rebuilt
     pub(super) fn forget(&mut self) {
         self.edges.iter_mut().for_each(|edge| edge.until = 0);

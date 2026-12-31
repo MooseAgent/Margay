@@ -6,7 +6,7 @@ margay is 1.4x to 36x faster than htsim and 42x to 199x faster than ns-3 on the 
 
 The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core). margay is built with Rust 1.100.1, link-time optimization and mimalloc 3.7.3, as the [README](../README.md#installation) shows. Other simulators run as their authors ship them.
 
-Run times on this VM vary by 10% to 50%. Interference only adds time, so we report the least of 6 runs of margay, and of 2 to 6 runs of the other simulator. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
+We share the machine with others, and run times on it vary by 10% to 50%. Interference only adds time, so we report the least of 6 runs of margay, and of 2 to 6 runs of the other simulator. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
 
 ## Beside other simulators
 

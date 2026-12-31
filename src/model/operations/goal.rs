@@ -5,7 +5,7 @@ use super::{OperationGraph, OperationId};
 use crate::kernel::Duration;
 use crate::model::directory::HostId;
 use crate::model::format::FormatError;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -117,7 +117,7 @@ impl<'a> Words<'a> {
     /// from the bracket that begins it to the one that ends it
     fn rank(&mut self, hosts: &[HostId]) -> Result<OperationGraph, FormatError> {
         let mut graph = OperationGraph::new();
-        let mut labels = HashMap::new();
+        let mut labels = BTreeMap::new();
         loop {
             match self.next() {
                 None => return Err(self.wrong("the text ends in a rank")),

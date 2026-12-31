@@ -92,6 +92,18 @@ A flow that depends on earlier ones needs an `Application`. An application sees 
 
 `RingAllReduce` is an application. A member sends a chunk on as soon as it has arrived, and is done when the last one has. `window` limits how many of its chunks are on their way at once. NCCL has room for 2. With a window of 1, a member waits for the ACK of a chunk before it sends the next, so each step but the last takes one way longer.
 
+`OperationGraph` is an application for anything else that has to wait: what a host computes, sends and receives, and what each of that requires.
+
+```rust
+let mut graph = OperationGraph::new();
+let computed = graph.compute(Duration::from_us(100));
+let sent = graph.send(next, 1_000_000, tag);
+graph.requires(sent, computed);
+let received = graph.receive(previous, tag);
+```
+
+`OperationGraph::read_goal` reads such graphs from [GOAL](https://doi.org/10.1109/ICPP.2009.70), the format in which ATLAHS and LogGOPSim have collectives, AI training and MPI programs.
+
 Hosts can run different applications. In a network of `Either<RingAllReduce, ()>`, the members of a ring have `Either::First(ring)`, and hosts with other flows `Either::Second(())`.
 
 ## Running

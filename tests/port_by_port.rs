@@ -390,7 +390,7 @@ impl<H, const DEQUEUED: bool> TrafficManager<H> for Meddler<DEQUEUED> {
         let queued = hop.queue_length();
         let packet = hop.packet();
         *sent += u64::from(packet.bytes());
-        if (*sent ^ queued) % 7 == 0 {
+        if (*sent ^ queued).is_multiple_of(7) {
             packet.mark();
         }
     }

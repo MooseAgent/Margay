@@ -74,6 +74,12 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.92x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |
 
+## Applications
+
+| Paper | Compared with | Agreement |
+| --- | --- | --- |
+| [GOAL schedules](atlahs-2025/README.md), as in ATLAHS, SC 2025 | LogGOPSim, 17 collectives and 2,000 random schedules | every rank ends at the same ns |
+
 ## TCP
 
 | Paper | Compared with | Agreement |

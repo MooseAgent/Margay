@@ -7,6 +7,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - Host latency is constant and part of the delay of the link to the host. CPU, PCIe and NIC queues that grow with load are not modeled.
 - No real application, operating system or driver runs in a simulation.
 - An application cannot cancel a flow.
+- `OperationGraph::read_goal` refuses a receive from any source or of any tag.
 - `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
 - Homa and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
 

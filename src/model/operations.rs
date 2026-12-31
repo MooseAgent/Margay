@@ -7,7 +7,7 @@ use super::app::{Application, Host, ReceivedFlow};
 use super::directory::HostId;
 use super::host::Flow;
 use crate::kernel::{Duration, Time};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 /// what a host computes, sends and receives, and what each of that requires. its input `()` starts
@@ -16,11 +16,11 @@ use std::sync::Arc;
 pub struct OperationGraph {
     plan: Arc<Plan>,
     /// until it runs: how many messages it has to or from a host with a tag
-    messages: HashMap<(Way, HostId, u32), u32>,
+    messages: BTreeMap<(Way, HostId, u32), u32>,
     run: Run,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Way {
     To,
     From,
@@ -86,7 +86,7 @@ struct Run {
     sends: Vec<OperationId>,
     /// by sender and `Flow::tag`: the receive that waits for a message, or none where the message
     /// waits for its receive
-    messages: HashMap<(HostId, u64), Option<OperationId>>,
+    messages: BTreeMap<(HostId, u64), Option<OperationId>>,
     /// all that happens now
     now: VecDeque<Moment>,
 }
@@ -362,7 +362,7 @@ impl<M> Application<M> for OperationGraph {
 
     fn input<H: Host<OperationGraph, M>>(&mut self, (): (), host: &mut H) {
         assert!(self.run.waits.is_empty(), "a graph runs once");
-        self.messages = HashMap::new();
+        self.messages = BTreeMap::new();
         self.run.begin(&self.plan);
         self.run.go(&self.plan, host);
     }

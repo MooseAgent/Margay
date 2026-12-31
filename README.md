@@ -23,13 +23,13 @@ The table lists what margay models.
 | Switch programs | CONGA, LetFlow, DRILL, ConWeave, BFC, InfiniFlow, LinkGuardian, Bolt, CSIG, and with any of them ABM, the buffer model of SONiC, Reverie or in-band telemetry |
 | Optical circuit switches | rotor schedules, demand-aware circuits, circuits between NICs, tunable lasers (AWGR), reconfiguration and lock time |
 | Topologies | leaf-spine, fat tree, multi-plane, topology files of ASTRA-sim and of HPCC's ns-3 |
-| Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
+| Workloads | published flow sizes, htsim's connection matrices, ring all-reduce, GOAL schedules as ATLAHS and LogGOPSim replay them, [ASTRA-sim](https://github.com/BTreeMap/Margay/tree/main/bindings#astra-sim) |
 
 margay is early: interfaces can change until 0.1.0. [limits.md](https://github.com/BTreeMap/Margay/blob/main/docs/limits.md) lists what is not modeled.
 
 ## Validation
 
-We have reproduced results of [44 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [45 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 

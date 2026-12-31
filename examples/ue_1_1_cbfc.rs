@@ -11,8 +11,8 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{tomahawk_ultra_bcm78920, ue_1_1};
 use margay::model::{
-    Buffer, CreditLimit, Device, Flow, HostId, Loss, Network, OpenLoop, Pfc, Queue, Record, Xoff,
-    cable, open_loop,
+    Buffer, CreditLimit, Device, Flow, HostId, Loss, LossReason, Network, OpenLoop, Pfc, Queue,
+    Record, Xoff, cable, open_loop,
 };
 use options::numbers;
 use std::error::Error;
@@ -57,7 +57,15 @@ fn run(buffer: Buffer, metres: u64, senders: u32) -> Result<(f64, usize), Box<dy
     let (before, after) = (sent(half, &mut run)?, sent(TIME, &mut run)?);
     let slot = link.speed.time((PACKET + GAP).into());
     let share = (after - before) as f64 * slot.as_ps() as f64 / half.as_ps() as f64;
-    let dropped = |(_, _, record): &(_, _, _)| matches!(record, Record::Loss(Loss::Dropped { .. }));
+    let dropped = |(_, _, record): &(_, _, _)| {
+        matches!(
+            record,
+            Record::Loss(Loss {
+                reason: LossReason::QueueFull,
+                ..
+            })
+        )
+    };
     Ok((share, trace.iter().filter(|entry| dropped(entry)).count()))
 }
 

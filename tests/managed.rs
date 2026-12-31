@@ -13,9 +13,9 @@ use margay::model::program::telemetry::{Telemetry, TelemetryHeader};
 use margay::model::roce::hpcc::{self, Hpcc};
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Admission, Alpha, Asic, Both as Transports, Descriptor, Events, Flow, Hop, HostId, Link, Loss,
-    Managed, Network, OpenLoop, PortCounters, Program, Queue, Queues, Random, Rate, Record, Roce,
-    SwitchId, TrafficManager, Transport, open_loop,
+    Admission, Alpha, Asic, Both as Transports, Descriptor, Events, Flow, Hop, HostId, Link,
+    LossReason, Managed, Network, OpenLoop, PortCounters, Program, Queue, Queues, Random, Rate,
+    Record, Roce, SwitchId, TrafficManager, Transport, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -245,7 +245,7 @@ fn a_program_and_a_traffic_manager_do_what_one_program_would() {
         let apart = outcome(network(seed, Managed::new(Last, shares.clone())));
         let as_one = outcome(network(seed, AsOne(shares)));
         assert_eq!(apart, as_one, "seed {seed}");
-        let lost = |record: &&(Time, String)| record.1.contains("Dropped");
+        let lost = |record: &&(Time, String)| record.1.contains("QueueFull");
         losses += apart.0.iter().filter(lost).count();
         done += apart.0.len();
     }
@@ -293,9 +293,11 @@ fn conweave_runs_over_a_managed_buffer() {
         run.run(Time::MAX, &mut trace).unwrap();
         for (.., record) in trace {
             // class 0 is lossy
-            assert!(
-                !matches!(record, Record::Loss(ref loss) if !matches!(loss, Loss::Dropped { .. }))
-            );
+            let Record::Loss(loss) = record else {
+                continue;
+            };
+            let is_drop = matches!(loss.reason, LossReason::QueueFull | LossReason::Program);
+            assert!(is_drop, "{loss:?}");
         }
         for number in 0..2 + LEAVES {
             let switch = run.node(nodes.switches[number as usize]).switch().unwrap();

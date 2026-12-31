@@ -47,19 +47,22 @@ pub(super) fn own_parts(
     Ok(start as usize..end)
 }
 
-/// of the parts of `node` those that an input is for: what `Node::part` says of it
-pub(super) fn meant(
+/// of the parts of a node those that an input is for
+pub(super) fn meant<N: Node>(
     parts: Range<usize>,
-    node: NodeId,
-    number: Option<u32>,
+    (id, node): (NodeId, &N),
+    input: &N::Input,
 ) -> Result<Range<usize>, InputError> {
-    let Some(number) = number else {
+    if !node.accepts(input) {
+        return Err(InputError::Refused(id));
+    }
+    let Some(number) = node.part(input) else {
         return Ok(parts);
     };
     let part = parts.start + number as usize;
     match part < parts.end {
         true => Ok(part..part + 1),
-        false => Err(InputError::NoSuchPart(Part { node, number })),
+        false => Err(InputError::NoSuchPart(Part { node: id, number })),
     }
 }
 
@@ -208,7 +211,7 @@ impl<N: Node> Inputs<N> {
         self.known(node)?;
         let (at, time) = (node.0 as usize, instant(time)?);
         let parts = 0..self.parts[at] as usize;
-        for number in meant(parts, node, self.nodes[at].part(&input))? {
+        for number in meant(parts, (node, &self.nodes[at]), &input)? {
             let number = number as u32;
             let part = Part { node, number };
             self.events.push((time, part, input.clone()));

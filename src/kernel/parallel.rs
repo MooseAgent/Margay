@@ -255,7 +255,7 @@ impl<N: Node> Parallel<N> {
     /// ```
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         let parts = own_parts(&self.first, self.placement.len(), node)?;
-        let parts = meant(parts, node, self.node(node).part(&input))?;
+        let parts = meant(parts, (node, self.node(node)), &input)?;
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }

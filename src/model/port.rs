@@ -3,15 +3,15 @@
 //! simplified: every packet has the same preamble and IFG, where real ports align packets to
 //! 8 bytes and let the IFG vary around 12
 
+use super::Wire;
+use super::loss::{Loss, LossModel, LossReason, PacketLoss};
 use super::packet::{Control, Ecn, Fields, Frame, PackedTime, Queued, Trim};
 use super::program::EgressMetadata;
 use super::random::Random;
 use super::scheduler::{Scheduler, Shaper};
-use super::{Loss, Wire};
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Slot, Time};
 use std::collections::VecDeque;
-use std::num::NonZeroU64;
 use std::sync::Arc;
 
 mod batch;
@@ -88,7 +88,14 @@ pub struct Link {
     pub ifg: u32,
     /// propagation delay. `Network` adds the latency of a switch at the far end
     pub delay: Duration,
+    /// packets that it corrupts
     pub loss: LossModel,
+    /// link layer retry (UE 1.1, 5.1): a packet that is corrupted goes again so long after its last
+    /// bit, as often as it takes, and all after it wait. that is propagation both ways and what
+    /// the two ends take.
+    /// simplified: what waits has not left its queue, where a switch has sent it in vain and
+    /// keeps a copy. a control ordered set takes no time, and none is lost
+    pub retry: Option<Duration>,
 }
 
 impl Link {
@@ -101,6 +108,7 @@ impl Link {
             ifg: 0,
             delay,
             loss: LossModel::None,
+            retry: None,
         }
     }
 
@@ -113,37 +121,6 @@ impl Link {
     pub const fn interval(&self, bytes: u32) -> Duration {
         self.speed
             .time(self.preamble as u64 + bytes as u64 + self.ifg as u64)
-    }
-}
-
-/// packets a link loses. simplified: by packet, whatever its length, where bit errors
-/// lose long packets more often
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-#[non_exhaustive]
-pub enum LossModel {
-    #[default]
-    None,
-    /// every packet whose count on this link is a multiple of this
-    Every(NonZeroU64),
-    /// each packet by itself, with this chance in 2^32
-    Bernoulli(u32),
-    /// the same with link layer retry (UE 1.1, 5.1): a packet that is lost goes again
-    /// `turnaround` after its last bit, and all after it wait. `turnaround`: propagation
-    /// both ways and what the two ends take.
-    /// simplified: what waits has not left its queue, where a switch has sent it in vain and
-    /// keeps a copy. a control ordered set takes no time, and none is lost
-    LinkLayerRetry { chance: u32, turnaround: Duration },
-}
-
-impl LossModel {
-    /// whether packet number `count` of the link is lost on it
-    #[inline(always)]
-    pub(super) fn corrupts(self, count: u64, random: &mut Random) -> bool {
-        match self {
-            LossModel::None | LossModel::LinkLayerRetry { .. } => false,
-            LossModel::Every(nth) => count.is_multiple_of(nth.get()),
-            LossModel::Bernoulli(chance) => random.below(1 << 32) < u64::from(chance),
-        }
     }
 }
 
@@ -279,10 +256,13 @@ pub struct PortCounters {
     /// packets marked CE
     pub marked: u64,
     pub trimmed: u64,
+    /// packets that found no room, or the link down
     pub dropped: u64,
-    /// packets the link corrupted, which link layer retry sends again, and those on it as it was
-    /// cut
+    /// packets the link corrupted, which link layer retry sends again
     pub corrupted: u64,
+    /// packets put on the wire that did not get through: the link corrupted them for good, its
+    /// cable was cut, or a fault lost them
+    pub lost: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
 }
@@ -336,8 +316,6 @@ struct SlowPath {
     scheduler: Option<Scheduler>,
     /// none if the link was never down
     down: Option<Down>,
-    /// packets that were on the cable as it was cut, and the last bit of the latest
-    cut: (u64, Time),
 }
 
 impl SlowPath {
@@ -367,6 +345,8 @@ pub(super) struct Profile {
     loss_free: u64,
     /// each class has one order, and no packet needs a random number to be sent
     is_plain: bool,
+    /// the link can lose a packet, or send it again
+    loses: bool,
     wire: Serialization,
 }
 
@@ -449,6 +429,7 @@ impl Profile {
                 .unwrap_or(0),
             classes: limits,
             is_plain: batch::is_plain(queues, link.loss),
+            loses: link.loss != LossModel::None,
             wire: Serialization::new(&link, u32::MAX),
         }
     }
@@ -483,7 +464,17 @@ impl Profile {
             mark_free: self.mark_free,
             loss_free: self.loss_free,
             is_plain: self.is_plain,
+            loses: self.loses,
             wire: Serialization::new(&link, head),
+        }
+    }
+
+    /// the same on a link with a fault
+    fn losing(&self) -> Profile {
+        Profile {
+            is_plain: false,
+            loses: true,
+            ..self.at_speed(self.link.speed)
         }
     }
 
@@ -569,7 +560,41 @@ struct Transmitter {
     trimmed: u64,
     dropped: u64,
     corrupted: u64,
+    lost: u64,
     pauses: u64,
+    /// there once one has hit the link
+    faults: Option<Box<Faults>>,
+}
+
+/// what the link loses besides, of which neither end is told
+#[derive(Clone)]
+struct Faults {
+    /// that of the port without them
+    profile: Arc<Profile>,
+    /// the cable is cut until then
+    cut: Time,
+    /// of the last packet that was on it as it was cut, the last bit
+    hit: Time,
+    /// each until its time, with the packets that it matched
+    active: Vec<(Time, PacketLoss, u64)>,
+    /// their own numbers: a fault changes nothing else that is drawn at the port
+    random: Random,
+}
+
+impl Faults {
+    /// why a packet is lost that goes on the wire at `now`, if it is
+    fn lose<G>(&mut self, now: Time, packet: &Fields<G>) -> Option<LossReason> {
+        let mut reason = (now < self.cut).then_some(LossReason::CableCut);
+        for (until, loss, matched) in &mut self.active {
+            if now < *until && loss.packets.matches(packet) {
+                *matched += 1;
+                if loss.model.corrupts(*matched, &mut self.random) {
+                    reason.get_or_insert(LossReason::Silent);
+                }
+            }
+        }
+        reason
+    }
 }
 
 /// `Port::slow_path` is there
@@ -638,7 +663,7 @@ impl Transmitter {
         out.egress(metadata, || behind, packet, headers);
         self.packets += 1;
         self.bytes += u64::from(packet.bytes());
-        if profile.link.loss != LossModel::None {
+        if profile.loses {
             return self.transmit_slow(now, (packet, headers), sets, out);
         }
         let (mut takes, mut delay) = profile.wire.of(packet.bytes());
@@ -679,10 +704,15 @@ impl Transmitter {
         self.begins = begins;
         self.until = begins + sent;
         self.free_at = self.until + gap;
-        // a corrupted packet takes its time on the wire all the same
-        if !whole {
+        let reason = match whole {
+            true => (self.faults.as_mut()).and_then(|faults| faults.lose(begins, packet)),
+            false => Some(LossReason::Corrupted),
+        };
+        // a packet that is lost takes its time on the wire all the same
+        if let Some(reason) = reason {
+            self.lost += 1;
             out.free(headers);
-            return out.lost(now, || Loss::corrupted(packet));
+            return out.lost(now, || Loss::of(packet, reason, Some(self.number.into())));
         }
         let heard = match packet.bytes() > head {
             true => link.speed.time(preamble + u64::from(head)),
@@ -697,16 +727,18 @@ impl Transmitter {
     /// that a retry repeats. and whether it gets through
     #[inline(never)]
     fn corrupt_or_retry(&mut self, now: Time, sent: Duration) -> (Time, bool) {
-        let (loss, mut begins) = (self.profile.link.loss, now);
-        if let LossModel::LinkLayerRetry { chance, turnaround } = loss {
-            while self.random.below(1 << 32) < u64::from(chance) {
-                begins = begins + sent + turnaround;
-                self.corrupted += 1;
-            }
+        let Link { loss, retry, .. } = self.profile.link;
+        let mut begins = now;
+        let mut count = self.packets + retry.map_or(0, |_| self.corrupted);
+        while loss.corrupts(count, &mut self.random) {
+            self.corrupted += 1;
+            let Some(turnaround) = retry else {
+                return (begins, false);
+            };
+            begins = begins + sent + turnaround;
+            count += 1;
         }
-        let corrupt = loss.corrupts(self.packets, &mut self.random);
-        self.corrupted += u64::from(corrupt);
-        (begins, !corrupt)
+        (begins, true)
     }
 }
 
@@ -761,7 +793,6 @@ impl<G: Copy> Port<G> {
             Box::new(SlowPath {
                 scheduler: Some(scheduler),
                 down: None,
-                cut: Default::default(),
             })
         });
         Port {
@@ -786,7 +817,9 @@ impl<G: Copy> Port<G> {
                 trimmed: 0,
                 dropped: 0,
                 corrupted: 0,
+                lost: 0,
                 pauses: 0,
+                faults: None,
             },
             queues: queues.iter().map(|_| ClassQueue::default()).collect(),
             holders: [0; 3],
@@ -813,6 +846,9 @@ impl<G: Copy> Port<G> {
         let sent = wire.max(now + profile.least);
         let times = (now, sent - now + profile.link.delay);
         self.tx.profile = Arc::new(profile);
+        if let Some(faults) = &mut self.tx.faults {
+            faults.profile = Arc::new(faults.profile.at_speed(speed));
+        }
         let eight_bytes = Time::from_ps(speed.0.as_ps()).into();
         let change = Frame::Control(Control::LinkSpeed { eight_bytes });
         out.send(times, OutEdge(self.tx.number.into()), &change, None);
@@ -823,6 +859,12 @@ impl<G: Copy> Port<G> {
         let speed = Speed(Time::from(eight_bytes) - Time::ZERO);
         let inbound = self.inbound.take();
         self.inbound = inbound.map(|inbound| Arc::new(inbound.at_speed(speed)));
+    }
+
+    /// no faster than its link was made. and a fiber to an optical circuit switch keeps its speed
+    pub(super) fn can_slow_to(&self, speed: Speed) -> bool {
+        let (made, _) = self.tx.profile.made;
+        speed.time(8) >= made.time(8) && !self.is_on_circuits()
     }
 
     /// it leads to an optical circuit switch
@@ -844,10 +886,7 @@ impl<G: Copy> Port<G> {
     pub(super) fn last_arrival_after_cut(&self, now: Time, until: Time) -> Option<Time> {
         let Profile { link, head, .. } = self.inbound.as_deref()?;
         // one that is sent again on the link may begin at any time before `until`
-        let begins = match link.loss {
-            LossModel::LinkLayerRetry { .. } => until,
-            _ => now,
-        };
+        let begins = link.retry.map_or(now, |_| until);
         let takes = link.serialization(u32::from(u16::MAX).min(*head)) + link.delay;
         Some(begins.checked_add(takes).unwrap_or(Time::MAX))
     }
@@ -914,7 +953,7 @@ impl<G: Copy> Port<G> {
             return Admission::Accepted;
         }
         if self.down().is_some_and(|down| down.drops(now)) {
-            return self.lose(now, (packet, headers), out);
+            return self.lose(now, LossReason::LinkDown, (packet, headers), out);
         }
         let limits = self.limits(class);
         let size = (limits.config.size).min(limit(class, self.queues[usize::from(class)].bytes));
@@ -948,7 +987,8 @@ impl<G: Copy> Port<G> {
         if !self.fits(now, (class, arrival.bytes()), limit) {
             admission = self.make_room(now, &mut class, &mut arrival, limit, out);
             if admission == Admission::Dropped {
-                return self.lose(now, (&arrival.fields, arrival.headers), out);
+                let lost = (&arrival.fields, arrival.headers);
+                return self.lose(now, LossReason::QueueFull, lost, out);
             }
             // cut, and so of another class than the one that is paused
             if self.may_transmit(now, class, arrival.bytes()) {
@@ -1013,7 +1053,8 @@ impl<G: Copy> Port<G> {
                 match ranks.max_by_key(|(_, rank)| *rank) {
                     Some((last, greatest)) if greatest > rank => {
                         let evicted = self.remove(class, last);
-                        self.lose(now, (&evicted.fields, evicted.headers), out);
+                        let lost = (&evicted.fields, evicted.headers);
+                        self.lose(now, LossReason::QueueFull, lost, out);
                     }
                     _ => return Admission::Dropped,
                 }
@@ -1048,15 +1089,15 @@ impl<G: Copy> Port<G> {
             false => Trim::Trimmed,
         };
         let packet = &mut arrival.fields;
+        let lost = Loss::of(packet, LossReason::Trimmed, Some(self.tx.number.into()));
         packet.cut(trimming.bytes, trimming.class, trim);
         let bytes = packet.bytes();
-        let (dst, src) = (packet.dst(), packet.src());
         *of = trimming.class;
         if !self.fits(now, (trimming.class, bytes), limit) {
             return Admission::Dropped;
         }
         self.tx.trimmed += 1;
-        out.lost(now, || Loss::Trimmed { dst, src });
+        out.lost(now, || lost);
         admission
     }
 
@@ -1277,8 +1318,8 @@ impl<G: Copy> Port<G> {
 
     /// its link can corrupt a packet for good
     pub(super) fn loses_packets(&self) -> bool {
-        let loss = self.tx.profile.link.loss;
-        !matches!(loss, LossModel::None | LossModel::LinkLayerRetry { .. })
+        let Link { loss, retry, .. } = self.tx.profile.link;
+        loss != LossModel::None && retry.is_none()
     }
 
     /// when the first `head` bytes of the last packet have left, which has `bytes`
@@ -1375,22 +1416,6 @@ impl<G: Copy> Port<G> {
         let wire = self.tx.free_at;
         self.tx.slow |= SLOW_PATH;
         let slow_path = self.slow_path.get_or_insert_default();
-        // an optical circuit switch counts what it loses
-        if let (Outage::CableCut { until }, Some(_)) = (outage, &self.inbound)
-            && outage.drops(now)
-        {
-            let (count, latest) = &mut slow_path.cut;
-            let last = self.tx.until;
-            let begins = match self.tx.profile.link.loss {
-                LossModel::LinkLayerRetry { .. } => self.tx.begins,
-                _ => now,
-            };
-            // several cuts lose it once
-            if now < last && begins < until && *latest < last {
-                (*count, *latest) = (*count + 1, last);
-                self.tx.corrupted += 1;
-            }
-        }
         let down = slow_path.down.get_or_insert(Down {
             wire,
             cut: Time::ZERO,
@@ -1410,7 +1435,8 @@ impl<G: Copy> Port<G> {
             for class in 0..self.queues.len() {
                 self.queues[class].bytes = 0;
                 for queued in std::mem::take(&mut self.queues[class].packets) {
-                    self.lose(now, (&queued.fields, queued.headers), out);
+                    let lost = (&queued.fields, queued.headers);
+                    self.lose(now, LossReason::LinkDown, lost, out);
                 }
             }
             self.disarm();
@@ -1423,6 +1449,74 @@ impl<G: Copy> Port<G> {
             return false;
         }
         self.tx_done(now, out)
+    }
+
+    /// until `until` the link loses packets, and neither end is told
+    pub(super) fn begin_loss(&mut self, until: Time, loss: PacketLoss) {
+        self.fault().active.push((until, loss, 0));
+    }
+
+    /// until `until` the cable is cut: what is on it is lost at the far end (`Cuts`), and what
+    /// goes on it at this one
+    pub(super) fn begin_cut(&mut self, now: Time, until: Time) {
+        let last = self.tx.until;
+        let begins = (self.tx.profile.link.retry).map_or(now, |_| self.tx.begins);
+        // an optical circuit switch counts what it loses
+        let is_hit = now < last.min(until) && begins < until && !self.is_on_circuits();
+        let faults = self.fault();
+        faults.cut = faults.cut.max(until);
+        // several cuts lose it once
+        if is_hit && faults.hit < last {
+            faults.hit = last;
+            self.tx.lost += 1;
+        }
+    }
+
+    /// one begins
+    fn fault(&mut self) -> &mut Faults {
+        let Transmitter {
+            faults,
+            profile,
+            random,
+            ..
+        } = &mut self.tx;
+        let faults = faults.get_or_insert_with(|| {
+            Box::new(Faults {
+                profile: profile.clone(),
+                cut: Time::ZERO,
+                hit: Time::ZERO,
+                active: Vec::new(),
+                random: random.fork(),
+            })
+        });
+        *profile = Arc::new(faults.profile.losing());
+        faults
+    }
+
+    /// goes back to its fast paths once all outages and faults ended before `now`. whether they did
+    pub(super) fn recover(&mut self, now: Time) -> bool {
+        if let Some(faults) = &mut self.tx.faults {
+            faults.active.retain(|(until, ..)| now <= *until);
+            if !faults.active.is_empty() || now <= faults.cut {
+                return false;
+            }
+            self.tx.profile = faults.profile.clone();
+        }
+        let Some(slow_path) = &mut self.slow_path else {
+            return true;
+        };
+        if slow_path
+            .down
+            .as_ref()
+            .is_some_and(|down| now <= down.until())
+        {
+            return false;
+        }
+        slow_path.down = None;
+        if slow_path.scheduler.is_none() {
+            self.tx.slow &= !SLOW_PATH;
+        }
+        true
     }
 
     pub(super) fn is_up(&self, now: Time) -> bool {
@@ -1483,18 +1577,6 @@ impl<G: Copy> Port<G> {
     pub(super) fn next_bytes(&self, class: u8) -> Option<u32> {
         let queue = self.queues.get(usize::from(class))?;
         queue.packets.front().map(|queued| queued.bytes())
-    }
-
-    /// packets sent and corrupted on the link, unless it sent them again
-    #[inline(always)]
-    pub(super) fn corrupted_for_good(&self) -> u64 {
-        match self.tx.profile.link.loss {
-            LossModel::LinkLayerRetry { .. } => self
-                .slow_path
-                .as_ref()
-                .map_or(0, |slow_path| slow_path.cut.0),
-            _ => self.tx.corrupted,
-        }
     }
 
     /// reads something of all that `run_batch` needs of the packets that wait
@@ -1566,6 +1648,7 @@ impl<G: Copy> Port<G> {
             trimmed,
             dropped,
             corrupted,
+            lost,
             pauses,
             ..
         } = self.tx;
@@ -1576,6 +1659,7 @@ impl<G: Copy> Port<G> {
             trimmed,
             dropped,
             corrupted,
+            lost,
             pauses,
         }
     }
@@ -1635,15 +1719,14 @@ impl<G: Copy> Port<G> {
     fn lose(
         &mut self,
         now: Time,
+        reason: LossReason,
         (packet, headers): (&Fields<G>, Slot),
         out: &mut impl Wire<Shim = G>,
     ) -> Admission {
         self.tx.dropped += 1;
         out.free(headers);
-        out.lost(now, || Loss::Dropped {
-            dst: packet.dst(),
-            src: packet.src(),
-            bytes: packet.bytes(),
+        out.lost(now, || {
+            Loss::of(packet, reason, Some(self.tx.number.into()))
         });
         Admission::Dropped
     }

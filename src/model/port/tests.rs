@@ -299,6 +299,8 @@ const ROOM: Queue = Queue::new(1 << 40);
 const TRIMMED: u32 = 1_000;
 const TRIMMED_LAST_HOP: u32 = 2_000;
 const MARKED: u32 = 4_000;
+/// and to that of one that a cut cable or a fault loses
+const LOST: u32 = 8_000;
 
 /// the far end of a link, which writes down each packet as its last bit comes, and when the port
 /// is due
@@ -338,9 +340,13 @@ impl Wire for Far {
     }
 
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
-        if let Loss::Dropped { src, .. } = loss() {
-            self.dropped.push((now.as_ps(), src.port()));
-        }
+        let Loss { reason, src, .. } = loss();
+        let lost = match reason {
+            LossReason::QueueFull | LossReason::LinkDown => 0,
+            LossReason::CableCut | LossReason::Silent => LOST,
+            _ => return,
+        };
+        self.dropped.push((now.as_ps(), src.port() + lost));
     }
 
     fn free(&mut self, number: Slot) {
@@ -353,6 +359,8 @@ impl Wire for Far {
 enum Told {
     Send(Packet<u32>),
     Down(Outage),
+    Cut(Time),
+    Loses(Time, PacketLoss),
 }
 
 impl Port {
@@ -372,12 +380,14 @@ impl Port {
             Told::Down(outage) => {
                 self.link_down(now, outage, far);
             }
+            Told::Cut(until) => self.begin_cut(now, until),
+            Told::Loses(until, loss) => self.begin_loss(until, loss),
         }
     }
 }
 
 /// runs a port alone: at the times of `Wire::due`, and by `Port::due` once something comes for
-/// it. at any time what it is given comes before what it does
+/// it, where it recovers when it can. at any time what it is given comes before what it does
 fn alone(port: Port, given: &[(Time, Told)]) -> Far {
     let (mut timed, mut far) = (port.clone(), Far::default());
     let mut left = given.iter().peekable();
@@ -393,12 +403,17 @@ fn alone(port: Port, given: &[(Time, Told)]) -> Far {
             break;
         }
     }
+    let was_plain = port.is_plain();
     let (mut served, mut same) = (port, Far::default());
     for (at, told) in given {
         served.catch_up(*at, &mut same);
+        served.recover(*at);
         served.is_told(*at, *told, &mut same);
     }
     served.catch_up(Time::MAX, &mut same);
+    if served.recover(Time::MAX) {
+        assert_eq!(served.is_plain(), was_plain);
+    }
     assert!((&far.arrived, &far.dropped) == (&same.arrived, &same.dropped));
     assert!(far.numbers.is_empty() && same.numbers.is_empty());
     far
@@ -670,4 +685,44 @@ fn marks_can_count_all_classes_of_a_port() {
     };
     assert_eq!(sent(MarkAt::Enqueue), [0, 3, 1, 2]);
     assert_eq!(sent(MarkAt::Port), [0, 3 + MARKED, 1, 2]);
+}
+
+/// outages, cuts that the port is late to notice, and faults, in any order. each packet arrives, is
+/// dropped or gets lost, and the port is back on its fast path in the end
+#[test]
+fn a_port_recovers_from_faults() {
+    let mut fates = [0; 3];
+    for seed in 0..200 {
+        let (given, words) = schedule(seed);
+        let mut dice = Random::new(seed, 0, 2);
+        let packets = (0..).zip(&given).map(|(number, packet)| {
+            let told = Told::Send(numbered(number, 0, packet.bytes));
+            (Time::from_ps(packet.at), told)
+        });
+        let words = words.iter().flat_map(|word| {
+            let [at, until] = [word.at, word.until].map(Time::from_ps);
+            let later = Time::from_ps(word.at + 2 * dice.below(30_000));
+            let outage = Told::Down(word.outage());
+            match dice.below(3) {
+                0 => vec![(at, outage)],
+                1 if later < until => vec![(at, Told::Cut(until)), (later, outage)],
+                1 => vec![(at, Told::Cut(until))],
+                _ => {
+                    let loss = LossModel::random(0.5).into();
+                    vec![(at, Told::Loses(until, loss))]
+                }
+            }
+        });
+        let mut told: Vec<_> = packets.chain(words).collect();
+        told.sort_by_key(|(at, _)| *at);
+        let far = alone(made(LINK, &[ROOM]), &told);
+        let lost = far.dropped.iter().filter(|(_, number)| *number >= LOST);
+        let lost = lost.count();
+        let all = [far.arrived.len(), far.dropped.len() - lost, lost];
+        assert_eq!(all.iter().sum::<usize>(), given.len());
+        for (fate, count) in fates.iter_mut().zip(all) {
+            *fate += count;
+        }
+    }
+    assert!(fates.iter().all(|count| *count > 5_000), "{fates:?}");
 }

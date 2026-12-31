@@ -42,11 +42,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let quarter = Duration::from_ps(rtt.as_ps() / 8);
     let seconds = Duration::from_s(options.number("seconds", 60)?);
     let link = |speed, delay, loss| Link {
-        speed,
-        preamble: 0,
-        ifg: 0,
-        delay,
         loss,
+        ..Link::new(speed, delay)
     };
     let lost = match options.number("loss", 0)? {
         0 => LossModel::None,

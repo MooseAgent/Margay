@@ -56,6 +56,11 @@ impl Address {
     }
 
     #[inline(always)]
+    pub(super) const fn bits(self) -> u32 {
+        self.0
+    }
+
+    #[inline(always)]
     pub const fn switch(self) -> SwitchId {
         SwitchId(self.0 >> 16)
     }

@@ -10,6 +10,8 @@ use std::fmt;
 pub enum InputError {
     NoSuchNode(NodeId),
     NoSuchPart(Part),
+    /// the node does not take such an input: `Node::accepts`
+    Refused(NodeId),
     /// too late to divide it
     HasEdges(NodeId),
     ZeroDelay {
@@ -67,6 +69,7 @@ impl fmt::Display for InputError {
             InputError::NoSuchPart(part) => {
                 write!(f, "node {} has no part {}", part.node.0, part.number)
             }
+            InputError::Refused(node) => write!(f, "node {} takes no such input", node.0),
             InputError::HasEdges(node) => {
                 write!(f, "node {} has edges, and is divided before that", node.0)
             }

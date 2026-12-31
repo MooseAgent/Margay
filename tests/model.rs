@@ -7,9 +7,9 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Device, FatTree, Flow, HostId, Link, LinkState, Loss, LossModel, MarkAt, Marking,
-    Network, NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed, SwitchId,
-    Trimming, cable, open_loop,
+    Address, Device, FatTree, Flow, HostId, Link, LinkState, Loss, LossModel, LossReason, MarkAt,
+    Marking, Network, NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed,
+    SwitchId, Trimming, cable, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -305,7 +305,7 @@ fn a_full_queue_drops_and_neither_sender_wins_the_room() {
     // by where the senders attach
     let dropped = |sender| {
         let from = Address::new(SwitchId(0), sender);
-        let lost = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss::Dropped { src, bytes: 1_000, .. }) if *src == from));
+        let lost = ran.trace.iter().filter(|(.., record)| matches!(record, Record::Loss(Loss { reason: LossReason::QueueFull, src, bytes: 1_000, .. }) if *src == from));
         lost.count() as u64
     };
     assert_eq!(
@@ -468,7 +468,15 @@ fn a_line_loses_every_third_frame_one_way() {
     assert_eq!(first, Some(arrived(7, 0, took)));
     assert_eq!(ran.received(), [(Time::ZERO + took, hosts[1], 0, took)]);
     let lost: Vec<_> = (ran.trace.iter())
-        .filter(|(.., record)| matches!(record, Record::Loss(Loss::Corrupted { .. })))
+        .filter(|(.., record)| {
+            matches!(
+                record,
+                Record::Loss(Loss {
+                    reason: LossReason::Corrupted,
+                    ..
+                })
+            )
+        })
         .map(|(time, node, _)| (*time, *node))
         .collect();
     let first = ran.nodes.hosts[0];
@@ -516,7 +524,8 @@ fn a_line_loses_frames_by_chance_as_the_seed_says() {
 fn a_link_that_retries_is_late_and_loses_nothing() {
     let turnaround = Duration::from_ns(100);
     let chance = 429_496_730;
-    let (mut network, hosts) = lossy(1, LossModel::LinkLayerRetry { chance, turnaround });
+    let (mut network, hosts) = lossy(1, LossModel::Bernoulli(chance));
+    network.link_from((hosts[0], 0)).unwrap().retry = Some(turnaround);
     let message = Flow::new(hosts[1], 0, 20_000 * PAYLOAD);
     network.start(Time::ZERO, hosts[0], message).unwrap();
     let ran = run(network);
@@ -582,7 +591,10 @@ fn every_host_reaches_every_other() {
     assert_eq!(ran.received().len(), 6 * 5);
     assert!(!ran.trace.iter().any(|(.., record)| matches!(
         record,
-        Record::Loss(Loss::Unroutable { .. } | Loss::Dropped { .. })
+        Record::Loss(Loss {
+            reason: LossReason::Unroutable | LossReason::QueueFull,
+            ..
+        })
     )));
 }
 
@@ -650,7 +662,18 @@ fn a_frame_for_nowhere_is_recorded() {
         .unwrap();
     let dst = network.address(far, 0).unwrap();
     let ran = run(network);
-    let [(_, node, Record::Loss(Loss::Unroutable { dst: to, .. }))] = &ran.trace[..] else {
+    let [
+        (
+            _,
+            node,
+            Record::Loss(Loss {
+                reason: LossReason::Unroutable,
+                dst: to,
+                ..
+            }),
+        ),
+    ] = &ran.trace[..]
+    else {
         panic!("{:?}", ran.trace);
     };
     assert_eq!((*node, *to), (ran.nodes.switches[0], dst));

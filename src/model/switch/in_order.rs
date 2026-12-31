@@ -5,10 +5,10 @@ use super::asic::Execution;
 use super::due_ports::DuePorts;
 use super::{EffectsOf, InboxOf, OutboxOf, Part, Switch, Timer};
 use crate::kernel::{Duration, Effects, OutEdge, Slot, Store, Time};
+use crate::model::loss::{Loss, LossReason};
 use crate::model::packet::{Control, Frame};
-use crate::model::port::Outage;
 use crate::model::program::{HeadersOf, Program};
-use crate::model::{Input, Loss, Record, Wire};
+use crate::model::{Input, Record, Wire};
 
 struct InOrder<'a, H, S: Program<H>, R, A> {
     effects: EffectsOf<'a, H, S, R, A>,
@@ -66,23 +66,22 @@ impl<H, S: Program<H>> Switch<H, S> {
                 match inbox.input() {
                     Some((_, Input::Program(input))) => data_plane.input(now, input, run),
                     Some((_, Input::Reroute(routes))) => data_plane.hardware.routes = routes,
-                    Some((_, Input::LinkDown { port, outage })) => {
-                        let Some(at) = ports.get(port as usize) else {
-                            continue;
-                        };
-                        if let Outage::CableCut { until } = outage
-                            && (is_whole || !sends(port))
-                        {
-                            cuts.begin(now, at, port, until);
+                    Some((_, Input::CableCut { port, until })) => {
+                        if is_whole || !sends(port) {
+                            cuts.begin(now, &ports[port as usize], port, until);
                         }
                         if sends(port) {
-                            data_plane.link_down(now, port, outage, run);
+                            data_plane.hardware.begin_cut(now, port, until);
                         }
                     }
+                    Some((_, Input::LinkLoss { port, until, loss })) => {
+                        data_plane.hardware.begin_loss(port, until, loss);
+                    }
+                    Some((_, Input::LinkDown { port, outage })) => {
+                        data_plane.link_down(now, port, outage, run);
+                    }
                     Some((_, Input::LinkSpeed { port, speed })) if sends(port) => {
-                        if let Some(at) = data_plane.hardware.ports.get_mut(port as usize) {
-                            at.set_speed(now, speed, run);
-                        }
+                        data_plane.hardware.ports[port as usize].set_speed(now, speed, run);
                     }
                     _ => {}
                 }
@@ -105,7 +104,8 @@ impl<H, S: Program<H>> Switch<H, S> {
                     && cuts.hit(now, at, port, packet.bytes())
                 {
                     out.bodies.take(headers);
-                    out.record(now, 0, || Record::Loss(Loss::corrupted(packet)));
+                    let loss = || Loss::of(packet, LossReason::CableCut, Some(port));
+                    out.record(now, 0, || Record::Loss(loss()));
                     continue;
                 }
                 if let Some(others) = others

@@ -4,10 +4,11 @@ use super::app::{Application, Host, ReceivedFlow};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
+use super::loss::{Loss, LossReason};
 use super::packet::{Address, CONTROL, Connections, Control, Fields, Frame, Headers, Packet};
 use super::port::{Admission, HeldBy, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
-use super::{Device, Input, InputOf, Loss, Record, RecordOf, Wire};
+use super::{Device, Input, InputOf, Record, RecordOf, Wire};
 use crate::kernel::{Delivery, Duration, Effects, InboxOf, Outbox, OutboxOf, Time, Timers};
 use std::convert::Infallible;
 use std::hash::Hash;
@@ -227,6 +228,8 @@ struct LinkLayer<G> {
     notices: Vec<Notice>,
     /// none until a cable is cut
     cuts: Option<Box<Cuts>>,
+    /// ports with an outage or a fault
+    impaired: Vec<u32>,
 }
 
 /// the flows the application has started
@@ -377,6 +380,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                     directory,
                     notices: Vec::new(),
                     cuts: None,
+                    impaired: Vec::new(),
                 },
                 transport,
                 app,
@@ -425,6 +429,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         let HostNode { stack, timers } = self;
+        if !stack.link.impaired.is_empty() {
+            stack.link.recover(inbox.since());
+        }
         out.bodies.fetch(inbox);
         inbox.sort();
         stack.link.limit = inbox.until().min(stack.link.cc_update());
@@ -465,6 +472,18 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
 }
 
 impl<G: Copy> LinkLayer<G> {
+    /// as `Hardware::recover`
+    #[cold]
+    fn recover(&mut self, since: Time) {
+        let ports = &mut self.ports;
+        self.impaired
+            .retain(|port| !ports[*port].port.recover(since));
+        if let Some(credits) = &mut self.credits {
+            let lossy = || ports.all().iter().any(|at| at.port.loses_packets());
+            credits.may_lose = !self.impaired.is_empty() || lossy();
+        }
+    }
+
     /// when a CC_Update leaves
     #[inline(always)]
     fn cc_update(&self) -> Time {
@@ -492,8 +511,17 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut EffectsOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
+            Input::CableCut { port, until } => {
+                let LinkLayer { cuts, ports, .. } = &mut self.link;
+                let cuts = cuts.get_or_insert_default();
+                cuts.begin(now, &ports[port].port, port, until);
+                self.impair(now, port, out, |at| at.begin_cut(now, until));
+            }
+            Input::LinkLoss { port, until, loss } => {
+                self.impair(now, port, out, |at| at.begin_loss(until, loss));
+            }
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
-            Input::LinkSpeed { port, speed } if port < self.link.ports.all().len() as u32 => {
+            Input::LinkSpeed { port, speed } => {
                 self.link.ports[port].port.set_speed(now, speed, out);
             }
             _ => {}
@@ -559,14 +587,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             && cuts.may_hit(now)
             && cuts.hit(now, &ports[port].port, port, packet.bytes())
         {
-            return out.lost(now, || Loss::corrupted(packet));
+            return out.lost(now, || Loss::of(packet, LossReason::CableCut, Some(port)));
         }
         let (_, mut host) = self.parts(now, out);
         host.nic.arrives(port, packet.class(), packet.bytes());
         let dst = packet.dst();
         match headers {
             _ if host.nic.link.ports[port].address != dst && !dst.is_link_local() => {
-                return host.nic.out.lost(now, || Loss::Unroutable { dst });
+                let loss = || Loss::of(packet, LossReason::Unroutable, None);
+                return host.nic.out.lost(now, loss);
             }
             Headers::Message(message) => {
                 let device = host.nic.link.directory.device(packet.src());
@@ -662,16 +691,25 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         self.settle(now, out);
     }
 
+    /// something happens to `port` that it is not told
+    fn impair(
+        &mut self,
+        now: Time,
+        port: u32,
+        out: &mut EffectsOf<T, A, S>,
+        fault: impl FnOnce(&mut Port<S::Shim>),
+    ) {
+        let (_, mut host) = self.parts(now, out);
+        host.nic.link.impaired.push(port);
+        host.nic.serve(port, |at, _| fault(at));
+        if let Some(credits) = &mut host.nic.link.credits {
+            credits.may_lose = true;
+        }
+    }
+
     fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut EffectsOf<T, A, S>) {
         let (app, mut host) = self.parts(now, out);
-        if port >= host.nic.ports() {
-            return;
-        }
-        if let Outage::CableCut { until } = outage {
-            let LinkLayer { cuts, ports, .. } = &mut *host.nic.link;
-            let cuts = cuts.get_or_insert_default();
-            cuts.begin(now, &ports[port].port, port, until);
-        }
+        host.nic.link.impaired.push(port);
         let freed = host
             .nic
             .serve(port, |port, wire| port.link_down(now, outage, wire));

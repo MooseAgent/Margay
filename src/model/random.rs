@@ -19,6 +19,11 @@ impl Random {
         mix(self.0)
     }
 
+    /// another stream, by where this one is. this one goes on as if nothing had asked
+    pub(super) fn fork(&self) -> Random {
+        Random(mix(!self.0))
+    }
+
     /// uniform in `0..below`, short of it by at most `below` in 2^64
     pub fn below(&mut self, below: u64) -> u64 {
         ((u128::from(self.next()) * u128::from(below)) >> 64) as u64

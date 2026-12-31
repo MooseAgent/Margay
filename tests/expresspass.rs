@@ -8,8 +8,8 @@ use margay::model::expresspass::{Completion, Config};
 use margay::model::presets::ns2_xpass_f4e38bc::{expresspass, queues};
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::{
-    ExpressPass, Flow, HostId, Link, Loss, Multipath, Network, NetworkError, Queue, Random, Record,
-    Speed, SwitchId,
+    ExpressPass, Flow, HostId, Link, Loss, LossReason, Multipath, Network, NetworkError, Queue,
+    Random, Record, Speed, SwitchId,
 };
 
 const LINK: Link = Link::new(Speed::gbps(10), Duration::from_us(1));
@@ -46,7 +46,11 @@ fn run(config: Config, queues: &[Queue], flows: &[(Time, u64)]) -> (Vec<Option<T
                 assert_eq!(size, flows[flow as usize].1);
                 assert_eq!(done[flow as usize].replace(time), None);
             }
-            Record::Loss(Loss::Dropped { bytes, .. }) if bytes >= 1_000 => lost += 1,
+            Record::Loss(Loss {
+                reason: LossReason::QueueFull,
+                bytes,
+                ..
+            }) if bytes >= 1_000 => lost += 1,
             _ => {}
         }
     }
@@ -138,7 +142,7 @@ fn credits_take_the_path_of_the_data() {
         let mut trace = Vec::new();
         let mut run = Both::with_checksum(network.build().unwrap().0);
         run.run(Time::MAX, &mut trace).unwrap();
-        let lost = |(.., record): &&(_, _, Record<Completion>)| matches!(record, Record::Loss(Loss::Dropped { bytes, .. }) if *bytes >= 1_000);
+        let lost = |(.., record): &&(_, _, Record<Completion>)| matches!(record, Record::Loss(Loss { reason: LossReason::QueueFull, bytes, .. }) if *bytes >= 1_000);
         assert_eq!(trace.iter().filter(lost).count(), 0);
         fcts.extend(trace.iter().filter_map(|(.., record)| match record {
             Record::Transport(Completion { fct, .. }) => Some(*fct),

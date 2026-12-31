@@ -25,8 +25,8 @@ use margay::model::rotor_lb::{self, Direct, RotorLb};
 use margay::model::tcp::{self, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    Flow, HostId, Link, Loss, Ndp, Network, OpenLoop, Program, Queue, Random, Rate, Record,
-    RotorSchedule, SwitchId, Transport, ndp,
+    Flow, HostId, Link, Loss, LossReason, Ndp, Network, OpenLoop, Program, Queue, Random, Rate,
+    Record, RotorSchedule, SwitchId, Transport, ndp,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -255,7 +255,10 @@ where
                         fcts.push((size, (time - at).as_ps() as f64 / 1e6));
                     }
                 }
-                Record::Loss(Loss::Trimmed { .. }) => trimmed += 1,
+                Record::Loss(Loss {
+                    reason: LossReason::Trimmed,
+                    ..
+                }) => trimmed += 1,
                 Record::Loss(_) => dropped += 1,
                 _ => {}
             }

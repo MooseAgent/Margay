@@ -11,8 +11,8 @@ use margay::model::presets::{
 use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, Ndp,
-    Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, ReceivedFlow, Record,
+    Application, Device, FatTree, Flow, Host, HostId, LeafSpine, Link, Loss, LossModel, LossReason,
+    Ndp, Network, NetworkError, Nic, OpenLoop, Packet, Queue, Random, Rate, ReceivedFlow, Record,
     RingAllReduce, Roce, Speed, SwitchId, Transport, Trimming, Uet, WhileDown, ndp, open_loop,
 };
 use std::convert::Infallible;
@@ -630,7 +630,10 @@ fn a_ring_over_ndp_ends() {
     let losses = trace.iter().filter(|(.., record)| {
         matches!(
             record,
-            Record::Loss(Loss::Dropped { .. } | Loss::Unroutable { .. })
+            Record::Loss(Loss {
+                reason: LossReason::QueueFull | LossReason::Unroutable,
+                ..
+            })
         )
     });
     assert_eq!(losses.count(), 0);

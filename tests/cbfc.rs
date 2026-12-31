@@ -7,9 +7,9 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::{hpcc_2019, ieee_802_3dj_2026::ethernet};
 use margay::model::roce::control::FixedRate;
 use margay::model::{
-    Buffer, Cbfc, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, Network,
-    NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Rate, Record, Roce, RoundRobin,
-    Speed, SwitchId, Xoff, open_loop,
+    Buffer, Cbfc, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, LossReason,
+    Network, NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Rate, Record, Roce,
+    RoundRobin, Speed, SwitchId, Xoff, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -77,7 +77,10 @@ fn finish(network: Network<OpenLoop>) -> Ran {
             Record::Transport(open_loop::Completion { src, flow, .. }) => {
                 ran.done.push((src, flow, time));
             }
-            Record::Loss(Loss::Corrupted { .. }) => ran.lost.0 += 1,
+            Record::Loss(Loss {
+                reason: LossReason::Corrupted,
+                ..
+            }) => ran.lost.0 += 1,
             Record::Loss(_) => ran.lost.1 += 1,
             _ => panic!("{record:?}"),
         }

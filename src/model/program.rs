@@ -279,8 +279,8 @@ pub trait Asic<H, S: Program<H>> {
         self.enqueue(port, packet, u64::MAX);
     }
     /// `send`, and says what has become of the packet. `threshold`: bytes that the queue of its
-    /// class may hold with it. beyond that it is trimmed or dropped, as where the queue is full.
-    /// all that a program sends goes this way
+    /// class may hold with it. beyond that it is trimmed or dropped, as where the queue is full. at
+    /// an idle port it does not wait in a queue, and leaves. all that a program sends goes this way
     fn enqueue(&mut self, port: u32, packet: Descriptor<S::Shim>, threshold: u64) -> Admission;
     /// another packet like this one, as for a multicast group
     fn replicate(&mut self, packet: &Descriptor<S::Shim>) -> Descriptor<S::Shim>

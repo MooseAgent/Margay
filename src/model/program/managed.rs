@@ -57,6 +57,7 @@ pub trait Queues<H, M: TrafficManager<H>> {
     fn header(&mut self, packet: &Descriptor<Self::Shim>) -> Option<&mut H>;
     /// the program may have set a lower `threshold`
     fn enqueue(&mut self, port: u32, packet: Descriptor<Self::Shim>, threshold: u64) -> Admission;
+    fn drop(&mut self, packet: Descriptor<Self::Shim>);
     fn pause_upstream(&mut self, port: u32, class: u8);
     fn resume_upstream(&mut self, port: u32, class: u8);
     fn free_buffer(&mut self) -> Option<u64>;
@@ -278,6 +279,10 @@ where
     fn enqueue(&mut self, port: u32, packet: Descriptor<P::Shim>, threshold: u64) -> Admission {
         let threshold = threshold.min(self.threshold);
         self.asic.enqueue(port, packet, threshold)
+    }
+
+    fn drop(&mut self, packet: Descriptor<P::Shim>) {
+        self.asic.drop(packet);
     }
 
     fn pause_upstream(&mut self, port: u32, class: u8) {

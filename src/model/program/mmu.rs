@@ -272,11 +272,15 @@ impl<H: Clone> TrafficManager<H> for Mmu<H> {
             Some(at) => self.admits(at, bytes, queues.header(&packet)),
             None => self.used + bytes <= self.config.size,
         };
-        let threshold = if admits { u64::MAX } else { 0 };
-        let admission = queues.enqueue(port, packet, threshold);
+        // also where its port is idle: a packet that leaves at once was in the buffer
+        if !admits {
+            queues.drop(packet);
+            return Admission::Dropped;
+        }
+        let admission = queues.enqueue(port, packet, u64::MAX);
         match admission {
             Admission::Accepted => {}
-            // by this, with its link, or by the size of the queue itself
+            // with its link, or by the size of the queue itself
             Admission::Dropped => return admission,
             Admission::Trimmed => panic!("a queue in the pools of the buffer does not trim"),
         }

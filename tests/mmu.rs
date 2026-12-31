@@ -111,6 +111,15 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
     }
 }
 
+/// a class that has no part of the buffer gets nothing through, though the port it goes to is idle
+#[test]
+fn a_packet_without_room_is_dropped_at_an_idle_port() {
+    let none = Sharing::Sonic { lossy: Alpha(0, 1) };
+    let senders = [(4, LOSSY, 10), (0, LOSSY, 0), (0, LOSSY, 0), (0, LOSSY, 0)];
+    let ran = run(none, senders, Time::ZERO + Duration::from_us(2));
+    assert_eq!((ran.dropped, ran.mmu().used()), (10, (0, 0)));
+}
+
 /// hosts 0 and 1 send to host 4 in the lossless class, and hosts 2 and 3 to host 0 in the
 /// lossy one, all without end. in SONiC a lossy queue may hold `0.8 - q` of the pool, so 0.4,
 /// and two lossless ones `2 (1 - 0.4 - q)`, which is 0.4 too. alone they would hold 2/3. in

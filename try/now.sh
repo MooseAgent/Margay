@@ -50,8 +50,8 @@ once() {
     esac
 }
 turns=${TURNS:-7}
-for what in 'clos 16 16 20000' 'clos 64 32 2500' 'clos 256 32 500' 'ue 16 /tmp/1024.cm' 'ue 32 /tmp/8192.cm' 'ue 16 /tmp/1024.quarter.cm' 'ue 32 /tmp/8192.quarter.cm' 'ue 16 /tmp/1024.scattered.cm' 'ue 32 /tmp/8192.scattered.cm' 'ue 16 /tmp/1024.small.cm'; do
-    for threads in 2 3 4; do
+for what in 'clos 16 16 20000' 'clos 64 32 2500' 'clos 256 32 500' 'ue 16 /tmp/1024.cm' 'ue 32 /tmp/8192.cm' 'ue 16 /tmp/1024.quarter.cm' 'ue 32 /tmp/8192.quarter.cm'; do
+    for threads in 1 2 3 4; do
         for ((turn = 0; turn < turns; turn++)); do
             for ((i = 0; i < ${#names[@]}; i++)); do
                 # each version comes at every place

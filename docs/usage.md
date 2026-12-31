@@ -21,7 +21,16 @@ network.attach(nic, tor, ethernet(800, cable(2)), (&queues, &queues))?;
 network.fiber(nic, ocs, ethernet(800, cable(50)), &queues, lock)?;
 ```
 
-A `Queue` has a size and optionally ECN marking, trimming, a rank order, a place in a round robin or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control, and a program can manage it: `Abm` as ABM does, and `Mmu` as SONiC or Reverie. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
+A `Queue` has a size and optionally ECN marking, trimming, a rank order, a place in a round robin or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
+
+Every switch can run a program, which picks the port of a packet, and a traffic manager, which says what the queue at that port may hold. Any two go together. These switches balance load by flowlets over a buffer that ABM manages:
+
+```rust
+let switches = Managed::new(LetFlow::new(gap), Abm::new(abm_2022::abm()));
+let mut network = Network::with_program(seed, switches);
+```
+
+`Managed::new((), manager)` only forwards. `Mmu` is the traffic manager of SONiC, or that of Reverie. `Telemetry` adds the metadata of a hop to the headers of HPCC or PowerTCP behind any program.
 
 ## Parameters
 
@@ -83,6 +92,8 @@ A flow that depends on earlier ones needs an `Application`. An application sees 
 
 `RingAllReduce` is an application. A member sends a chunk on as soon as it has arrived, and is done when the last one has. `window` limits how many of its chunks are on their way at once. NCCL has room for 2. With a window of 1, a member waits for the ACK of a chunk before it sends the next, so each step but the last takes one way longer.
 
+Hosts can run different applications. In a network of `Either<RingAllReduce, ()>`, the members of a ring have `Either::First(ring)`, and hosts with other flows `Either::Second(())`.
+
 ## Running
 
 `Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
@@ -133,7 +144,7 @@ for routes in network.routes(&without)? {
 | one for RoCEv2 | `roce::RateControl` | `src/model/roce/dctcp.rs` |
 | a transport | `Transport` | `src/model/open_loop.rs` |
 | load balancing or in-network state | `Program` | `src/model/program/drill.rs` |
-| telemetry | `Program` with `egress` alone, which costs least | `src/model/program/telemetry.rs` |
+| buffer management, marking or telemetry | `TrafficManager` | `src/model/program/abm.rs`, or `telemetry.rs` for one with `egress` alone, which costs least |
 | an application | `Application` | `src/model/app.rs` |
 
 A flow has a destination, an id and a size. What else a transport has to know of a flow, such as a deadline or a path, it looks up by the id in a table that it is built with.

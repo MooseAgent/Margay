@@ -11,10 +11,10 @@ use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, u
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
     Admission, Alpha, Asic, Buffer, Cbfc, CreditLimit, Descriptor, DeviceId, Events, ExpressPass,
-    FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, MarkAt, Marking,
+    FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, Managed, MarkAt, Marking,
     MessageHandler, Multipath, Ndp, Network, OpenLoop, Packet, Pfc, PortCounters, PortId, Program,
-    Queue, QueueDiscipline, Random, Rate, Record, RoundRobin, Shaper, Source, Speed, SwitchId, Tcp,
-    Transport, Trimming, Uet, WhileDown, Xoff, open_loop,
+    Queue, QueueDiscipline, Queues, Random, Rate, Record, RoundRobin, Shaper, Source, Speed,
+    SwitchId, Tcp, TrafficManager, Transport, Trimming, Uet, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -295,6 +295,103 @@ impl<H: Clone, const INGRESS: bool, const EGRESS: bool> Program<H> for Anything<
         packet.shim = (packet.shim ^ seen).wrapping_mul(0x9e37_79b9);
         if packet.shim >> 28 == 0 {
             packet.set_bytes(packet.bytes() + 4);
+        }
+    }
+}
+
+/// does at random whatever a traffic manager may do
+#[derive(Clone)]
+struct Meddler<const DEQUEUED: bool> {
+    /// of 1,000 packets, how many it does each thing to
+    odds: [u64; 5],
+    classes: u64,
+    /// by port, packets that have come into its queues and not left them. a queue by rank does not
+    /// tell of those that it drops, so there may be fewer
+    queued: Vec<u32>,
+}
+
+impl<const DEQUEUED: bool> Meddler<DEQUEUED> {
+    fn draw(dice: &mut Dice, classes: u64) -> Self {
+        let most = dice.one(&[2, 20, 70]);
+        Meddler {
+            odds: [(); 5].map(|()| dice.some(60, |dice| dice.between(0, most)).unwrap_or(0)),
+            classes,
+            queued: Vec::new(),
+        }
+    }
+}
+
+impl<H, const DEQUEUED: bool> TrafficManager<H> for Meddler<DEQUEUED> {
+    /// a pause ends
+    type Timer = (u32, u8);
+    /// bytes sent
+    type Registers = u64;
+
+    const EVENTS: Events = match DEQUEUED {
+        true => Events::NONE.ingress().egress().dequeued(),
+        false => Events::NONE.ingress().egress(),
+    };
+
+    fn enqueue<Q: Queues<H, Self>>(
+        &mut self,
+        port: u32,
+        mut packet: Descriptor<Q::Shim>,
+        queues: &mut Q,
+    ) -> Admission {
+        let mut drawn = queues.random().below(1_000);
+        let act = self.odds.iter().position(|odds| {
+            let is_it = drawn < *odds;
+            drawn = drawn.saturating_sub(*odds);
+            is_it
+        });
+        let bytes = 1 + queues.random().below(9_000);
+        let threshold = match act {
+            Some(0) => queues.port(port).class_queue_length(packet.class()) + bytes,
+            Some(1) => {
+                let other = bytes as u32 % queues.ports();
+                *queues.registers(other) % (4 * bytes)
+            }
+            Some(2) => queues.free_buffer().unwrap_or(bytes) / 2,
+            Some(3) => {
+                packet.mark();
+                packet.set_class((bytes % self.classes) as u8);
+                u64::MAX
+            }
+            Some(4) => {
+                if let Some(from) = packet.ingress_port() {
+                    let class = (bytes % self.classes) as u8;
+                    queues.pause_upstream(from, class);
+                    queues.timer(Duration::from_ns(bytes), (from, class));
+                }
+                u64::MAX
+            }
+            _ => u64::MAX,
+        };
+        let admission = queues.enqueue(port, packet, threshold);
+        if DEQUEUED && admission != Admission::Dropped {
+            self.queued.resize(queues.ports() as usize, 0);
+            self.queued[port as usize] += 1;
+        }
+        admission
+    }
+
+    fn dequeued<Q: Queues<H, Self>>(&mut self, port: u32, _: u8, _: &mut Q) {
+        let queued = &mut self.queued[port as usize];
+        *queued = queued
+            .checked_sub(1)
+            .expect("it came into its queue before");
+    }
+
+    fn timer<Q: Queues<H, Self>>(&mut self, (port, class): (u32, u8), queues: &mut Q) {
+        queues.resume_upstream(port, class);
+    }
+
+    fn egress<G, P: Hop<H, G>>(sent: &mut u64, hop: &mut P) {
+        let queued = hop.queue_length();
+        let packet = hop.packet();
+        *sent += u64::from(packet.bytes());
+        if (*sent ^ queued) % 7 == 0 {
+            packet.mark();
         }
     }
 }
@@ -1028,6 +1125,45 @@ fn any_program_fares_the_same_in_both_orders() {
             _ => {
                 let network = dice.network(Anything::<true, true>::draw, Some(()));
                 fares_the_same(network, dice, 100)
+            }
+        };
+        counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
+    }
+    let [lost, marked, paused] = counts;
+    assert!(
+        lost > 10_000 && marked > 1_000 && paused > 100,
+        "{counts:?}"
+    );
+}
+
+/// so does a traffic manager, whatever program it is behind
+#[test]
+fn any_traffic_manager_fares_the_same_in_both_orders() {
+    let mut counts = [0; 3];
+    for seed in 0..300 {
+        println!("seed {seed}");
+        let dice = &mut Dice(Random::new(seed, 3, 0));
+        let ran = match dice.between(0, 2) {
+            0 => {
+                let network = dice.network(
+                    |dice, classes, _, _| Managed::new((), Meddler::<false>::draw(dice, classes)),
+                    None,
+                );
+                fares_the_same(network, dice, 100)
+            }
+            1 => {
+                let make = |dice: &mut Dice, classes, switches, circuits| {
+                    let program = Anything::<true, true>::draw(dice, classes, switches, circuits);
+                    Managed::new(program, Meddler::<false>::draw(dice, classes))
+                };
+                fares_the_same(dice.network(make, Some(())), dice, 100)
+            }
+            _ => {
+                let make = |dice: &mut Dice, classes, switches, circuits| {
+                    let program = Anything::<true, false>::draw(dice, classes, switches, circuits);
+                    Managed::new(program, Meddler::<true>::draw(dice, classes))
+                };
+                fares_the_same(dice.network(make, Some(())), dice, 100)
             }
         };
         counts = [0, 1, 2].map(|at| counts[at] + ran[at]);

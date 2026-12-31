@@ -373,3 +373,94 @@ fn telemetry_stands_behind_any_program() {
         assert!(behind != without, "seed {seed}");
     }
 }
+
+/// pauses class 0 at the far end of port 0 for a time that begins so long after the first packet, in
+/// ns, and ends so long after it
+#[derive(Clone)]
+struct Pauses(Option<[u64; 2]>);
+
+impl<H> Program<H> for Pauses {
+    type Shim = ();
+    type Message = Infallible;
+    /// or the end of the pause
+    type Timer = bool;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Registers = ();
+
+    const EVENTS: Events = Events::NONE.ingress();
+
+    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        for (at, paused) in self.0.take().into_iter().flatten().zip([true, false]) {
+            asic.timer(Duration::from_ns(at), paused);
+        }
+        asic.forward(packet);
+    }
+
+    fn timer<X: Asic<H, Self>>(&mut self, paused: bool, asic: &mut X) {
+        match paused {
+            true => asic.pause_upstream(0, 0),
+            false => asic.resume_upstream(0, 0),
+        }
+    }
+}
+
+impl<H> TrafficManager<H> for Pauses {
+    type Timer = bool;
+    type Registers = ();
+
+    const EVENTS: Events = Events::NONE.ingress();
+
+    fn enqueue<Q: Queues<H, Self>>(
+        &mut self,
+        port: u32,
+        packet: Descriptor<Q::Shim>,
+        queues: &mut Q,
+    ) -> Admission {
+        for (at, paused) in self.0.take().into_iter().flatten().zip([true, false]) {
+            queues.timer(Duration::from_ns(at), paused);
+        }
+        queues.enqueue(port, packet, u64::MAX)
+    }
+
+    fn timer<Q: Queues<H, Self>>(&mut self, paused: bool, queues: &mut Q) {
+        match paused {
+            true => queues.pause_upstream(0, 0),
+            false => queues.resume_upstream(0, 0),
+        }
+    }
+}
+
+/// a class that both have paused goes on once neither does
+#[test]
+fn a_class_is_paused_while_the_program_or_the_traffic_manager_pauses_it() {
+    for (first, second) in [
+        ([1_000, 3_000], [2_000, 5_000]),
+        ([1_000, 5_000], [2_000, 3_000]),
+    ] {
+        for (program, manager) in [(first, second), (second, first)] {
+            let program = Managed::new(Pauses(Some(program)), Pauses(Some(manager)));
+            let mut network = Network::with_program(1, program);
+            let switch = network.switch(LATENCY);
+            let queues = [Queue::new(1 << 40)];
+            let [from, to] = [(); 2].map(|()| {
+                let host = network.host(switch, LINK, (&queues, &queues), hosts(0), ());
+                host.unwrap()
+            });
+            network
+                .start(Time::ZERO, from, Flow::new(to, 0, 1 << 30))
+                .unwrap();
+            let (inputs, nodes) = network.build().unwrap();
+            let mut run = Both::with_checksum(inputs);
+            let mut sent = [1_000, 1_500, 3_000, 5_000, 5_500].map(|ns| {
+                // the first packet comes after 270 ns: its own length, a cable and the switch
+                let until = Time::ZERO + Duration::from_ns(ns + 270);
+                run.run(until, &mut Vec::new()).unwrap();
+                run.node(nodes.hosts[0]).port(0).counters().packets
+            });
+            sent[4] -= sent[3];
+            sent[3] -= sent[1];
+            assert!(sent[0] > 100 && sent[3] == 0 && sent[4] > 20, "{sent:?}");
+        }
+    }
+}

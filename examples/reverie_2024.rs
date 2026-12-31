@@ -259,6 +259,7 @@ fn simulate(
                 .switch()
                 .expect("a switch")
                 .program()
+                .manager()
                 .pauses()
         })
         .sum();

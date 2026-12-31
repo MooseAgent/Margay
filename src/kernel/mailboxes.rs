@@ -197,21 +197,31 @@ pub(super) struct PassSlot {
 }
 
 /// messages, and the bodies of those that have one
-type Packed<M, B> = (List<M>, Vec<B>);
+type Packed<M, B> = (List<M>, Bodies<B>);
 
-/// how many messages of a list for another domain have left their bodies here, and these
+/// the bodies of messages for another domain, in the order of these
 #[derive(Clone)]
 struct Bodies<B> {
+    /// how many messages of the list have been looked at
     messages: usize,
-    bodies: Vec<B>,
+    /// so many are there, and after them memory for more, without any
+    count: usize,
+    memory: Vec<Option<B>>,
 }
 
 impl<B> Default for Bodies<B> {
     fn default() -> Bodies<B> {
         Bodies {
             messages: 0,
-            bodies: Vec::new(),
+            count: 0,
+            memory: Vec::new(),
         }
+    }
+}
+
+impl<B> Bodies<B> {
+    fn packed(&mut self) -> &mut [Option<B>] {
+        &mut self.memory[..self.count]
     }
 }
 
@@ -221,7 +231,7 @@ pub(super) struct Mail<M, B> {
     /// from lists with fewer than `MANY`, and their bodies. a list as it is would be one more
     /// piece of memory that the thread there has to wait for
     single: Vec<(u32, Item<M>)>,
-    bodies: Vec<B>,
+    bodies: Vec<Option<B>>,
 }
 
 const MANY: usize = 8;
@@ -257,7 +267,7 @@ pub(super) struct Mailboxes<M, B> {
     /// the run has done all that was due before this time
     done_before: u64,
     pool: Pool<Item<M>>,
-    body_pool: Pool<B>,
+    body_pool: Pool<Option<B>>,
     /// each for the first pass in which its own is among those kept
     far: Wheel<Pending<M>>,
     /// what a run left in passes that the next cannot go back to
@@ -408,14 +418,14 @@ impl<M: Copy, B> Mailboxes<M, B> {
         let slot = self.mailboxes[place as usize].list(self.now.pass);
         self.pack(slot as u32, store);
         let list = std::mem::take(&mut self.lists[slot]);
-        let packed = &mut self.packed[slot - self.first_remote as usize];
-        let mut bodies = std::mem::take(packed).bodies;
+        let mut bodies = std::mem::take(&mut self.packed[slot - self.first_remote as usize]);
         self.mailboxes[place as usize].size = bits(list.count);
         if list.count < MANY {
-            mail.bodies.append(&mut bodies);
+            mail.bodies
+                .extend(bodies.packed().iter_mut().map(Option::take));
             (mail.single).extend(list.items().iter().map(|item| (there, *item)));
             self.pool.give(list.memory);
-            self.body_pool.give(bodies);
+            self.body_pool.give(bodies.memory);
         } else {
             mail.lists.push((there, (list, bodies)));
         }
@@ -436,12 +446,18 @@ impl<M: Copy, B> Mailboxes<M, B> {
     fn pack_more(&mut self, slot: u32, store: &mut Store<B>) {
         let list = &self.lists[slot as usize];
         let packed = &mut self.packed[(slot - self.first_remote) as usize];
-        if packed.bodies.capacity() == 0 {
+        if packed.memory.len() < list.memory.len() {
             let size = bits(list.memory.len());
-            let memory = self.body_pool.take(size);
-            packed.bodies = memory.unwrap_or_else(|| Vec::with_capacity(1 << size));
+            let mut memory = self.body_pool.take(size).unwrap_or_default();
+            memory.resize_with(1 << size, || None);
+            for (to, body) in memory.iter_mut().zip(packed.packed()) {
+                *to = body.take();
+            }
+            self.body_pool
+                .give(std::mem::replace(&mut packed.memory, memory));
         }
-        store.pack(&list.items()[packed.messages..], &mut packed.bodies);
+        let more = &list.items()[packed.messages..];
+        packed.count += store.pack(more, &mut packed.memory[packed.count..]);
         packed.messages = list.count;
     }
 
@@ -453,13 +469,18 @@ impl<M: Copy, B> Mailboxes<M, B> {
             let next = std::mem::replace(&mut mailbox.received, self.received.len() as u32);
             self.received.push((packed, next));
         }
-        let items = mail.single.iter_mut().map(|(_, item)| item);
-        store.unpack(items, &mut mail.bodies);
-        for (place, item) in mail.single.drain(..) {
+        let mut bodies = mail.bodies.iter_mut();
+        for (place, mut item) in mail.single.drain(..) {
+            if item.body.is_some()
+                && let Some(body) = bodies.next()
+            {
+                store.unpack(std::slice::from_mut(&mut item), std::slice::from_mut(body));
+            }
             let pass = self.now.pass;
             let slot = self.mailboxes[place as usize].list(pass) as u32;
             self.add((place, pass, slot), &item);
         }
+        mail.bodies.clear();
     }
 
     /// puts what other threads have for a part with what the thread itself has, after that: if
@@ -472,8 +493,8 @@ impl<M: Copy, B> Mailboxes<M, B> {
         while next != NOTHING {
             let (mut list, mut bodies);
             ((list, bodies), next) = std::mem::take(&mut self.received[next as usize]);
-            store.unpack(list.items_mut().iter_mut(), &mut bodies);
-            self.body_pool.give(bodies);
+            store.unpack(list.items_mut(), bodies.packed());
+            self.body_pool.give(bodies.memory);
             if own.is_empty() {
                 *own = list;
             } else {
@@ -605,8 +626,8 @@ impl<M: Copy, B> Mailboxes<M, B> {
         // what was packed for a pass that is not begun
         for (list, packed) in (self.first_remote as usize..).zip(&mut self.packed) {
             let items = &mut self.lists[list].items_mut()[..packed.messages];
-            store.unpack(items.iter_mut(), &mut packed.bodies);
-            packed.messages = 0;
+            store.unpack(items, packed.packed());
+            (packed.messages, packed.count) = (0, 0);
         }
         // what was taken over for a pass that is not done
         if !self.received.is_empty() {

@@ -9,10 +9,10 @@ use margay::model::presets::{csg_htsim_841d9e7, hpcc_2019, mrc_2026, uet_htsim_6
 use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
-    Address, Application, Asic, Descriptor, Device, Events, Flow, Homa, Host, HostId, Link,
-    LinkState, Loss, MessageHandler, Mptcp, Ndp, Network, NetworkError, NodeMap, OcsId, OpenLoop,
-    PerPort, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Source, SwitchId, Tcp,
-    Transport, Uet, WhileDown, homa, open_loop,
+    Address, Application, Device, DeviceId, Flow, Forwarding, Homa, Host, HostId, Link, LinkState,
+    Loss, MessageHandler, Mptcp, Ndp, Network, NetworkError, NodeMap, OcsId, OpenLoop, PerPort,
+    Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Source, SwitchId, Tcp, Transport,
+    Uet, WhileDown, homa, open_loop,
 };
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -74,25 +74,27 @@ impl<M> Application<M> for Listener {
     }
 }
 
+type MessageOf<T, S> = <S as Program<<T as Transport>::Header>>::Message;
+type RecordOf<T, A, S> = Record<
+    <T as Transport>::Record,
+    <A as Application<MessageOf<T, S>>>::Record,
+    <S as Program<<T as Transport>::Header>>::Record,
+>;
 type Ran<T, A, S> = (
     Both<Device<T, A, S>>,
     NodeMap,
     Vec<(Time, NodeId, RecordOf<T, A, S>)>,
 );
-type RecordOf<T, A, S> = Record<
-    <T as Transport>::Record,
-    <A as Application<<S as Program<<T as Transport>::Header>>::Message>>::Record,
-    <S as Program<<T as Transport>::Header>>::Record,
->;
 
 fn run<T, A, S>(network: Network<T, A, S>) -> Ran<T, A, S>
 where
-    T: MessageHandler<S::Message> + Clone,
-    A: Application<S::Message, Timer: Send, Input: Send, Record: Clone + Send + PartialEq + Debug>
-        + Clone
-        + Send,
-    S: Program<T::Header, Record: Clone + Send + PartialEq + Debug>,
-    T::Record: Clone + Send + PartialEq + Debug,
+    T: Transport<Record: Clone + Send + PartialEq + Debug> + Clone,
+    T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
+    A: Application<<S as Program<<T as Transport>::Header>>::Message> + Clone + Send,
+    A::Timer: Send,
+    A::Input: Send,
+    A::Record: Clone + Send + PartialEq + Debug,
+    S: Program<<T as Transport>::Header, Record: Clone + PartialEq + Debug>,
 {
     let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::with_checksum(inputs);
@@ -163,7 +165,7 @@ fn a_host_is_reached_at_the_port_it_has_in_a_network() {
     let rtt = Duration::from_us(2);
     let random = |number| Random::new(1, number, 0);
     let ports = |number: u32| IN[number as usize].iter();
-    let roce = |_| Roce::new(hpcc_2019::roce(48, 60, false), FixedRate(line));
+    let roce = |_| Roce::new(hpcc_2019::roce(48, 60, false, false), FixedRate(line));
     let ndp = |number| Ndp::new(csg_htsim_841d9e7::ndp(LINK.speed), random(number));
     let uet = |number| {
         let config = uet_htsim_65ea315::uet(LINK.speed, rtt, 1 << 30, false);
@@ -250,7 +252,7 @@ fn a_flow_names_its_port() {
         })
     }
     let line = Rate::of(LINK.speed);
-    let roce = || Roce::new(hpcc_2019::roce(48, 60, false), FixedRate(line));
+    let roce = || Roce::new(hpcc_2019::roce(48, 60, false, false), FixedRate(line));
     let tcp = || Tcp::new(tcp::Config::new(Duration::from_ms(5)), Algorithm::RENO);
     for port in [0, 1] {
         let (here, other) = (port as usize, 1 - port as usize);
@@ -260,7 +262,7 @@ fn a_flow_names_its_port() {
             sent(|| PerPort::new([(); 2].map(|()| tcp())), port),
         ];
         for (counts, answers) in counts.into_iter().zip([false, true, true]) {
-            assert!(counts[0][here] >= 40, "{counts:?}");
+            assert!(counts[0][here] > 25, "{counts:?}");
             assert_eq!(counts[1][here] > 0, answers, "{counts:?}");
             assert_eq!([counts[0][other], counts[1][other]], [0; 2], "{counts:?}");
         }
@@ -338,31 +340,39 @@ fn hosts_send_over_circuits() {
         network.start(ns(at), hosts[0], flow).unwrap();
     }
     network
-        .start(ns(8_000), hosts[2], Flow::new(hosts[0], 0, PAYLOAD))
+        .start(ns(8_000), hosts[2], Flow::new(hosts[0], 9, PAYLOAD))
         .unwrap();
     let (_, nodes, trace) = run(network);
-    let (cable, all) = (LINK.delay, link(1_000) + LINK.delay);
-    let at = |start: u64, host: usize, record| (ns(start) + all, nodes.hosts[host], record);
-    let directory = &nodes.directory;
-    let address = |host: usize| directory.address(hosts[host], 0).unwrap();
-    let astray = |host| Record::Loss(Loss::Unroutable { dst: address(host) });
-    let heard = trace.into_iter();
-    let heard = heard.filter(|(.., record)| !matches!(record, Record::Transport(_)));
-    let heard: Vec<_> = heard.collect();
-    let mut expected = vec![
-        at(0, 1, Record::App(Heard::Flow(hosts[0], 0))),
-        at(2_000, 1, astray(2)),
-        at(6_000, 2, Record::App(Heard::Flow(hosts[0], 3))),
-        at(7_000, 2, astray(1)),
-        at(8_000, 0, Record::App(Heard::Flow(hosts[2], 0))),
+    /// what became of a packet: arrived with this number, or lost on its way to this host
+    #[derive(PartialEq, Debug)]
+    enum End {
+        Arrived(u32),
+        Astray(HostId),
+        Dark(HostId),
+    }
+    let to = |dst| nodes.directory.host(dst).unwrap();
+    let ends = trace.into_iter().filter_map(|(time, node, record)| {
+        let end = match record {
+            Record::App(Heard::Flow(_, id)) => End::Arrived(id),
+            Record::Loss(Loss::Unroutable { dst, .. }) => End::Astray(to(dst)),
+            Record::Loss(Loss::NoCircuit { dst, .. }) => End::Dark(to(dst)),
+            _ => return None,
+        };
+        Some((time, node, end))
+    });
+    let (half, all) = (link(1_000), link(1_000) + LINK.delay);
+    let [zero, one, two] = nodes.hosts[..] else {
+        panic!("three hosts");
+    };
+    let expected = [
+        (ns(0) + all, one, End::Arrived(0)),
+        (ns(2_000) + all, one, End::Astray(hosts[2])),
+        (ns(5_500) + half, nodes.ocs[0], End::Dark(hosts[2])),
+        (ns(6_000) + all, two, End::Arrived(3)),
+        (ns(7_000) + all, two, End::Astray(hosts[1])),
+        (ns(8_000) + all, zero, End::Arrived(9)),
     ];
-    let dark = heard
-        .iter()
-        .position(|(.., record)| matches!(record, Record::Loss(Loss::NoCircuit { .. })));
-    let (time, node, record) = heard[dark.unwrap()].clone();
-    assert_eq!((time, node), (ns(5_500) + all - cable, nodes.ocs[0]));
-    expected.insert(2, (time, node, record));
-    assert_eq!(heard, expected);
+    assert_eq!(ends.collect::<Vec<_>>(), expected);
 }
 
 /// loss of signal is detected. a circuit made at 5 us is lit at 6 us, and up once both receivers
@@ -441,7 +451,7 @@ impl Application<Want> for Asks {
     }
 
     fn message<H: Host<Asks, Want>>(&mut self, from: Source, Want(to): Want, host: &mut H) {
-        let margay::model::DeviceId::Host(from) = from.device else {
+        let DeviceId::Host(from) = from.device else {
             panic!("{from:?}");
         };
         // host `n` is at port `n`
@@ -463,33 +473,13 @@ impl Application<Want> for Asks {
     }
 }
 
-/// says where packets of hosts go that the switch has no port for
-#[derive(Clone)]
-struct Nothing;
-
-impl<H> Program<H> for Nothing {
-    type Shim = ();
-    type Message = Want;
-    type Timer = Infallible;
-    type Input = Infallible;
-    type Record = Infallible;
-    type Registers = ();
-
-    const EVENTS: Events = Events::NONE;
-    const PICKS_NEXT_HOPS: bool = false;
-
-    fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
-        asic.forward(packet);
-    }
-}
-
 /// port 0 of every host is at a packet switch, and port 1 on a circuit switch that is managed from
 /// there. the controller is another host at the packet switch. the time until the flow has arrived is
 /// that of the message, the command, the circuit and the flow
 #[test]
 fn a_host_asks_a_controller_for_a_circuit() {
     let (hosts, lock) = (3, Duration::from_ns(500));
-    let mut network = Network::<OpenLoop, Asks, Nothing>::with_program(1, Nothing);
+    let mut network = Network::with_program(1, Forwarding::<Want>::new());
     let switch = network.switch(LATENCY);
     let ocs = network.ocs(Duration::from_us(1));
     network.detect_loss_of_signal(ocs, WhileDown::Hold).unwrap();

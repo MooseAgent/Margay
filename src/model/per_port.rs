@@ -4,14 +4,15 @@
 
 use super::app::ReceivedFlow;
 use super::directory::{Directory, HostId};
-use super::host::{Flow, Nic, Transport, port_of};
+use super::host::{Flow, Nic, Transport, ports_to};
 use super::packet::{Address, Packet};
 use super::port::Admission;
 use super::program::Signal;
 use crate::kernel::{Duration, Time};
 
 /// a flow leaves at `Flow::port`. one that names none takes a port that leads to its destination, by
-/// its id if there are several
+/// its id if there are several. where two hosts have several ports in one network the first of one
+/// sends to the first of the other, and so on, and what one has more sends nothing to the other
 #[derive(Clone)]
 pub struct PerPort<T> {
     transports: Vec<T>,
@@ -34,6 +35,32 @@ impl<T> PerPort<T> {
     /// that of one port, if there is one
     pub fn at(&self, port: u32) -> Option<&T> {
         self.transports.get(port as usize)
+    }
+
+    /// a transport tells hosts apart and not their ports, so each has one port to talk to at a host
+    fn port_for<N: Nic<Self>>(flow: &Flow, nic: &N) -> u32
+    where
+        T: Transport,
+    {
+        let is_pair = |port: &u32| {
+            let there = nic.remote_address(*port, flow.dst);
+            let back = there.and_then(|there| nic.directory().remote_address(there, nic.host()));
+            back == Some(nic.address(*port))
+        };
+        let mut ports = match flow.port {
+            Some(port) => vec![port],
+            None => ports_to(nic, flow.dst),
+        };
+        ports.retain(is_pair);
+        match (flow.id as usize).checked_rem(ports.len()) {
+            Some(place) => ports[place],
+            None => panic!(
+                "flow {} from host {} to host {}, which has no port for it",
+                flow.id,
+                nic.host().0,
+                flow.dst.0
+            ),
+        }
     }
 
     fn parts<'a, N>(&'a mut self, port: u32, nic: &'a mut N) -> (&'a mut T, OnePort<'a, N>) {
@@ -61,7 +88,7 @@ impl<T: Transport> Transport for PerPort<T> {
     }
 
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {
-        let (transport, mut nic) = self.parts(port_of(&flow, nic), nic);
+        let (transport, mut nic) = self.parts(Self::port_for(&flow, nic), nic);
         transport.start(flow, &mut nic);
     }
 

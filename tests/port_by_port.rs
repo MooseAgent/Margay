@@ -591,8 +591,9 @@ fn dctcp_down_and_up_again() {
     assert_eq!(step(false), step(true));
 }
 
-/// what `Dice::network` draws routes by
+/// what `Dice::network` draws routes by, and hosts on circuit switches
 const REROUTES: u32 = 9;
+const FIBERS: u32 = 10;
 
 /// draws a network
 struct Dice(Random);
@@ -876,6 +877,27 @@ impl Dice {
                 hosts.push((network.host(*switch, self.link(), queues, host, ())).unwrap());
             }
         }
+        // some hosts are on the circuit switch as well, and some flows go that way
+        let dice = &mut Dice(Random::new(seed, FIBERS, 0));
+        let mut fibers: Vec<Option<u32>> = vec![None; hosts.len()];
+        if let Some(ocs) = ocs.filter(|_| dice.is(50)) {
+            for (host, fiber) in hosts.iter().zip(&mut fibers) {
+                *fiber = dice.some(40, |dice| {
+                    let (cable, queues) = (dice.cable(100), dice.queues(classes, lossless, ranks));
+                    let lock = Duration::from_ns(dice.between(0, 100));
+                    (network.fiber(*host, ocs, cable, &queues, lock)).unwrap()
+                });
+            }
+            let ports: Vec<u32> = (0..count as u32)
+                .chain(fibers.iter().copied().flatten())
+                .collect();
+            for _ in 0..dice.between(1, 6) {
+                let (a, b) = (dice.one(&ports), dice.one(&ports));
+                if a != b {
+                    network.reconfigure(dice.time(60), ocs, a, Some(b)).unwrap();
+                }
+            }
+        }
 
         let mut starts: Vec<Time> = (0..self.between(10, 60)).map(|_| self.time(40)).collect();
         starts.sort_unstable();
@@ -884,12 +906,12 @@ impl Dice {
                 self.between(0, 3 * count - 1),
                 self.between(1, 3 * count - 1),
             );
-            let flow = Flow::new(
-                hosts[((from + to) % (3 * count)) as usize],
-                id,
-                self.between(1, 60_000),
-            );
-            network.start(start, hosts[from as usize], flow).unwrap();
+            let (from, to) = (from as usize, ((from + to) % (3 * count)) as usize);
+            let mut flow = Flow::new(hosts[to], id, self.between(1, 60_000));
+            if fibers[from].is_some() && fibers[to].is_some() && dice.is(50) {
+                flow.port = Some(1);
+            }
+            network.start(start, hosts[from], flow).unwrap();
         }
         for _ in 0..self.between(0, 4) {
             let (switch, time, until) = (self.one(&switches), self.time(60), self.time(90));

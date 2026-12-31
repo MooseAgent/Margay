@@ -232,10 +232,13 @@ impl Directory {
 
     /// `from[s]`: shortest paths from switch `s` to switch `to`, where hosts attach
     pub(super) fn set_paths(&mut self, to: u32, from: &[u32]) {
-        let (b, edges) = (self.edge[to as usize] as usize, self.edges as usize);
+        // none are counted to a host on a circuit switch
+        let Some(b) = self.edge.get(to as usize) else {
+            return;
+        };
         for (a, count) in self.edge.iter().zip(from) {
             if *a != u32::MAX {
-                self.paths[*a as usize * edges + b] = *count;
+                self.paths[*a as usize * self.edges as usize + *b as usize] = *count;
             }
         }
     }

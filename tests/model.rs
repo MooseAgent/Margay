@@ -7,9 +7,9 @@ use margay::kernel::{Checksum, Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
-    Address, Device, FatTree, Flow, HostId, Link, Loss, LossModel, MarkAt, Marking, Network,
-    NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed, SwitchId, Trimming, cable,
-    open_loop,
+    Address, Device, FatTree, Flow, HostId, Link, LinkState, Loss, LossModel, MarkAt, Marking,
+    Network, NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed, SwitchId,
+    Trimming, cable, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -629,7 +629,9 @@ fn a_network_repeats_and_its_seed_counts() {
 #[test]
 fn a_frame_for_nowhere_is_recorded() {
     let (mut network, hosts) = star(1, &[CONTROL, data(1 << 20)]);
-    let island = network.switch(LATENCY);
+    let (near, island) = (SwitchId(0), network.switch(LATENCY));
+    let queues = [CONTROL, data(1 << 20)];
+    network.link(near, island, LINK, &queues).unwrap();
     let far = network
         .host(
             island,
@@ -639,6 +641,9 @@ fn a_frame_for_nowhere_is_recorded() {
             (),
         )
         .unwrap();
+    let mut routes = network.routes(&LinkState::default()).unwrap().remove(0);
+    routes.set_next_hops(island, &[]);
+    network.reroute(Time::ZERO, near, routes).unwrap();
     network
         .start(Time::ZERO, hosts[0], Flow::new(far, 0, 1))
         .unwrap();

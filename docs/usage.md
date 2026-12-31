@@ -13,6 +13,14 @@ network.link(tor, spine, ethernet(800, cable(50)), &queues)?;
 let host = network.host(tor, ethernet(800, cable(2)), (&queues, &queues), transport, ())?;
 ```
 
+A host can have more ports, in the same network or in another, and a fiber to an optical circuit switch:
+
+```rust
+let nic = network.unattached_host(transport, ());
+network.attach(nic, tor, ethernet(800, cable(2)), (&queues, &queues))?;
+network.fiber(nic, ocs, ethernet(800, cable(50)), &queues, lock)?;
+```
+
 A `Queue` has a size and optionally ECN marking, trimming, a rank order, a place in a round robin or a token bucket. Class 0 is the first queue of a port and has the highest priority. `Network::buffer` gives every switch a shared buffer with dynamic thresholds, PFC or credit-based flow control, and a program can manage it: `Abm` as ABM does, and `Mmu` as SONiC or Reverie. Packets take ECMP paths unless `Network::multipath` says otherwise. `Network::cut_through(0)` turns on cut-through switching.
 
 ## Parameters

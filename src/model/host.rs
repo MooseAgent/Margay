@@ -193,8 +193,6 @@ pub(super) fn ports_to<T: Transport>(nic: &impl Nic<T>, host: HostId) -> Vec<u32
 enum Timer<T, A> {
     Transport(T),
     App(A),
-    /// the link of this port is up again, unless another outage has come since
-    LinkUp(u32),
 }
 
 type TimerOf<T, A, M> = Timer<<T as Transport>::Timer, <A as Application<M>>::Timer>;
@@ -246,6 +244,8 @@ struct Attached<G> {
     port: Port<G>,
     /// when the transport wants `port_idle`
     notify: Notify,
+    /// its link was down when it last changed, and that it is up again is still to be told
+    is_down: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -361,6 +361,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
             address,
             port,
             notify: Notify::Never,
+            is_down: false,
         };
         let mut ports: Vec<_> = ports.into_iter().map(attached).collect();
         let ports = match ports.len() {
@@ -630,12 +631,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         match timer {
             Timer::Transport(timer) => host.transport.timer(timer, &mut host.nic),
             Timer::App(timer) => app.timer(timer, &mut host),
-            Timer::LinkUp(port) => {
-                if host.nic.link.ports[port].port.up_at() == now {
-                    host.transport.link_changed(port, &mut host.nic);
-                    app.link_changed(port, &mut host);
-                }
-            }
         }
         self.settle(now, out);
     }
@@ -646,7 +641,22 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         host.nic.sent(port, host.transport);
         let freed = host.nic.serve(port, |port, wire| port.tx_done(now, wire));
         host.nic.freed(port, freed, host.transport);
+        if host.nic.link.ports[port].is_down {
+            self.link_up(now, port, out);
+        }
         self.settle(now, out);
+    }
+
+    /// a port whose link was down may send
+    #[cold]
+    fn link_up(&mut self, now: Time, port: u32, out: &mut EffectsOf<T, A, S>) {
+        let (app, mut host) = self.parts(now, out);
+        let at = &mut host.nic.link.ports[port];
+        if at.port.is_up(now) {
+            at.is_down = false;
+            host.transport.link_changed(port, &mut host.nic);
+            app.link_changed(port, &mut host);
+        }
     }
 
     fn start(&mut self, now: Time, input: A::Input, out: &mut EffectsOf<T, A, S>) {
@@ -670,9 +680,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             .serve(port, |port, wire| port.link_down(now, outage, wire));
         let emptied = freed || outage.drops(now);
         host.nic.freed(port, emptied, host.transport);
-        let up_at = host.nic.link.ports[port].port.up_at();
-        if now < up_at && up_at < Time::MAX {
-            host.nic.out.timer(up_at - now, Timer::LinkUp(port));
+        let at = &mut host.nic.link.ports[port];
+        at.is_down = !at.port.is_up(now);
+        if at.is_down {
+            at.port.call_back(now, host.nic.out);
         }
         host.transport.link_changed(port, &mut host.nic);
         app.link_changed(port, &mut host);

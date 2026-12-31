@@ -421,6 +421,34 @@ fn a_host_holds_its_packets_while_its_circuit_is_dark() {
     assert_eq!(heard, expected);
 }
 
+/// of outages that overlap the last says when the link is up
+#[test]
+fn a_host_hears_of_outages() {
+    let mut network = Network::<OpenLoop, Listener>::new(1);
+    let switch = network.switch(LATENCY);
+    let transport = OpenLoop::new(OPEN_LOOP);
+    let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, Listener);
+    let port = (host.unwrap(), 0);
+    let us = |us| ns(1_000 * us);
+    for (from, until) in [(20, 50), (30, 60), (70, 90), (80, 80)] {
+        (network.link_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
+    }
+    let (_, _, trace) = run(network);
+    let heard = trace.iter().map(|(time, _, record)| match record {
+        Record::App(Heard::Link(0, is_up)) => (*time, *is_up),
+        _ => panic!("{record:?}"),
+    });
+    let expected = [
+        (20, false),
+        (30, false),
+        (60, true),
+        (70, false),
+        (80, true),
+    ];
+    let expected = expected.map(|(at, is_up)| (us(at), is_up));
+    assert_eq!(heard.collect::<Vec<_>>(), expected);
+}
+
 /// wants a circuit to this host
 #[derive(Clone, Hash)]
 struct Want(HostId);

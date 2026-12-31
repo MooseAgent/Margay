@@ -34,15 +34,15 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Optical circuits
 
 - The program `DemandAware` supports one circuit switch with one fiber per rack, and a circuit only carries traffic between its 2 racks.
-- A class cannot be lossless (PFC or CBFC) in a network with a circuit switch.
-- Hosts cannot attach to a circuit switch.
+- A class cannot be lossless (PFC or CBFC) at a switch with a fiber to a circuit switch, and credits cannot be used if a host has one.
 - A circuit switch passes a packet on at its last bit, so a cut-through switch behind it sees the packet 1 serialization delay late.
 - A circuit joins 2 fibers of the same speed. Ports that agree on a lower speed when a circuit changes are not modeled. A schedule that joins 2 speeds is refused, and a circuit that a program sets up between them never locks.
 - Link layer retry across a circuit recovers only what the sender's fiber loses.
 
 ## Transports
 
-- Only RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class. The others refuse such a flow.
+- Only RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class, and only RoCEv2, the open-loop transport and `PerPort` its port. The others refuse such a flow.
+- With `PerPort` a transport tells the ports of another host apart only by its own port. So where 2 hosts have several ports in one network, the first of one talks to the first of the other, and so on.
 - Ultra Ethernet: all flows from one host to another share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: no handshake, but `handshake_rtt` can give the RTT that one measures. The receive window is a constant. HyStart++ (RFC 9406) is not implemented. The CUBIC of Linux has HyStart.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.

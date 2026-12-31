@@ -66,7 +66,7 @@ Each layer sees the one below it through one interface, so every application run
 
 | Layer | Interface | What it can do | What margay has |
 | --- | --- | --- | --- |
-| Application | `Host` | start a flow, send a message to any host or switch, command an optical circuit switch, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
+| Application | `Host` | start a flow, send a message to any host or switch, command an optical circuit switch, hear when a link goes down or comes up, set a timer | ring all-reduce, ASTRA-sim, or none: flows start at given times |
 | Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, NegotiaToR, open loop, or 2 of them together |
 | Switch program | `Asic` | forward, change, copy, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a queue of its own or a class at the far end of a port, change its routes, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, ABM, SONiC's buffer model, Reverie, INT, CSIG, Bolt, BFC, InfiniFlow, circuit schedules, demand-aware circuits |
 
@@ -74,7 +74,9 @@ Congestion control has 2 further interfaces. TCP algorithms implement `Congestio
 
 ### Hosts
 
-A host is one node. It has a port on each plane of a multi-plane network and one address per port. Port p of one host sends to port p of another, so hosts that attach to the same plane with different port numbers are refused. The application starts flows, and the transport reports when a flow is acknowledged and when an incoming flow is complete.
+A host is one node with an address for each port. Its ports can be in one network, in the planes of a multi-plane network, or in networks of their own, such as one for storage and one for training. A transport asks for the address of another host in the network of one of its ports, so a port number means nothing at another host. Ultra Ethernet, RoCEv2, MPTCP, NegotiaToR and the open loop use all ports. The other transports know one, and `PerPort` gives each port of a host a transport of its own, as NICs side by side have. A flow can name the port that it leaves at.
+
+The application starts flows, and the transport reports when a flow is acknowledged and when an incoming flow is complete.
 
 The scheduler of a port picks the traffic class at hosts too. A transport whose flows are in several classes keeps 1 packet of each class at the port, so a class that is paused or out of credits holds up no other. An application can name the class of a flow.
 
@@ -118,7 +120,7 @@ A message is a packet with contents that the study defines. It has a size and a 
 
 ### Optical circuit switches
 
-An optical circuit switch has no buffer and reads no headers. Its state is a matching of its ports. A packet that enters a port leaves at that port's peer at once, and is lost if any part of it arrives while the circuit is dark. A new circuit is dark for the reconfiguration delay and then until the receivers have locked. Published reconfiguration delays range from 10 µs in Opera to about an hour in Jupiter because they measure different steps, so each step has a parameter of its own.
+An optical circuit switch has no buffer and reads no headers. Its state is a matching of its ports, which lead to switches or to hosts. A packet that enters a port leaves at that port's peer at once, and is lost if any part of it arrives while the circuit is dark. A new circuit is dark for the reconfiguration delay and then until the receivers have locked. Published reconfiguration delays range from 10 µs in Opera to about an hour in Jupiter because they measure different steps, so each step has a parameter of its own.
 
 | Step | Parameter |
 | --- | --- |
@@ -128,6 +130,8 @@ An optical circuit switch has no buffer and reads no headers. Its state is a mat
 | Lock the receivers | the lock time of each fiber |
 | Bring the link up | `Network::detect_loss_of_signal` keeps a port down until its circuit works |
 | Drain and reroute | the drain time in `DemandAware`, or the guard time of a schedule |
+
+A host on a circuit switch has a circuit from NIC to NIC, as in [MixNet](https://arxiv.org/abs/2501.03905) and [Opus](https://arxiv.org/abs/2602.12521). No switch looks at its packets, and what comes to the wrong host is lost. Its application hears in `link_changed` when the circuit goes dark and when it is up, if loss of signal is detected. It can ask a controller for a circuit over another port and start its flow once that is there.
 
 Circuits follow a schedule or demand. With a schedule, `Network::routing_schedule` computes the routes of every time slice, and the program `ScheduledRouting` forwards by them, as in Opera and RotorNet. Bulk flows can instead wait at their hosts for a direct circuit: the transport `RotorLb` knows the schedule from `Network::circuit_schedule`, and fills what is left of a circuit with packets that the rack at its other end stores and delivers later. On demand, the program `DemandAware` keeps a virtual output queue per rack at each ToR, and a controller computes the matching from the queue lengths, as in Helios and c-Through. It tells every ToR its new circuit, and tells it again if the next report of that ToR shows that it has missed it. A ToR can also tell its hosts about circuits, with ECN echo as in reTCP or with a message as in TDTCP. In NegotiaToR no controller is needed. Every uplink has a tunable laser, and the ToRs request and grant their uplinks in short slots over the same circuits. There a host stands for a ToR with its servers, and the transport `Negotiator` decides when and to whom each uplink sends.
 

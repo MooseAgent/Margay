@@ -43,13 +43,13 @@ impl<B> Store<B> {
                 std::mem::forget(before);
                 slot
             }
-            None => self.grow(body),
+            None => self.grow(Some(body)),
         }
     }
 
     #[cold]
-    fn grow(&mut self, body: B) -> Slot {
-        self.bodies.push(Place(Some(body)));
+    fn grow(&mut self, body: Option<B>) -> Slot {
+        self.bodies.push(Place(body));
         let count = u32::try_from(self.bodies.len())
             .ok()
             .and_then(NonZeroU32::new);
@@ -88,23 +88,47 @@ impl<B> Store<B> {
         std::hint::black_box(inbox.bodies().filter(is_there).count());
     }
 
-    /// takes out the bodies of messages for another thread, in their order. each message still
+    /// takes out the bodies of messages for another domain, in their order. each message still
     /// says that it has one
-    pub(super) fn pack<M>(&mut self, items: &[Item<M>], bodies: &mut Vec<B>) {
-        let slots = items.iter().filter_map(|item| item.body);
-        bodies.extend(slots.map(|slot| self.take(slot)));
+    pub(super) fn pack<M>(&mut self, items: &[Item<M>], packed: &mut Vec<B>) {
+        let Store { bodies, free } = self;
+        let mut take = |slot| {
+            let body = bodies[Store::<B>::at(slot)].0.take();
+            body.expect("a body is taken once")
+        };
+        if items.iter().all(|item| item.body.is_some()) {
+            // the usual case, without a look at the memory that is left for each
+            let slot = |item: &Item<M>| item.body.expect("each has one");
+            free.extend(items.iter().map(slot));
+            packed.extend(items.iter().map(|item| take(slot(item))));
+        } else {
+            let slots = items.iter().filter_map(|item| item.body);
+            slots.for_each(|slot| {
+                free.push(slot);
+                packed.push(take(slot));
+            });
+        }
     }
 
-    /// puts those of messages from another thread here
+    /// puts those of messages from another domain here
     pub(super) fn unpack<'a, M: 'a>(
         &mut self,
         items: impl Iterator<Item = &'a mut Item<M>>,
-        bodies: &mut Vec<B>,
+        packed: &mut Vec<B>,
     ) {
-        let slots = items.filter_map(|item| item.body.as_mut());
-        for (slot, body) in slots.zip(bodies.drain(..)) {
-            *slot = self.put(body);
+        while self.free.len() < packed.len() {
+            let slot = self.grow(None);
+            self.free.push(slot);
         }
+        let left = self.free.len() - packed.len();
+        let slots = items.filter_map(|item| item.body.as_mut());
+        let bodies = packed.drain(..).zip(&self.free[left..]);
+        for (slot, (body, free)) in slots.zip(bodies) {
+            *slot = *free;
+            // none was there
+            std::mem::forget(self.bodies[Store::<B>::at(*free)].0.replace(body));
+        }
+        self.free.truncate(left);
     }
 
     /// bodies here

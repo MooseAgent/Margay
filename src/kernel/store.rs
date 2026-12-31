@@ -43,13 +43,13 @@ impl<B> Store<B> {
                 std::mem::forget(before);
                 slot
             }
-            None => self.grow(body),
+            None => self.grow(Some(body)),
         }
     }
 
     #[cold]
-    fn grow(&mut self, body: B) -> Slot {
-        self.bodies.push(Place(Some(body)));
+    fn grow(&mut self, body: Option<B>) -> Slot {
+        self.bodies.push(Place(body));
         let count = u32::try_from(self.bodies.len())
             .ok()
             .and_then(NonZeroU32::new);
@@ -88,23 +88,47 @@ impl<B> Store<B> {
         std::hint::black_box(inbox.bodies().filter(is_there).count());
     }
 
-    /// takes out the bodies of messages for another thread, in their order. each message still
-    /// says that it has one
-    pub(super) fn pack<M>(&mut self, items: &[Item<M>], bodies: &mut Vec<B>) {
+    /// moves the bodies of messages for another thread to `memory`, in their order, and returns
+    /// how many there are. each message still says that it has one
+    pub(super) fn pack<M>(&mut self, items: &[Item<M>], memory: &mut [Option<B>]) -> usize {
+        let first = self.free.len();
+        // room for all, so that the loop has nothing to look at
+        self.free.resize(first + items.len(), Slot(NonZeroU32::MAX));
+        let bodies = &mut self.bodies[..];
+        let to = self.free[first..].iter_mut().zip(memory);
         let slots = items.iter().filter_map(|item| item.body);
-        bodies.extend(slots.map(|slot| self.take(slot)));
+        let mut count = 0;
+        for (slot, (free, to)) in slots.zip(to) {
+            *free = slot;
+            // none is there
+            std::mem::swap(&mut bodies[Store::<B>::at(slot)].0, to);
+            count += 1;
+        }
+        self.free.truncate(first + count);
+        count
     }
 
-    /// puts those of messages from another thread here
-    pub(super) fn unpack<'a, M: 'a>(
-        &mut self,
-        items: impl Iterator<Item = &'a mut Item<M>>,
-        bodies: &mut Vec<B>,
-    ) {
-        let slots = items.filter_map(|item| item.body.as_mut());
-        for (slot, body) in slots.zip(bodies.drain(..)) {
-            *slot = self.put(body);
+    /// puts those of messages from another thread here, and leaves none in `packed`
+    pub(super) fn unpack<M>(&mut self, items: &mut [Item<M>], packed: &mut [Option<B>]) {
+        while self.free.len() < packed.len() {
+            let slot = self.grow(None);
+            self.free.push(slot);
         }
+        let Store { bodies, free } = self;
+        let left = free.len() - packed.len();
+        let mut put = |item: &mut Item<M>, slot: Slot, body: &mut Option<B>| {
+            item.body = Some(slot);
+            std::mem::swap(&mut bodies[Store::<B>::at(slot)].0, body);
+        };
+        let packed = packed.iter_mut().zip(&free[left..]);
+        if items.len() == packed.len() {
+            let items = items.iter_mut().zip(packed);
+            items.for_each(|(item, (body, slot))| put(item, *slot, body));
+        } else {
+            let items = items.iter_mut().filter(|item| item.body.is_some());
+            (items.zip(packed)).for_each(|(item, (body, slot))| put(item, *slot, body));
+        }
+        free.truncate(left);
     }
 
     /// bodies here

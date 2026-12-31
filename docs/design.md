@@ -56,7 +56,7 @@ A message costs little if it is read while it is still in the cache. So a pass g
 
 ### Threads
 
-A thread owns whole racks, or whole pods if there are enough of them, and a share of the spines. What it sends to a node of another thread it keeps in a list of its own, and hands over the whole list when that node is due. So no thread writes to memory that another one uses, and lists change hands only where threads meet. In a leaf-spine network that is twice in a pass, before the racks and before the spines, or once if the way to a spine and back takes at least 2 steps.
+A thread owns whole racks, or whole pods if there are enough of them, and a share of the spines. Racks next to each other go to different threads, because a job often runs on such, and one thread would have to do most of the work. What a thread sends to a node of another thread it keeps in a list of its own, and hands over the whole list when that node is due. So no thread writes to memory that another one uses, and lists change hands only where threads meet. In a leaf-spine network that is twice in a pass, before the racks and before the spines, or once if the way to a spine and back takes at least 2 steps.
 
 ## Models
 

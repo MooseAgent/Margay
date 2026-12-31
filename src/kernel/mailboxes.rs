@@ -196,8 +196,24 @@ pub(super) struct PassSlot {
     pub(super) until: u64,
 }
 
-/// messages, and the bodies of those that have one
-type Packed<M, B> = (List<M>, Vec<B>);
+/// messages, and the bodies of those that have one, in their order
+type Packed<M, B> = (List<M>, Bodies<B>);
+
+/// so many bodies, and after them memory for more, without any
+#[derive(Clone)]
+struct Bodies<B> {
+    memory: Vec<Option<B>>,
+    count: usize,
+}
+
+impl<B> Default for Bodies<B> {
+    fn default() -> Bodies<B> {
+        Bodies {
+            memory: Vec::new(),
+            count: 0,
+        }
+    }
+}
 
 /// what a thread has for the parts of another in a phase, by their places there
 pub(super) struct Mail<M, B> {
@@ -205,7 +221,7 @@ pub(super) struct Mail<M, B> {
     /// from lists with fewer than `MANY`, and their bodies. a list as it is would be one more
     /// piece of memory that the thread there has to wait for
     single: Vec<(u32, Item<M>)>,
-    bodies: Vec<B>,
+    bodies: Vec<Option<B>>,
 }
 
 const MANY: usize = 8;
@@ -238,7 +254,7 @@ pub(super) struct Mailboxes<M, B> {
     /// the run has done all that was due before this time
     done_before: u64,
     pool: Pool<Item<M>>,
-    body_pool: Pool<B>,
+    body_pool: Pool<Option<B>>,
     /// each for the first pass in which its own is among those kept
     far: Wheel<Pending<M>>,
     /// what a run left in passes that the next cannot go back to
@@ -386,14 +402,17 @@ impl<M: Copy, B> Mailboxes<M, B> {
         let list = std::mem::take(&mut self.lists[mailbox.list(self.now.pass)]);
         mailbox.size = bits(list.count);
         if list.count < MANY {
-            store.pack(list.items(), &mut mail.bodies);
+            let before = mail.bodies.len();
+            mail.bodies.resize_with(before + list.count, || None);
+            let count = store.pack(list.items(), &mut mail.bodies[before..]);
+            mail.bodies.truncate(before + count);
             (mail.single).extend(list.items().iter().map(|item| (there, *item)));
             self.pool.give(list.memory);
         } else {
-            let bodies = self.body_pool.take(mailbox.size);
-            let mut bodies = bodies.unwrap_or_else(|| Vec::with_capacity(1 << mailbox.size));
-            store.pack(list.items(), &mut bodies);
-            mail.lists.push((there, (list, bodies)));
+            let mut memory = self.body_pool.take(mailbox.size).unwrap_or_default();
+            memory.resize_with(1 << mailbox.size, || None);
+            let count = store.pack(list.items(), &mut memory);
+            mail.lists.push((there, (list, Bodies { memory, count })));
         }
     }
 
@@ -405,13 +424,18 @@ impl<M: Copy, B> Mailboxes<M, B> {
             let next = std::mem::replace(&mut mailbox.received, self.received.len() as u32);
             self.received.push((packed, next));
         }
-        let items = mail.single.iter_mut().map(|(_, item)| item);
-        store.unpack(items, &mut mail.bodies);
-        for (place, item) in mail.single.drain(..) {
+        let mut bodies = mail.bodies.iter_mut();
+        for (place, mut item) in mail.single.drain(..) {
+            if item.body.is_some()
+                && let Some(body) = bodies.next()
+            {
+                store.unpack(std::slice::from_mut(&mut item), std::slice::from_mut(body));
+            }
             let pass = self.now.pass;
             let slot = self.mailboxes[place as usize].list(pass) as u32;
             self.add((place, pass, slot), &item);
         }
+        mail.bodies.clear();
     }
 
     /// puts what other threads have for a part with what the thread itself has, after that: if
@@ -424,8 +448,8 @@ impl<M: Copy, B> Mailboxes<M, B> {
         while next != NOTHING {
             let (mut list, mut bodies);
             ((list, bodies), next) = std::mem::take(&mut self.received[next as usize]);
-            store.unpack(list.items_mut().iter_mut(), &mut bodies);
-            self.body_pool.give(bodies);
+            store.unpack(list.items_mut(), &mut bodies.memory[..bodies.count]);
+            self.body_pool.give(bodies.memory);
             if own.is_empty() {
                 *own = list;
             } else {

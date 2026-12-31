@@ -481,7 +481,8 @@ impl<N: Node> Graph<'_, N> {
     }
 
     /// a thread for each part: one for all of a cluster. of the parts of none, those that are as
-    /// far from where paths begin are shared out, so that a phase has work for every thread
+    /// far from where paths begin are shared out, so that a phase has work for every thread.
+    /// clusters next to each other are for different threads, since a job is often on such
     fn threads(&self, cluster: &[u32], threads: usize) -> Vec<u32> {
         let first = |part: u32| part - self.sealed.parts[part as usize].number;
         let unit = |part: u32| match cluster[part as usize] {
@@ -489,20 +490,22 @@ impl<N: Node> Graph<'_, N> {
             cluster => (0, cluster),
         };
         let parts = 0..cluster.len() as u32;
-        let (mut units, mut totals) = (BTreeMap::new(), BTreeMap::new());
+        let mut units = BTreeMap::new();
         for part in parts.clone() {
-            let (unit, weight) = (unit(part), self.weight(part));
-            *units.entry(unit).or_insert(0) += weight;
-            *totals.entry(unit.0).or_insert(0) += weight;
+            *units.entry(unit(part)).or_insert(0) += self.weight(part);
         }
-        let mut before = BTreeMap::new();
-        for ((group, _), weight) in &mut units {
-            let before = before.entry(*group).or_insert(0);
-            let middle = u128::from(*before + *weight / 2);
-            *before += *weight;
-            *weight = (middle * threads as u128 / u128::from(totals[group])) as u64;
-        }
-        parts.map(|part| units[&unit(part)] as u32).collect()
+        let mut loads = BTreeMap::new();
+        let thread = |((group, unit), weight): ((u32, u32), u64)| {
+            // the one with the least so far
+            let loads = loads.entry(group).or_insert_with(|| vec![0; threads]);
+            let least = (0..threads)
+                .min_by_key(|thread| loads[*thread])
+                .unwrap_or(0);
+            loads[least] += weight;
+            ((group, unit), least as u32)
+        };
+        let thread: BTreeMap<(u32, u32), u32> = units.into_iter().map(thread).collect();
+        parts.map(|part| thread[&unit(part)]).collect()
     }
 }
 
@@ -530,5 +533,67 @@ impl Sets {
     fn unite(&mut self, a: u32, b: u32) {
         let (a, b) = (self.of(a), self.of(b));
         self.0[b as usize] = a;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::handler::{EffectsOf, Handler, HandlerNode};
+    use super::super::inbox::Delivery;
+    use super::super::inputs::Inputs;
+    use super::super::node::NodeId;
+    use super::super::time::{Duration, Time};
+    use super::plan;
+    use std::convert::Infallible;
+
+    #[derive(Clone)]
+    struct Quiet;
+
+    impl Handler for Quiet {
+        type Message = ();
+        type Body = Infallible;
+        type Timer = Infallible;
+        type Input = ();
+        type Record = ();
+
+        fn message(&mut self, _: &Delivery<()>, _: &mut EffectsOf<Quiet>) {}
+        fn timer(&mut self, _: Time, _: Infallible, _: &mut EffectsOf<Quiet>) {}
+        fn input(&mut self, _: Time, _: (), _: &mut EffectsOf<Quiet>) {}
+    }
+
+    /// 2 spines, then 8 racks of a leaf and 3 hosts. a rack is on one thread, and those next to
+    /// each other are on different ones
+    #[test]
+    fn a_job_on_neighboring_racks_is_on_all_threads() {
+        let mut inputs = Inputs::new();
+        let node = |inputs: &mut Inputs<_>| inputs.node(HandlerNode::new(Quiet)).unwrap();
+        let spines = [(); 2].map(|()| node(&mut inputs));
+        let link = |inputs: &mut Inputs<_>, a: NodeId, b: NodeId| {
+            inputs.edge(a, b, Duration::from_ns(100)).unwrap();
+            inputs.edge(b, a, Duration::from_ns(100)).unwrap();
+        };
+        for _ in 0..8 {
+            let leaf = node(&mut inputs);
+            spines
+                .iter()
+                .for_each(|spine| link(&mut inputs, leaf, *spine));
+            for _ in 0..3 {
+                let host = node(&mut inputs);
+                link(&mut inputs, leaf, host);
+            }
+        }
+        let placement = plan(&inputs.seal(), 4).placement;
+        let threads: Vec<u32> = placement[2..].iter().map(|(thread, _)| *thread).collect();
+        let racks: Vec<&[u32]> = threads.chunks(4).collect();
+        assert!(
+            racks
+                .iter()
+                .all(|rack| rack.iter().all(|thread| *thread == rack[0]))
+        );
+        for job in racks.windows(4) {
+            let mut threads: Vec<u32> = job.iter().map(|rack| rack[0]).collect();
+            threads.sort_unstable();
+            assert_eq!(threads, [0, 1, 2, 3]);
+        }
     }
 }

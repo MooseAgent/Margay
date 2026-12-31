@@ -1,39 +1,55 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 #
-# the experiment of this commit: a network in more domains than there are threads, which take
-# domains from each other. DOMAINS: how many for each thread
+# the experiment of this commit: versions of the kernel on several threads, built from the history
+# of this branch. VERSIONS: name=commit
 set -euo pipefail
 cd "$(dirname "$0")/.."
 try/machine.sh
-clos=$(cargo bench --locked --features mimalloc --bench clos --no-run --message-format json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | tail -1)
-cargo build --release --locked --features mimalloc --example ue_1_1 2>/dev/null
-ue=target/release/examples/ue_1_1
+export CARGO_TARGET_DIR=/tmp/target
+versions=()
+while read -r name commit; do
+    versions+=("$name")
+    git worktree add -f -q --detach "/tmp/$name" "$commit"
+    (cd "/tmp/$name"
+        cargo build --release --locked --features mimalloc --example ue_1_1 2>/dev/null
+        cp /tmp/target/release/examples/ue_1_1 "/tmp/$name.ue"
+        clos=$(cargo bench --locked --features mimalloc --bench clos --no-run --message-format json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | tail -1)
+        cp "$clos" "/tmp/$name.clos")
+    rm -rf /tmp/target
+done <try/versions
 # hosts of the network, those of a job, which send to each other, and bytes of a flow
 job() { echo "Nodes $1"; echo "Connections $2"; for ((i = 0; i < $2; i++)); do echo "$i->$(((i + $2 / 2) % $2)) id $((i + 1)) start 0 size $3"; done; }
-job 1024 1024 4000000 >/tmp/1024.cm
-job 8192 8192 1000000 >/tmp/8192.cm
+job 1024 1024 8000000 >/tmp/1024.cm
+job 8192 8192 2000000 >/tmp/8192.cm
 job 1024 256 16000000 >/tmp/1024.quarter.cm
 job 8192 2048 4000000 >/tmp/8192.quarter.cm
-least() { sort -n | head -1; }
+now() { date +%s%N; }
+# ms of the whole program, or ns per packet-hop of the benchmark
 once() {
-    case $1 in
+    case $2 in
     clos*) # shellcheck disable=SC2086
-        "$clos" ${1#clos } "$2" 2>/tmp/clocks | awk '{ print $(NF-3) }' ;;
-    ue*) # shellcheck disable=SC2086
-        "$ue" ${1#ue } threads="$2" gbps=400 >/dev/null 2>/tmp/clocks
-        awk '/^thread/ { split($6 "/" $8, t, "/"); s = 0; for (i in t) s += t[i]; if (s > most) most = s } END { print most }' /tmp/clocks ;;
+        "/tmp/$1.clos" ${2#clos } "$3" 2>/dev/null | awk '{ print $(NF-3) }' ;;
+    ue*) local start; start=$(now) # shellcheck disable=SC2086
+        "/tmp/$1.ue" ${2#ue } threads="$3" gbps=400 >/dev/null 2>&1
+        echo $((($(now) - start) / 1000000)) ;;
     esac
 }
-for what in 'clos 16 16 10000' 'clos 64 32 1500' 'clos 256 32 300' 'ue 16 /tmp/1024.cm' 'ue 32 /tmp/8192.cm' 'ue 16 /tmp/1024.quarter.cm' 'ue 32 /tmp/8192.quarter.cm'; do
-    for turn in 1 2 3; do
-        for variant in 1/1 2/1 2/2 2/4 2/8 3/1 3/2 3/4 3/8 4/1 4/2 4/4 4/8; do
-            export DOMAINS=${variant#*/}
-            echo "$(once "$what" "${variant%/*}") $(tr '\n' ';' </tmp/clocks)" >>"/tmp/r.${variant/\//.}"
+turns=${TURNS:-7}
+for what in 'clos 16 16 20000' 'clos 64 32 2500' 'clos 256 32 500' 'ue 16 /tmp/1024.cm' 'ue 32 /tmp/8192.cm' 'ue 16 /tmp/1024.quarter.cm' 'ue 32 /tmp/8192.quarter.cm'; do
+    for threads in 1 2 4; do
+        for ((turn = 0; turn < turns; turn++)); do
+            for ((i = 0; i < ${#versions[@]}; i++)); do
+                # each version comes at every place
+                version=${versions[(i + turn) % ${#versions[@]}]}
+                once "$version" "$what" "$threads" >>"/tmp/r.$version"
+            done
         done
+        line="@$what threads=$threads"
+        for version in "${versions[@]}"; do
+            line+=" | $version $(sort -n "/tmp/r.$version" | awk '{ v[NR] = $1 } END { print v[1], v[int((NR + 1) / 2)] }')"
+        done
+        echo "$line"
+        rm /tmp/r.*
     done
-    for variant in 1/1 2/1 2/2 2/4 2/8 3/1 3/2 3/4 3/8 4/1 4/2 4/4 4/8; do
-        echo "@$what threads/domains=$variant: $(least <"/tmp/r.${variant/\//.}")"
-    done
-    rm /tmp/r.*
 done

@@ -9,6 +9,7 @@ pub mod conga;
 pub mod conweave;
 pub mod csig;
 pub mod demand;
+pub mod dimension_order;
 pub mod drill;
 pub mod flowlet;
 pub mod infiniflow;

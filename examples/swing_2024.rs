@@ -1,10 +1,10 @@
-//! all-reduce on a torus, as De Sensi et al. compare Swing with others (NSDI 2024): a switch at each
+//! all-reduce on a torus, as De Sensi et al. compare Swing with 4 others (NSDI 2024): a switch at each
 //! host, with a link of 400 Gb/s to each of its neighbors:
-//!   cargo run --release --features mimalloc --example swing_2024 -- 8x8 swing [kb=2,8192] [variant=bandwidth] [gbps=400] [threads=1]
-//! prints for each size of the vector when the last host has it, and the goodput: its size over that
-//! time. algorithms: swing, doubling (recursive doubling), mirrored (with a mirror image of itself, to
-//! use all ports), bucket, and rings (2 Hamiltonian ones, in 2 dimensions). swing and those that double
-//! have variants of least latency and of most bandwidth
+//!   cargo run --release --features mimalloc --example swing_2024 -- 8x8 swing [bytes=32,8192] [variant=bandwidth] [gbps=400] [threads=1]
+//! prints for each size of the vector when the last host has it, and the goodput: the size over that
+//! time. algorithms: swing, doubling (recursive doubling), mirrored (the same with all ports, by a
+//! mirror image for each dimension), bucket, and rings (2 Hamiltonian ones, on 2 dimensions). the
+//! first 3 have a variant for latency and one for bandwidth
 
 mod options;
 
@@ -126,223 +126,218 @@ impl<H> Program<H> for ByInput {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Algorithm {
-    Swing,
-    Doubling { mirrored: bool },
-    Bucket,
-    Rings,
+/// what a lane does in one stage: so many messages of so many elements of 4 bytes, each sent once the
+/// one before has left and one has come in its place
+#[derive(Clone)]
+struct Stage {
+    to: To,
+    steps: u32,
+    elements: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Variant {
-    /// every step sends the whole vector
-    Latency,
-    /// a reduce-scatter and an allgather
-    Bandwidth,
+#[derive(Clone)]
+enum To {
+    /// the host `distance` further along a dimension, or as far back if this bit of the own
+    /// coordinate is set
+    Along {
+        dimension: usize,
+        distance: i64,
+        turns: Option<u32>,
+    },
+    /// by host
+    Next(Arc<[u32]>),
 }
 
-/// who sends what to whom. a vector is divided among lanes, one for each port of a host. each lane
-/// does a stage after the other, and a host begins a stage once all its lanes have ended the one before
+/// an all-reduce: by lane, its stages. there is a lane for each port of a host, and a host begins a
+/// stage once all its lanes have ended the one before
 struct Plan {
     shape: Vec<u32>,
-    algorithm: Algorithm,
-    variant: Variant,
-    /// of 4 bytes, in the share of one lane
-    elements: u64,
-    /// by lane and step, the dimension along which two hosts exchange, and how often they have done
-    /// so along it before
-    exchanges: Vec<Vec<(usize, u32)>>,
-    /// by lane of the rings, each host's successor there
-    next: Vec<Vec<u32>>,
+    lanes: Vec<Vec<Stage>>,
 }
 
 impl Plan {
-    fn new(
-        shape: &[u32],
-        algorithm: Algorithm,
-        variant: Variant,
-        bytes: u64,
-    ) -> Result<Plan, String> {
-        let (dimensions, hosts) = (shape.len(), shape.iter().product::<u32>());
-        let lanes = 2 * dimensions;
-        let mut plan = Plan {
-            shape: shape.to_vec(),
-            algorithm,
-            variant,
-            elements: bytes / 4 / lanes as u64,
-            exchanges: Vec::new(),
-            next: Vec::new(),
-        };
-        if plan.elements == 0 {
+    /// `is_short`: the variant of least latency, whose every step sends the whole vector. the other
+    /// has a reduce-scatter and an allgather that goes back the same way. swing, doubling and
+    /// mirrored take it too for a vector with less than an element for each host, as the authors do
+    fn new(shape: &[u32], algorithm: &str, is_short: bool, bytes: u64) -> Result<Plan, String> {
+        let hosts: u32 = shape.iter().product();
+        let count = 2 * shape.len();
+        let share = bytes / 4 / count as u64;
+        if share == 0 {
             return Err(format!(
-                "{bytes} bytes are less than an element for each of {lanes} ports"
+                "{bytes} bytes are not an element for each of {count} ports"
             ));
         }
-        match algorithm {
-            Algorithm::Bucket => {}
-            Algorithm::Rings => plan.next = plan.hamiltonian()?,
-            Algorithm::Swing | Algorithm::Doubling { .. } => {
+        let lanes = 0..count;
+        let there_and_back = |mut stages: Vec<Stage>| {
+            let back: Vec<_> = stages.iter().rev().cloned().collect();
+            stages.extend(back);
+            stages
+        };
+        let lanes = match algorithm {
+            "rings" => hamiltonian(shape)?
+                .map(|next| {
+                    vec![Stage {
+                        to: To::Next(next.into()),
+                        steps: 2 * (hosts - 1),
+                        elements: block(share, hosts),
+                    }]
+                })
+                .collect(),
+            "bucket" => lanes
+                .map(|lane| there_and_back(bucket(shape, lane, share)))
+                .collect(),
+            "swing" | "doubling" | "mirrored" => {
                 if !shape.iter().all(|size| size.is_power_of_two()) {
                     return Err("this algorithm takes rings of 2, 4, 8 and so on".into());
                 }
-                // one all-reduce, of which each lane sends its share, or one for each lane
-                let is_one = algorithm == Algorithm::Doubling { mirrored: false };
-                let first = |lane| if is_one { 0 } else { lane % dimensions };
-                plan.exchanges = (0..lanes)
-                    .map(|lane| plan.exchanges_from(first(lane)))
-                    .collect();
-                let whole = if is_one { bytes / 4 } else { plan.elements };
-                if whole < hosts.into() {
-                    plan.variant = Variant::Latency;
-                }
-            }
-        }
-        Ok(plan)
-    }
-
-    /// one dimension after the other, from `first` on, without those that are done
-    fn exchanges_from(&self, first: usize) -> Vec<(usize, u32)> {
-        let dimensions = self.shape.len();
-        let mut done = vec![0; dimensions];
-        let steps: u32 = self.shape.iter().map(|size| size.ilog2()).sum();
-        let mut exchanges = Vec::new();
-        for step in 0..steps as usize {
-            let mut candidates = (0..dimensions).map(|skip| (first + step + skip) % dimensions);
-            let open = candidates.find(|along| done[*along] < self.shape[*along].ilog2());
-            let along = open.expect("some dimension is left");
-            exchanges.push((along, done[along]));
-            done[along] += 1;
-        }
-        exchanges
-    }
-
-    /// 2 rings through all hosts that share no link, each in both directions, as in HammingMesh
-    /// (Hoefler et al., SC 2022)
-    fn hamiltonian(&self) -> Result<Vec<Vec<u32>>, String> {
-        let &[rows, columns] = &self.shape[..] else {
-            return Err("rings take 2 dimensions".into());
-        };
-        if !rows.is_multiple_of(columns) {
-            return Err(format!("rings take rows of a size that divides {rows}"));
-        }
-        let hosts = rows * columns;
-        let turns = |at: u32| at % columns + (columns - 1) * (at / columns);
-        let along_rows = |at: u32| (at / columns) * columns + turns(at) % columns;
-        let along_columns = |at: u32| turns(at) % rows * columns + at / columns % columns;
-        let rings: [Vec<u32>; 2] = [
-            (0..hosts).map(along_rows).collect(),
-            (0..hosts).map(along_columns).collect(),
-        ];
-        let mut next = Vec::new();
-        for mut ring in rings {
-            for _ in 0..2 {
-                let mut after = vec![0; hosts as usize];
-                for (at, host) in ring.iter().enumerate() {
-                    after[*host as usize] = ring[(at + 1) % ring.len()];
-                }
-                next.push(after);
-                ring.reverse();
-            }
-        }
-        Ok(next)
-    }
-
-    fn hosts(&self) -> u32 {
-        self.shape.iter().product()
-    }
-
-    fn lanes(&self) -> usize {
-        2 * self.shape.len()
-    }
-
-    fn stages(&self) -> usize {
-        match (self.algorithm, self.variant) {
-            (Algorithm::Bucket, _) => 2 * self.shape.len(),
-            (Algorithm::Rings, _) => 1,
-            (_, Variant::Latency) => self.exchanges[0].len(),
-            (_, Variant::Bandwidth) => 2 * self.exchanges[0].len(),
-        }
-    }
-
-    /// messages of `lane` in `stage`
-    fn steps(&self, stage: usize, lane: usize) -> u32 {
-        match self.algorithm {
-            Algorithm::Bucket => self.shape[self.bucket(stage, lane).0] - 1,
-            Algorithm::Rings => 2 * (self.hosts() - 1),
-            _ => 1,
-        }
-    }
-
-    /// the dimension of `lane` in `stage`, and how many elements it reduces or gathers there
-    fn bucket(&self, stage: usize, lane: usize) -> (usize, u64) {
-        let dimensions = self.shape.len();
-        let along = |stage: usize| (lane / 2 + stage) % dimensions;
-        // an allgather goes back the way of the reduce-scatter
-        let stage = stage.min(2 * dimensions - 1 - stage);
-        let before = (0..stage).map(|stage| u64::from(self.shape[along(stage)]));
-        (
-            along(stage),
-            before.fold(self.elements, |left, size| left / size),
-        )
-    }
-
-    /// what a host sends in a step of a stage: to whom, and how many bytes
-    fn message(&self, from: u32, stage: usize, lane: usize) -> (u32, u64) {
-        let blocks = |elements: u64, hosts: u32| match elements / u64::from(hosts) {
-            0 => elements,
-            block => block,
-        };
-        let mirror = lane >= self.shape.len();
-        let (to, elements) = match self.algorithm {
-            Algorithm::Rings => {
-                let to = self.next[lane][from as usize];
-                (to, blocks(self.elements, self.hosts()))
-            }
-            Algorithm::Bucket => {
-                let (along, elements) = self.bucket(stage, lane);
-                let by = if lane.is_multiple_of(2) { 1 } else { -1 };
-                let to = self.neighbor(from, along, |_| by);
-                (to, blocks(elements, self.shape[along]))
-            }
-            Algorithm::Swing => {
-                let ((along, before), elements) = self.exchange(stage, lane);
-                let distance = (1 - (-2i64).pow(before + 1)) / 3;
-                let forward = |at: i64| (at % 2 == 0) != mirror;
-                let by = |at| if forward(at) { distance } else { -distance };
-                (self.neighbor(from, along, by), elements)
-            }
-            Algorithm::Doubling { mirrored } => {
-                let ((along, before), elements) = self.exchange(stage, lane);
-                let by = |at: i64| match mirror && mirrored {
-                    false => (at ^ 1 << before) - at,
-                    true => at - (at ^ 1 << before),
+                // one all-reduce that all lanes share, or one for each
+                let whole = if algorithm == "doubling" {
+                    bytes / 4
+                } else {
+                    share
                 };
-                (self.neighbor(from, along, by), elements)
+                let is_short = is_short || whole < hosts.into();
+                let stages = |lane| {
+                    let mut stages = pairwise(shape, algorithm, lane, share);
+                    if is_short {
+                        return stages;
+                    }
+                    for (step, stage) in (1..).zip(&mut stages) {
+                        stage.elements >>= step;
+                    }
+                    there_and_back(stages)
+                };
+                lanes.map(stages).collect()
+            }
+            other => return Err(format!("no algorithm {other}")),
+        };
+        Ok(Plan {
+            shape: shape.to_vec(),
+            lanes,
+        })
+    }
+
+    /// what `host` sends in each step of a stage: to whom, and how many bytes
+    fn message(&self, host: u32, lane: usize, stage: usize) -> (u32, u64) {
+        let Stage { to, elements, .. } = &self.lanes[lane][stage];
+        let to = match to {
+            To::Next(next) => next[host as usize],
+            To::Along {
+                dimension,
+                distance,
+                turns,
+            } => {
+                let stride: u32 = self.shape[dimension + 1..].iter().product();
+                let size = self.shape[*dimension];
+                let at = host / stride % size;
+                let turns = turns.is_some_and(|bit| at >> bit & 1 == 1);
+                let distance = if turns { -distance } else { *distance };
+                let to = (i64::from(at) + distance).rem_euclid(size.into()) as u32;
+                host - at * stride + to * stride
             }
         };
         (to, 4 * elements)
     }
+}
 
-    /// with whom two hosts exchange in `stage`, and how many elements
-    fn exchange(&self, stage: usize, lane: usize) -> ((usize, u32), u64) {
-        let exchanges = &self.exchanges[lane];
-        // an allgather goes back the way of the reduce-scatter
-        let step = stage.min(self.stages() - 1 - stage);
-        match self.variant {
-            Variant::Latency => (exchanges[stage], self.elements),
-            Variant::Bandwidth => (exchanges[step], self.elements >> (step + 1)),
+/// of a vector that `hosts` divide among them. one with less than an element for each stays whole
+fn block(elements: u64, hosts: u32) -> u64 {
+    match elements / u64::from(hosts) {
+        0 => elements,
+        block => block,
+    }
+}
+
+/// a reduce-scatter around a ring of each dimension, one after the other
+fn bucket(shape: &[u32], lane: usize, share: u64) -> Vec<Stage> {
+    let mut left = share;
+    let dimensions = (0..shape.len()).map(|stage| (lane / 2 + stage) % shape.len());
+    let stage = |dimension: usize| {
+        let elements = block(left, shape[dimension]);
+        left /= u64::from(shape[dimension]);
+        Stage {
+            to: To::Along {
+                dimension,
+                distance: if lane.is_multiple_of(2) { 1 } else { -1 },
+                turns: None,
+            },
+            steps: shape[dimension] - 1,
+            elements,
         }
-    }
+    };
+    dimensions.map(stage).collect()
+}
 
-    /// the host `by(at)` further along a dimension, where `at` is the coordinate of `host`
-    fn neighbor(&self, host: u32, along: usize, by: impl Fn(i64) -> i64) -> u32 {
-        let stride: u32 = self.shape[along + 1..].iter().product();
-        let size = self.shape[along];
-        let at = host / stride % size;
-        let to = (i64::from(at) + by(at.into())).rem_euclid(size.into()) as u32;
-        host - at * stride + to * stride
+/// two hosts exchange in each stage, one dimension after the other as long as they are not done
+fn pairwise(shape: &[u32], algorithm: &str, lane: usize, elements: u64) -> Vec<Stage> {
+    let dimensions = shape.len();
+    // the second half of the lanes is the mirror image of the first
+    let (first, sign) = match algorithm {
+        "doubling" => (0, 1),
+        _ => (lane % dimensions, if lane < dimensions { 1 } else { -1 }),
+    };
+    let mut done = vec![0; dimensions];
+    let stage = |step: u32| {
+        let mut candidates =
+            (0..dimensions).map(|skip| (first + step as usize + skip) % dimensions);
+        let left = candidates.find(|along| done[*along] < shape[*along].ilog2());
+        let dimension = left.expect("a dimension is left");
+        let before = done[dimension];
+        done[dimension] += 1;
+        let (distance, turns) = match algorithm {
+            "swing" => ((1 - (-2i64).pow(before + 1)) / 3, 0),
+            _ => (1 << before, before),
+        };
+        Stage {
+            to: To::Along {
+                dimension,
+                distance: sign * distance,
+                turns: Some(turns),
+            },
+            steps: 1,
+            elements,
+        }
+    };
+    (0..shape.iter().map(|size| size.ilog2()).sum())
+        .map(stage)
+        .collect()
+}
+
+/// each host's successor on 2 rings through all hosts that share no link, in both directions, as in
+/// HammingMesh (Hoefler et al., SC 2022)
+fn hamiltonian(shape: &[u32]) -> Result<impl Iterator<Item = Vec<u32>>, String> {
+    let &[rows, columns] = shape else {
+        return Err("rings take 2 dimensions".into());
+    };
+    if !rows.is_multiple_of(columns) {
+        return Err(format!("rings take rows of a size that divides {rows}"));
     }
+    let turns = move |at: u32| at % columns + (columns - 1) * (at / columns);
+    let along_rows = move |at: u32| at / columns * columns + turns(at) % columns;
+    let along_columns = move |at: u32| turns(at) % rows * columns + at / columns % columns;
+    let ring = move |lane: u32| -> Vec<u32> {
+        let at = |place| {
+            if lane < 2 {
+                along_rows(place)
+            } else {
+                along_columns(place)
+            }
+        };
+        (0..rows * columns).map(at).collect()
+    };
+    let next = move |lane: u32| {
+        let mut ring = ring(lane);
+        if lane % 2 == 1 {
+            ring.reverse();
+        }
+        let mut next = vec![0; ring.len()];
+        for (host, after) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            next[*host as usize] = *after;
+        }
+        next
+    };
+    Ok((0..4).map(next))
 }
 
 /// one host of an all-reduce
@@ -372,7 +367,7 @@ impl Member {
         Member {
             stage: 0,
             open: 0,
-            lanes: vec![Lane::default(); plan.lanes()],
+            lanes: vec![Lane::default(); plan.lanes.len()],
             flows: 0,
             plan,
         }
@@ -381,13 +376,13 @@ impl Member {
     fn begin<H: Host<Member>>(&mut self, host: &mut H) {
         self.open = self.lanes.len();
         for lane in 0..self.lanes.len() {
-            self.lanes[lane].left = self.plan.steps(self.stage, lane);
+            self.lanes[lane].left = self.plan.lanes[lane][self.stage].steps;
             self.send(lane, host);
         }
     }
 
     fn send<H: Host<Member>>(&mut self, lane: usize, host: &mut H) {
-        let (to, bytes) = self.plan.message(host.id().0, self.stage, lane);
+        let (to, bytes) = self.plan.message(host.id().0, lane, self.stage);
         let number = self.lanes[lane].before;
         host.start(Flow {
             port: Some(lane as u32),
@@ -420,7 +415,7 @@ impl Member {
             return;
         }
         self.stage += 1;
-        match self.stage < self.plan.stages() {
+        match self.stage < self.plan.lanes[0].len() {
             true => self.begin(host),
             false => host.record(|| ()),
         }
@@ -455,13 +450,13 @@ impl Application for Member {
     }
 }
 
-fn run(plan: Plan, gbps: u64, threads: usize) -> Result<Duration, Box<dyn Error>> {
+fn run(plan: Plan, options: &Options) -> Result<Duration, Box<dyn Error>> {
     let plan = Arc::new(plan);
     let link = Link {
-        speed: Speed::gbps(gbps),
+        speed: Speed::gbps(options.number("gbps", 400)?),
         ..swing_2024::LINK
     };
-    let fabric_ports = plan.lanes() as u32;
+    let fabric_ports = plan.lanes.len() as u32;
     let in_turn = Queue {
         round_robin: Some(RoundRobin::Packet),
         ..Queue::new(u64::MAX)
@@ -484,6 +479,7 @@ fn run(plan: Plan, gbps: u64, threads: usize) -> Result<Duration, Box<dyn Error>
     }
     let (inputs, _) = network.build()?;
     let mut trace = Vec::new();
+    let threads = options.number("threads", 1)? as usize;
     Parallel::new(inputs, threads).run(Time::MAX, &mut trace)?;
     let ends = trace.iter().filter_map(|(time, _, record)| match record {
         Record::App(()) => Some(*time),
@@ -502,31 +498,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(USAGE.into());
     };
     let shape: Vec<u32> = (shape.split('x').map(str::parse)).collect::<Result<_, _>>()?;
-    let algorithm = match algorithm.as_str() {
-        "swing" => Algorithm::Swing,
-        "doubling" => Algorithm::Doubling { mirrored: false },
-        "mirrored" => Algorithm::Doubling { mirrored: true },
-        "bucket" => Algorithm::Bucket,
-        "rings" => Algorithm::Rings,
-        other => return Err(format!("no algorithm {other}").into()),
-    };
     let options = Options::new(rest, "bytes variant gbps threads")?;
-    let variant = match options.word("variant").unwrap_or("bandwidth") {
-        "latency" => Variant::Latency,
-        "bandwidth" => Variant::Bandwidth,
+    let is_short = match options.word("variant").unwrap_or("bandwidth") {
+        "latency" => true,
+        "bandwidth" => false,
         other => return Err(format!("no variant {other}").into()),
     };
-    let gbps = options.number("gbps", 400)?;
-    let threads = options.number("threads", 1)? as usize;
     for bytes in options.word("bytes").unwrap_or("32").split(',') {
         let bytes: u64 = bytes.parse()?;
-        let time = run(Plan::new(&shape, algorithm, variant, bytes)?, gbps, threads)?;
+        let time = run(Plan::new(&shape, algorithm, is_short, bytes)?, &options)?;
         let ps = time.as_ps() as f64;
-        println!(
-            "{bytes} bytes: {:.3} us, {:.2} Gb/s",
-            ps / 1e6,
-            bytes as f64 * 8e3 / ps
-        );
+        let goodput = bytes as f64 * 8e3 / ps;
+        println!("{bytes} bytes: {:.3} us, {goodput:.2} Gb/s", ps / 1e6);
     }
     Ok(())
 }

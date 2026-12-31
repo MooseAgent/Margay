@@ -49,6 +49,7 @@ pub mod retcp_2020;
 pub mod reverie_2024;
 pub mod rfc_9438;
 pub mod rotornet_2017;
+pub mod swing_2024;
 pub mod tdtcp_2022;
 pub mod tomahawk_ultra_bcm78920;
 pub mod trafficgenerator_8e7c516;

@@ -41,6 +41,7 @@ mod scheduler;
 mod switch;
 pub mod tcp;
 mod topology;
+mod torus;
 pub mod uet;
 mod uplinks;
 pub mod workload;
@@ -85,6 +86,7 @@ pub use scheduler::Shaper;
 pub use switch::Switch;
 pub use tcp::{Mptcp, Tcp};
 pub use topology::{Cable, Path, Topology};
+pub use torus::{Torus, TorusIds};
 pub use uet::Uet;
 
 use crate::kernel::{Duration, Effects, InEdge, InboxOf, Node, OutEdge, OutboxOf, Slot, Time};

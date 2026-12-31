@@ -1,55 +1,59 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 #
-# the experiment of this commit: what a packet-hop costs by what the switches do and how busy the
-# network is, in time and in events of the processor
+# the experiment of this commit: what each thread does with its time as a run gets more of them,
+# beside as many runs of 1 thread at once, which share nothing but the machine
 set -euo pipefail
 cd "$(dirname "$0")/.."
 try/machine.sh
 perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1 || true)
 [ -n "$perf" ] || perf=perf
-export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
-bench() { cargo bench --locked --features mimalloc --bench "$1" --no-run --message-format json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | tail -1; }
-programs=$(bench programs)
-if [ "$(uname -m)" = x86_64 ]; then
-    events=cycles:u,instructions:u,branch-misses:u,L1-dcache-load-misses:u,dTLB-load-misses:u,mem_load_retired.l2_miss:u,mem_load_retired.l3_miss:u
-else
-    events=cycles:u,instructions:u,branch-misses:u,L1-dcache-load-misses:u,l2d_cache_refill:u,stall_backend:u,stall_frontend:u
-fi
-# counts of a run with twice the traffic less those of a run, for each packet-hop
-counts() {
-    local size=$1; shift
-    for packets in "$size" $((2 * size)); do
-        "$perf" stat -x, -e "$events" -o /tmp/stat "$programs" "$@" packets="$packets" | awk '{ print "hops " $1 }'
-        awk -F, 'NF > 3 { print $3, $1 }' /tmp/stat
-    done | awk '{ if ($1 in first) { d[$1] = $2 - first[$1] } else { first[$1] = $2; order[++n] = $1 } }
-        END { for (i = 2; i <= n; i++) printf "%s %.3f  ", order[i], d[order[i]] / d["hops"]; print "" }'
-}
-variants=('program=none' 'program=csig' 'program=pass' 'program=tables' 'program=drill' 'program=none credits=1'
-    'program=none bytes=256 credits=0' 'program=none bytes=256 credits=1' 'program=none busy=4' 'program=none busy=16' 'program=none busy=64' 'program=csig busy=16')
-for size in 'leaves=16 each=16' 'leaves=64 each=32'; do
-    declare -A times=()
-    for turn in 1 2 3 4 5; do
-        for variant in "${variants[@]}"; do
-            packets=10000
-            case $variant in *busy=4*) packets=20000 ;; *busy=16* | *busy=64*) packets=40000 ;; esac
-            [ "$size" = 'leaves=16 each=16' ] || packets=$((packets / 4))
+export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
+clos=$(cargo bench --locked --features mimalloc --bench clos --no-run --message-format json 2>/dev/null | jq -r 'select(.executable != null) | .executable' | tail -1)
+cargo build --release --locked --features mimalloc --example ue_1_1 2>/dev/null
+ue=target/release/examples/ue_1_1
+permutation() { echo "Nodes $1"; echo "Connections $1"; for ((i = 0; i < $1; i++)); do echo "$i->$(((i + $1 / 2) % $1)) id $((i + 1)) start 0 size $2"; done; }
+permutation 1024 4000000 >/tmp/1024.cm
+permutation 8192 1000000 >/tmp/8192.cm
+least() { sort -n | head -1; }
+for size in '16 16 10000' '64 32 1500' '256 32 300'; do
+    for turn in 1 2 3; do
+        for threads in 1 2 3 4; do
             # shellcheck disable=SC2086
-            times[$variant]+="$("$programs" $size $variant packets=$packets | awk '{ print $(NF-3) }') "
+            "$clos" $size "$threads" 2>/tmp/clocks | awk '{ print $(NF-3) }' >/tmp/ns
+            echo "$(cat /tmp/ns) $(tr '\n' ';' </tmp/clocks)" >>"/tmp/clos.$threads"
+        done
+        for copies in 2 4; do
+            for ((i = 0; i < copies; i++)); do
+                # shellcheck disable=SC2086
+                "$clos" $size 1 2>/dev/null | awk '{ print $(NF-3) }' >"/tmp/copy.$i" &
+            done
+            wait
+            cat /tmp/copy.? | awk '{ s += $1; n++ } END { print s / n }' >>"/tmp/copies.$copies"
+            rm /tmp/copy.?
         done
     done
-    for variant in "${variants[@]}"; do
-        packets=5000
-        case $variant in *busy=4*) packets=10000 ;; *busy=16* | *busy=64*) packets=20000 ;; esac
-        [ "$size" = 'leaves=16 each=16' ] || packets=$((packets / 4))
-        # shellcheck disable=SC2086
-        echo "@$size $variant: $(echo "${times[$variant]}" | tr ' ' '\n' | grep . | sort -n | tr '\n' ' ')ns | $(counts $packets $size $variant)"
-    done
-    unset times
+    for threads in 1 2 3 4; do echo "@clos $size threads=$threads ns: $(least <"/tmp/clos.$threads")"; done
+    for copies in 2 4; do echo "@clos $size copies=$copies ns of each: $(least <"/tmp/copies.$copies")"; done
+    rm /tmp/clos.? /tmp/copies.?
 done
-# where the time goes
-for variant in 'program=none' 'program=csig' 'program=pass' 'program=none bytes=256 credits=1' 'program=none busy=64'; do
+for run in '16 /tmp/1024.cm' '32 /tmp/8192.cm'; do
+    for turn in 1 2 3; do
+        for threads in 1 2 3 4; do
+            # shellcheck disable=SC2086
+            /usr/bin/time -f %e -o /tmp/s "$ue" $run threads="$threads" 2>/tmp/clocks | tail -1 >/tmp/last
+            echo "$(cat /tmp/s) $(tail -1 /tmp/last | grep -o 'events.*') $(tr '\n' ';' </tmp/clocks)" >>"/tmp/ue.$threads"
+        done
+    done
+    for threads in 1 2 3 4; do echo "@ue $run threads=$threads s: $(least <"/tmp/ue.$threads")"; done
+    rm /tmp/ue.?
+done
+# which code waits for memory: the same work per event in a small and a large network
+permutation 128 4000000 >/tmp/128.cm
+for run in '8 /tmp/128.cm' '32 /tmp/8192.cm'; do
     # shellcheck disable=SC2086
-    "$perf" record -q -e cycles:u -o /tmp/record "$programs" leaves=16 each=16 $variant packets=20000 >/dev/null 2>&1
-    "$perf" report -i /tmp/record --stdio --percent-limit 1.5 -F overhead,symbol 2>/dev/null | grep -v '^#' | grep . | head -22 | cut -c1-170 | sed "s/^/@top $variant: /"
+    "$perf" stat -x, -e cycles:u,instructions:u,branch-misses:u "$ue" $run 2>&1 >/dev/null | awk -F, 'NF > 3 { print "@ue", $3, $1 }'
+    # shellcheck disable=SC2086
+    "$perf" record -q -e cycles:u -o /tmp/record "$ue" $run >/dev/null 2>&1 || continue
+    "$perf" report -i /tmp/record --stdio --percent-limit 1 -F overhead,symbol 2>/dev/null | grep -v '^#' | grep . | head -30 | cut -c1-170 | sed "s/^/@top ${run%% *}: /"
 done

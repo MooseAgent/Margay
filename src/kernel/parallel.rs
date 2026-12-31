@@ -444,15 +444,19 @@ impl<N: Node> Worker<N> {
         report: &mut Report<N>,
         sink: &mut impl Sink<N::Record>,
     ) {
+        let mut clocks = Clocks::new();
         while let Some(pass) = progress.pass {
+            clocks.passes += 1;
             self.out.mailboxes.begin_pass(pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, progress.until);
+                clocks.visit[(phase as usize).min(7)] += clocks.lap();
             }
             self.report(pass + 1, report);
             progress = progress.next(self.out.mailboxes.calendar.bounds, report);
             report.write(sink);
         }
+        clocks.print(0, phases, self.out.events);
     }
 
     /// one of several threads. they meet at the beginning of each phase. `ready`: called when
@@ -463,8 +467,10 @@ impl<N: Node> Worker<N> {
         phases: usize,
         shared: &Shared<N>,
         mut ready: impl FnMut(&mut Report<N>),
+        clocks: &mut Clocks,
     ) {
         let _guard = PanicGuard(&shared.barrier);
+        clocks.lap();
         let bounds = self.out.mailboxes.calendar.bounds;
         let (mut pass, mut round) = (shared.progress().pass.unwrap_or(0), 0);
         let mut mail: Vec<_> = (0..shared.threads).map(|_| Mail::default()).collect();
@@ -472,13 +478,16 @@ impl<N: Node> Worker<N> {
             self.out.mailboxes.begin_pass(pass);
             self.report(pass, &mut lock(&shared.report));
             self.post((round, 0), thread, shared, &mut mail);
+            clocks.post += clocks.lap();
             if !shared.barrier.wait(|| shared.decide(bounds)) {
                 return;
             }
+            clocks.wait[0] += clocks.lap();
             if thread == 0 {
                 ready(&mut lock(&shared.ready));
             }
             self.collect(round, thread, shared);
+            clocks.collect += clocks.lap();
             round += 1;
             let progress = shared.progress();
             match progress.pass {
@@ -492,14 +501,20 @@ impl<N: Node> Worker<N> {
                 None => return,
             }
             self.visit_all(0, progress.until);
+            clocks.visit[0] += clocks.lap();
+            clocks.passes += 1;
             for phase in 1..phases as u32 {
                 self.post((round, phase), thread, shared, &mut mail);
+                clocks.post += clocks.lap();
                 if !shared.barrier.wait(|| ()) {
                     return;
                 }
+                clocks.wait[(phase as usize).min(7)] += clocks.lap();
                 self.collect(round, thread, shared);
+                clocks.collect += clocks.lap();
                 round += 1;
                 self.visit_all(phase, progress.until);
+                clocks.visit[(phase as usize).min(7)] += clocks.lap();
             }
             pass += 1;
         }
@@ -710,9 +725,15 @@ fn run_threads<N>(
         let (first, others) = workers.split_first_mut().expect("two workers or more");
         for (thread, worker) in (1..).zip(others) {
             let shared = &shared;
-            scope.spawn(move || worker.run_with_others(thread, phases, shared, |_| ()));
+            scope.spawn(move || {
+                let mut clocks = Clocks::new();
+                worker.run_with_others(thread, phases, shared, |_| (), &mut clocks);
+                clocks.print(thread, phases, worker.out.events);
+            });
         }
-        first.run_with_others(0, phases, &shared, |ready| ready.write(sink));
+        let mut clocks = Clocks::new();
+        first.run_with_others(0, phases, &shared, |ready| ready.write(sink), &mut clocks);
+        clocks.print(0, phases, first.out.events);
     });
     let ready = shared.ready.into_inner();
     *report = ready.unwrap_or_else(PoisonError::into_inner);
@@ -774,5 +795,50 @@ impl Drop for PanicGuard<'_> {
         if thread::panicking() {
             self.0.poisoned.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+/// where a thread spends its time, in ns
+#[derive(Debug)]
+struct Clocks {
+    at: std::time::Instant,
+    passes: u64,
+    post: u64,
+    collect: u64,
+    visit: [u64; 8],
+    wait: [u64; 8],
+}
+
+#[allow(clippy::disallowed_methods)]
+impl Clocks {
+    fn new() -> Clocks {
+        Clocks {
+            at: std::time::Instant::now(),
+            passes: 0,
+            post: 0,
+            collect: 0,
+            visit: [0; 8],
+            wait: [0; 8],
+        }
+    }
+
+    fn lap(&mut self) -> u64 {
+        let now = std::time::Instant::now();
+        let took = (now - self.at).as_nanos() as u64;
+        self.at = now;
+        took
+    }
+
+    fn print(&self, thread: usize, phases: usize, events: u64) {
+        let ms = |ns: &u64| format!("{:.1}", *ns as f64 / 1e6);
+        let all = |of: &[u64]| of.iter().take(phases).map(ms).collect::<Vec<_>>().join("/");
+        eprintln!(
+            "thread {thread} passes {} events {events} visit {} wait {} post {} collect {}",
+            self.passes,
+            all(&self.visit),
+            all(&self.wait),
+            ms(&self.post),
+            ms(&self.collect)
+        );
     }
 }

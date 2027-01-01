@@ -57,8 +57,9 @@ if [ ! -x "$tree/ns" ]; then
         cd "$tree"
         DEB_HOST_MULTIARCH=$(cc -print-multiarch)
         export DEB_HOST_MULTIARCH
+        # its configure tests are C of before 1999
         sh ./configure --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
-            CFLAGS="-w -O2" CXXFLAGS="-w -O2 -fpermissive"
+            CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive"
         make ns
     ) >"$tree/build.log" 2>&1 || { echo "build failed: $tree/build.log" >&2; exit 1; }
 fi

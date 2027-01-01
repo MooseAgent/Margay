@@ -17,3 +17,91 @@ index aef2ba4..a4d244a 100644
      double queuingDelay =  completionTime.dbl() - idealDelay;
      double stretchFactor =
              (idealDelay == 0.0 ? 1.0 : completionTime.dbl()/idealDelay);
+diff --git a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaPkt.h b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaPkt.h
+index 3672a3c..dbf4cb5 100644
+--- a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaPkt.h
++++ b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaPkt.h
+@@ -66,7 +66,7 @@ class HomaPkt : public HomaPkt_Base
+          * \return
+          *      true if pkt1 compared greater than pkt2.
+          */
+-        bool operator()(const HomaPkt* pkt1, const HomaPkt* pkt2)
++        bool operator()(const HomaPkt* pkt1, const HomaPkt* pkt2) const
+         {
+             return *pkt1 > *pkt2;
+         }
+diff --git a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.cc b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.cc
+index ff17b18..b26c94e 100644
+--- a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.cc
++++ b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.cc
+@@ -757,7 +757,7 @@ HomaTransport::SendController::msgTransmitComplete(OutboundMessage* msg)
+  */
+ bool
+ HomaTransport::SendController::OutbndMsgSorter::operator()(
+-        OutboundMessage* msg1, OutboundMessage* msg2) {
++        OutboundMessage* msg1, OutboundMessage* msg2) const {
+ 
+     switch (msg1->homaConfig->getSenderScheme()) {
+         case HomaConfigDepot::SenderScheme::OBSERVE_PKT_PRIOS: {
+@@ -1101,7 +1101,7 @@ HomaTransport::OutboundMessage::getTransmitReadyPkt(HomaPkt** outPkt)
+  */
+ bool
+ HomaTransport::OutboundMessage::OutbndPktSorter::operator()(const HomaPkt* pkt1,
+-    const HomaPkt* pkt2)
++    const HomaPkt* pkt2) const
+ {
+     HomaConfigDepot::SenderScheme txScheme =
+         pkt1->ownerTransport->homaConfig->getSenderScheme();
+diff --git a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.h b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.h
+index f297631..175d699 100644
+--- a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.h
++++ b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/HomaTransport.h
+@@ -87,7 +87,7 @@ class HomaTransport : public cSimpleModule
+         class OutbndPktSorter {
+           PUBLIC:
+             OutbndPktSorter(){}
+-            bool operator()(const HomaPkt* pkt1, const HomaPkt* pkt2);
++            bool operator()(const HomaPkt* pkt1, const HomaPkt* pkt2) const;
+         };
+ 
+         typedef std::priority_queue<
+@@ -201,7 +201,7 @@ class HomaTransport : public cSimpleModule
+         class OutbndMsgSorter {
+           PUBLIC:
+             OutbndMsgSorter(){}
+-            bool operator()(OutboundMessage* msg1, OutboundMessage* msg2);
++            bool operator()(OutboundMessage* msg1, OutboundMessage* msg2) const;
+         };
+         typedef std::set<OutboundMessage*, OutbndMsgSorter> SortedOutboundMsg;
+ 
+@@ -314,7 +314,7 @@ class HomaTransport : public cSimpleModule
+              *      a bool from the result of the comparison
+              */
+             bool operator()(const InboundMessage* msg1,
+-                const InboundMessage* msg2)
++                const InboundMessage* msg2) const
+             {
+                 return (msg1->bytesToGrant < msg2->bytesToGrant) ||
+                     (msg1->bytesToGrant == msg2->bytesToGrant &&
+@@ -533,7 +533,7 @@ class HomaTransport : public cSimpleModule
+             class CompSched {
+               PUBLIC:
+                 CompSched(){}
+-                bool operator()(const SenderState* lhs, const SenderState* rhs)
++                bool operator()(const SenderState* lhs, const SenderState* rhs) const
+                 {
+                     if (!lhs && !rhs)
+                         return false;
+diff --git a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/WorkloadEstimator.h b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/WorkloadEstimator.h
+index 34fb18b..253924f 100644
+--- a/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/WorkloadEstimator.h
++++ b/RpcTransportDesign/OMNeT++Simulation/homatransport/src/transport/WorkloadEstimator.h
+@@ -53,7 +53,7 @@ class WorkloadEstimator
+       PUBLIC:
+         CompCdfPairs() {}
+         bool operator()(const std::pair<uint32_t, double>& pair1,
+-                const std::pair<uint32_t, double>& pair2)
++                const std::pair<uint32_t, double>& pair2) const
+         {
+             return pair1.first < pair2.first;
+         }

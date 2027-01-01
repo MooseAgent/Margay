@@ -12,7 +12,7 @@ use margay::model::{
     NodeInputs, NodeMap, OpenLoop, PacketLoss, PortId, Queue, Random, Record, Speed, SwitchId,
     WhileDown, open_loop,
 };
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::num::NonZeroU64;
 
@@ -203,7 +203,7 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
         // what each port has against a packet, before its queue and on its link: from, until, the
         // loss, and what has matched
         type Faults = Vec<(u64, u64, PacketLoss, u64)>;
-        let mut faults: HashMap<PortId, [Faults; 2]> = HashMap::new();
+        let mut faults: BTreeMap<PortId, [Faults; 2]> = BTreeMap::new();
         for _ in 0..12 {
             let from = dice.below(span);
             let until = from + dice.below(span / 2);

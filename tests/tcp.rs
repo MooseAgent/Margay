@@ -7,8 +7,9 @@ use margay::kernel::{Duration, Inputs, NodeId, Sequential, Time};
 use margay::model::presets::{bbr_2016, dctcp_2010, rfc_9438};
 use margay::model::program::{Asic, Program};
 use margay::model::tcp::{
-    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, Header,
-    IdleRestart, Increase, Pacing, Rank, Recovery, Reduction, Reno, RtoRule, Tcp, Tdn, Window, bbr,
+    self, Ack, Algorithm, Bbr3, Cause, Config, CongestionControl, Dctcp, EcnMode, Handshake,
+    Header, IdleRestart, Increase, Pacing, Rank, Recovery, Reduction, Reno, RtoRule, Tcp, Tdn,
+    Window, bbr,
     bbr3::{self, Mode},
 };
 use margay::model::{
@@ -1595,6 +1596,52 @@ fn sack_repairs_a_window_in_one_rtt() {
     // goes before anything shows its loss
     let sack = rack - BYTE * (2 * 1_500);
     assert_eq!(repaired(Recovery::Sack, 25, 10), (7, 0, sack));
+}
+
+/// one flow of one segment over four cables of 25 us, with a handshake. the link of its sender loses
+/// all before `silent`
+fn opened(handshake: Option<Handshake>, silent: Duration) -> Dumbbell {
+    let config = Config {
+        handshake,
+        ..Config::new(MIN_RTO)
+    };
+    let fast = link(BYTE, Duration::from_us(25));
+    let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
+    let (from, until) = ((tcp.senders[0], 0), Time::ZERO + silent);
+    (tcp.network
+        .link_loss(Time::ZERO, from, until, LossModel::ALL))
+    .unwrap();
+    tcp.flow(0, Duration::ZERO, 1_460);
+    tcp
+}
+
+#[test]
+fn a_handshake_takes_a_round_trip() {
+    let round_trip = Duration::from_us(100) + ACK * 4;
+    let [none, one, early] = [None, Some(5_000), Some(30)].map(|timeout| {
+        let timeout = timeout.map(Duration::from_us);
+        let handshake = timeout.map(|timeout| Handshake { timeout, syns: 6 });
+        ended(opened(handshake, Duration::ZERO))
+    });
+    assert_eq!(one, (0, 0, none.2 + round_trip));
+    // at 30 us and at 90 us a SYN goes again. the answers to these change nothing
+    assert_eq!(early, (0, 2, none.2 + round_trip));
+}
+
+/// SYNs leave at 0, 5, 15 and 35 ms
+#[test]
+fn a_syn_goes_again_after_twice_as_long() {
+    let fct = |silent, syns| {
+        let timeout = Duration::from_ms(5);
+        let tcp = opened(Some(Handshake { timeout, syns }), Duration::from_ms(silent));
+        done(&tcp.finish().0)
+    };
+    let first = fct(0, 1)[0].2;
+    for (silent, lost, began) in [(1, 1, 5), (6, 2, 15), (16, 3, 35)] {
+        let fct_of = first + Duration::from_ms(began);
+        assert_eq!(fct(silent, lost + 1), [(0, lost, fct_of)]);
+        assert_eq!(fct(silent, lost), []);
+    }
 }
 
 /// Linux's RTO is `min_rto` more than the RTT, and that of RFC 6298 is `min_rto` where the RTT is

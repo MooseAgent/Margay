@@ -1,0 +1,30 @@
+# experiments, on this branch alone: the runs of ns3-load-balance that the pages compare with
+name: cases
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  cases:
+    name: ${{ matrix.set }}
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [small ECMP, small LetFlow, small Conga, small DRILL, small FlowBender, large ECMP, large LetFlow, large Conga, large TLB]
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - run: try/cases.sh ${{ matrix.set }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.set }}
+          path: cases

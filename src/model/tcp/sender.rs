@@ -6,8 +6,8 @@ use super::congestion::{
 };
 use super::repath::Entropy;
 use super::{
-    Cause, Config, EcnMode, Flags, Header, IdleRestart, Rank, Record, Recovery, Reduction, RtoRule,
-    Tcp, Tdn, Timer,
+    Cause, Config, EcnMode, Flags, Handshake, Header, IdleRestart, Rank, Record, Recovery,
+    Reduction, RtoRule, Tcp, Tdn, Timer,
 };
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
@@ -22,6 +22,8 @@ pub(super) struct Sender<C> {
     pub flow: Flow,
     dst: Address,
     pub began: Time,
+    /// no SYN ACK has come: when the next SYN goes, and how many may
+    handshake: Option<Handshake>,
     pub snd_una: u64,
     /// next to leave. NewReno sets it back to `snd_una` after an RTO. unused with RACK
     snd_nxt: u64,
@@ -190,6 +192,7 @@ impl<C: CongestionControl> Sender<C> {
             flow,
             dst,
             began,
+            handshake: config.handshake,
             snd_una: 0,
             snd_nxt: 0,
             snd_max: 0,
@@ -273,6 +276,7 @@ impl<C: CongestionControl> Sender<C> {
     }
 
     pub fn go_on(&mut self, config: &Config, mut kept: Kept<C>) {
+        self.handshake = None;
         self.entropy = kept.entropy;
         self.entropy.idle(config, self.began);
         if self.pacing_rate.is_some() {
@@ -348,6 +352,43 @@ impl<C: CongestionControl> Sender<C> {
             },
             ..Packet::new(self.dst, nic.address(0), len + config.header, data)
         }
+    }
+
+    /// the first packet, or packets, of a flow
+    pub fn begin(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
+        match self.handshake {
+            Some(handshake) => self.ask(config, handshake, nic),
+            None => self.fill(config, false, nic),
+        }
+    }
+
+    /// sends a SYN, if one is left
+    fn ask(&mut self, config: &Config, left: Handshake, nic: &mut impl Nic<Tcp<C>>) {
+        let Handshake { timeout, syns } = left;
+        self.rto_at = None;
+        if syns == 0 {
+            return;
+        }
+        let syn = Header::Data {
+            flow: self.flow.id,
+            seq: 0,
+            len: 0,
+            flags: Flags::SYN,
+            ts: nic.now(),
+            tag: self.flow.tag,
+        };
+        let packet = Packet {
+            entropy: self.entropy.value,
+            class: self.flow.class.unwrap_or(config.class),
+            ..Packet::new(self.dst, nic.address(0), config.header, syn)
+        };
+        nic.send(0, packet);
+        self.handshake = Some(Handshake {
+            timeout: timeout * 2,
+            syns: syns - 1,
+        });
+        self.rto_at = Some(nic.now() + timeout);
+        nic.timer(timeout, Timer::Rto { flow: self.flow.id });
     }
 
     /// sends what cwnd and the pace allow. `acked`: an ACK has come
@@ -730,6 +771,15 @@ impl<C: CongestionControl> Sender<C> {
         else {
             return false;
         };
+        if (ack, sack) == (0, (0, 0)) {
+            // one for each SYN that arrived, and the first is enough
+            if self.handshake.take().is_some() {
+                self.rto_at = None;
+                self.rtt_sample((nic.now() - ts_echo).as_ps(), config);
+                self.fill(config, false, nic);
+            }
+            return false;
+        }
         self.silent = 0;
         if self.rack.is_some() {
             self.with_rack(config, (ack, sack), (ts_echo, ece, tdn), nic);
@@ -1006,6 +1056,14 @@ impl<C: CongestionControl> Sender<C> {
     pub fn on_timer(&mut self, config: &Config, nic: &mut impl Nic<Tcp<C>>) {
         let (now, mss) = (nic.now(), u64::from(config.mss));
         let due = |at: Option<Time>| at.is_some_and(|at| at <= now);
+        if let Some(handshake) = self.handshake {
+            if due(self.rto_at) {
+                self.timeouts += 1;
+                self.entropy.timeout(config, now);
+                self.ask(config, handshake, nic);
+            }
+            return;
+        }
         self.safe_ack = false;
         if due(self.timer) {
             self.timer = None;

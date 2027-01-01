@@ -152,12 +152,18 @@ dropped 3410 packets (0.72% of all bytes) in hosts, 0 packets (0.00% of all byte
 422 of 422 flows completed, the last at 38.500 ms, normalized FCT: mean 1.324, up to 100 kB mean 1.019 and 99th 1.301, above 10 MB mean 1.698
 $ awk 'BEGIN { for (i = 0; i < 200; i++) print "FLOW", i * 7 % 32, (i * 7 + 8 + i % 16) % 32, 1000 * 2 ^ (i % 11), i * 10000 }' >flows.txt
 $ for lb in ecmp letflow conga drill flowbender; do conga_2014 flows.txt lb=$lb >$lb; awk '{ sum += $6 } END { print NR, sum }' $lb; done
-200 354078518
-200 354866305
-200 351257330
-200 365426229
-200 353286059
+200 389210287
+200 384651036
+200 374897072
+200 406650809
+200 383399708
 $ for fault in drops hole; do for lb in ecmp letflow conga; do conga_2014 flows.txt lb=$lb fault=$fault >$lb; awk '{ sum += $6; ended += $6 > 0 } END { print ended, sum }' $lb; done; done
+200 421833189
+200 420163746
+200 440502159
+173 318246055
+200 618313448
+129 166835157
 $ for buffer in dt fab cs abm-ns3 abm; do abm_2022 buffer=$buffer racks=2 load=60 queries=20 ms=30; done
 3868 packets dropped, 181 timeouts
 FCT slowdown       flows  median    mean     99%

@@ -22,6 +22,7 @@ mkdir -p "$work/bin"
 [ -z "${CI:-}" ] || "$here/machine.sh"
 
 perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1 || true)
+[ -n "$perf" ] || perf=$(command -v perf || true)
 events=cycles:u,instructions:u,branch-misses:u,L1-dcache-load-misses:u
 counts=
 [ -z "$perf" ] || counts=$("$perf" stat -x, -e "$events" true 2>&1 | grep -c '^[0-9]' || true)

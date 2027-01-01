@@ -3,7 +3,8 @@
 //!   cargo run --release --features mimalloc --example ue_1_1 -- 4 one.cm [seed=1] [gbps=100] [cc=nscc] [spraying=recycle] [evs=64] [ack=16128] [slow=0] [trim=1] [reordering=0] [threads=1]
 //!   cargo run --release --features mimalloc --example ue_1_1 -- 4 all-to-all [peers=1] [bytes=1000000] [write=FILE] ...
 //! prints when each flow was acknowledged in full, as uet-htsim's htsim_uec does. `cc` is
-//! nscc, rccc or both, there -sender_cc_only, -receiver_cc_only and neither. `spraying` is
+//! nscc, rccc or both, there -sender_cc_only, -receiver_cc_only and neither, or dctcp, there
+//! -sender_cc_only -sender_cc_algo dctcp. `spraying` is
 //! oblivious, bitmap or recycle, which is that simulator's `mixed`, or reps. `evs`: how many
 //! entropy values a flow has. `ack`: bytes of payload after which a receiver ACKs. `slow`: that
 //! many core switches send to the first pod at a quarter of the speed. `trim=0`: switches drop,
@@ -18,11 +19,11 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::{Spray, Spraying};
 use margay::model::presets::uet_htsim_65ea315::{self, DELAY, HEADER, MSS};
-use margay::model::uet::{self, EarlyLoss};
+use margay::model::uet::{self, CongestionControl, EarlyLoss, Feedback, NackCause, Nscc};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
-    Application, Device, FatTree, Flow, Host, HostId, Link, MarkAt, Marking, Network, Queue,
-    Random, Record, Speed, Trimming, Uet,
+    Application, Device, Either, FatTree, Flow, Host, HostId, Link, MarkAt, Marking, Network,
+    Queue, Random, Record, Speed, Trimming, Uet,
 };
 use options::Options;
 use std::collections::VecDeque;
@@ -36,6 +37,42 @@ const PACKET: u64 = (MSS + HEADER) as u64;
 const DIAMETER: u64 = 6;
 
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
+
+type Control = Option<Either<Nscc, Dctcp>>;
+
+/// what uet-htsim calls DCTCP, with cwnd in bytes. it grows by a packet per RTT, and by a third of
+/// the bytes of an ACK with ECN-CE it shrinks
+#[derive(Clone)]
+struct Dctcp(u64);
+
+impl Dctcp {
+    fn shrink(&mut self, bytes: u64) {
+        self.0 = self.0.saturating_sub(bytes).max(PACKET);
+    }
+}
+
+impl CongestionControl for Dctcp {
+    type Telemetry = ();
+
+    fn window(&self) -> Option<u64> {
+        Some(self.0)
+    }
+
+    fn on_ack(&mut self, feedback: &Feedback<()>) {
+        match feedback.marked {
+            true => self.shrink(feedback.bytes / 3),
+            false => self.0 += feedback.bytes * PACKET / self.0,
+        }
+    }
+
+    fn on_nack(&mut self, feedback: &Feedback<()>, _: NackCause) {
+        self.shrink(feedback.bytes);
+    }
+
+    fn on_loss(&mut self, _: Time, bytes: u64) {
+        self.shrink(bytes);
+    }
+}
 
 /// starts the flows it is given, and one that waits whenever another has ended
 struct Starts {
@@ -100,7 +137,7 @@ fn matrix_of(hosts: u32, flows: &[Arrival], peers: usize) -> Result<String, std:
 }
 
 /// trimmed, dropped and marked by the switches
-fn counted<'a>(nodes: impl Iterator<Item = &'a Device<Uet, Starts>>) -> (u64, u64, u64) {
+fn counted<'a>(nodes: impl Iterator<Item = &'a Device<Uet<Control>, Starts>>) -> (u64, u64, u64) {
     let ports = nodes
         .filter(|node| node.host().is_none())
         .flat_map(|node| node.ports());
@@ -129,10 +166,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (seed, trim) = (options.number("seed", 1)?, options.number("trim", 1)? != 0);
     let speed = Speed::gbps(options.number("gbps", 100)?);
     let (nscc, rccc) = match options.word("cc") {
-        None | Some("nscc") => (true, false),
+        None | Some("nscc" | "dctcp") => (true, false),
         Some("rccc") => (false, true),
         Some("both") => (true, true),
-        Some(other) => return Err(format!("cc={other}: nscc, rccc or both").into()),
+        Some(other) => return Err(format!("cc={other}: nscc, dctcp, rccc or both").into()),
     };
     // no preamble or IFG and no switch latency, as there
     let link = Link::new(speed, DELAY);
@@ -174,9 +211,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let reordering = Duration::from_us(options.number("reordering", 0)?);
-    let base = uet_htsim_65ea315::uet(speed, base_rtt, queue, trim);
+    let limits = uet_htsim_65ea315::nscc(speed, base_rtt, trim);
+    let control = nscc.then(|| match options.word("cc") {
+        Some("dctcp") => Either::Second(Dctcp(limits.max_wnd)),
+        _ => Either::First(Nscc::new(limits)),
+    });
+    let base = uet_htsim_65ea315::uet(speed, queue);
     let config = uet::Config {
-        nscc: base.nscc.filter(|_| nscc),
         rccc: rccc.then_some(uet_htsim_65ea315::rccc(speed, base_rtt)),
         ack_gen_trigger: options.number("ack", base.ack_gen_trigger.into())? as u32,
         early_loss: (reordering > Duration::ZERO).then_some(EarlyLoss {
@@ -218,7 +259,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let host = |number| {
         let waiting = std::mem::take(&mut waiting[number as usize]);
         let spray = Spray::new(spraying, evs, Random::new(seed, number, 0));
-        (Uet::new(config, spray), Starts { waiting })
+        (Uet::new(config, control.clone(), spray), Starts { waiting })
     };
     let tree = FatTree {
         k,

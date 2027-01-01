@@ -25,7 +25,7 @@ use margay::model::paths::{EvSet, Spray, Spraying};
 use margay::model::presets::mrc_2026::{
     self, EVS, FABRIC_LINK_DELAY, HEADER, HOST_LINK_DELAY, LATENCY, MSS, base_rtt, spraying,
 };
-use margay::model::uet;
+use margay::model::uet::{self, Nscc};
 use margay::model::{
     Application, Device, Flow, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath,
     Network, Queue, Random, Record, RingAllReduce, Speed, Uet,
@@ -61,18 +61,20 @@ fn shape(planes: u32, port: Speed, (t0s, t1s, hosts): (u32, u32, u32)) -> LeafSp
     }
 }
 
-/// the transport of a NIC with `planes` ports of `speed`, how it sprays, and its EVs on each plane
-type Mrc = (uet::Config, Spraying, u16);
+/// the transport of a NIC with `planes` ports of `speed`, its congestion control, how it sprays, and
+/// its EVs on each plane
+type Mrc = (uet::Config, Nscc, Spraying, u16);
 
 fn mrc(planes: u16, speed: Speed, evs: u16) -> Mrc {
     let rtt = base_rtt(speed);
-    (mrc_2026::mrc(planes, speed, rtt), spraying(rtt), evs)
+    let control = Nscc::new(mrc_2026::nscc(planes, speed, rtt));
+    (mrc_2026::mrc(rtt), control, spraying(rtt), evs)
 }
 
 /// the network of `shape`, with source routing
 fn fabric<A: Application>(
     shape: LeafSpine,
-    (config, spraying, evs): Mrc,
+    (config, control, spraying, evs): Mrc,
     seed: u64,
     mut app: impl FnMut(u32) -> A,
 ) -> Result<(Network<Uet, A>, LeafSpineIds), Box<dyn Error>> {
@@ -85,7 +87,7 @@ fn fabric<A: Application>(
     };
     let made = shape.build(&mut network, |host| {
         let spray = Spray::new(spraying, evs, Random::new(seed, host, 0));
-        (Uet::new(config, spray), app(host))
+        (Uet::new(config, control.clone(), spray), app(host))
     })?;
     Ok((network, made))
 }

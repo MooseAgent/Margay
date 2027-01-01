@@ -16,6 +16,7 @@ use margay::model::presets::mrc_2026::{
     self, EVS, FABRIC_LINK_DELAY, HOST_LINK_DELAY, LATENCY, roce, spraying,
 };
 use margay::model::roce::dcqcn::Dcqcn;
+use margay::model::uet::Nscc;
 use margay::model::{
     Application, Flow, Host, HostId, LeafSpine, LeafSpineIds, Link, LossModel, Multipath, Network,
     Queue, Random, ReceivedFlow, Record, Roce, Speed, Transport, Uet,
@@ -213,7 +214,8 @@ fn main() -> Result<(), Fail> {
     let took = if mrc {
         let port = Speed::gbps(100);
         let base_rtt = mrc_2026::base_rtt(port);
-        let config = mrc_2026::mrc(4, port, base_rtt);
+        let config = mrc_2026::mrc(base_rtt);
+        let control = Nscc::new(mrc_2026::nscc(4, port, base_rtt));
         let mut network = Network::new(seed);
         network.multipath(Multipath::SourceRouting);
         let fabric = LeafSpine {
@@ -225,7 +227,7 @@ fn main() -> Result<(), Fail> {
         let fabric = fabric.build(&mut network, |host| {
             let random = Random::new(seed, host, 0);
             let spray = Spray::new(spraying(base_rtt), EVS / 4, random);
-            (Uet::new(config, spray), member(host))
+            (Uet::new(config, control.clone(), spray), member(host))
         })?;
         run((network, fabric), 4, loss, threads)?
     } else {

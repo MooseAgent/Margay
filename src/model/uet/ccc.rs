@@ -1,13 +1,17 @@
-//! the congestion control of a PDC at its sender: NSCC, RCCC or both (UE 1.1, 3.6.12)
+//! the congestion control of a PDC at its sender: a window, credit from the receiver (RCCC), or
+//! both (UE 1.1, 3.6.12)
 
 use super::Config;
-use super::nscc::{Nack, Nscc};
+use super::congestion::{CongestionControl, Feedback, NackCause};
 use super::rccc::Credit;
 use crate::kernel::{Duration, Time};
 
 #[derive(Clone)]
-pub(super) struct Ccc {
-    nscc: Option<Nscc>,
+pub(super) struct Ccc<C> {
+    congestion: C,
+    /// bytes that left and have not arrived, were not NACKed and are not taken for lost. below zero
+    /// at times: the receiver rounds what it counts up to 256 bytes
+    in_flight: i64,
     credit: Option<Credit>,
     /// nominal bytes of the packets to send, those to send again included
     backlog: u64,
@@ -17,10 +21,11 @@ pub(super) struct Ccc {
     again: u32,
 }
 
-impl Ccc {
-    pub fn new(config: &Config, now: Time) -> Ccc {
+impl<C: CongestionControl> Ccc<C> {
+    pub fn new(config: &Config, congestion: C) -> Ccc<C> {
         Ccc {
-            nscc: (config.nscc.as_ref()).map(|nscc| Nscc::new(nscc, now)),
+            congestion,
+            in_flight: 0,
             credit: config.rccc.as_ref().map(Credit::new),
             backlog: 0,
             dry: None,
@@ -28,23 +33,20 @@ impl Ccc {
         }
     }
 
-    /// of NSCC
-    pub fn cwnd(&self) -> Option<u64> {
-        Some(self.nscc.as_ref()?.cwnd())
+    pub fn congestion(&self) -> &C {
+        &self.congestion
     }
 
-    /// of NSCC. nothing is in flight: every transmission has left the window once, because
-    /// it arrived, was NACKed or was taken for lost. the receiver rounds what it counts up
+    /// nothing is in flight: every transmission has left the window once, because it arrived, was
+    /// NACKed or was taken for lost
     pub fn drained(&self) -> bool {
-        (self.nscc.as_ref()).is_none_or(|nscc| (-255..=0).contains(&nscc.inflight()))
+        (-255..=0).contains(&self.in_flight)
     }
 
     /// there is something to send again, after a time without
-    pub fn restart(&mut self) {
+    pub fn restart(&mut self, now: Time) {
         self.again = 0;
-        if let Some(nscc) = &mut self.nscc {
-            nscc.restart();
-        }
+        self.congestion.start(now);
     }
 
     /// `bytes` more to send
@@ -57,10 +59,14 @@ impl Ccc {
         self.backlog -= bytes;
     }
 
+    /// of the window, below zero if more is in flight
+    fn room(&self) -> Option<i64> {
+        Some(self.congestion.window()? as i64 - self.in_flight)
+    }
+
     pub fn can_send(&self, config: &Config) -> bool {
-        let window = self.nscc.as_ref().zip(config.nscc.as_ref());
         self.backlog > 0
-            && window.is_none_or(|(nscc, config)| nscc.can_send(config))
+            && (self.room()).is_none_or(|room| room >= config.packet() as i64)
             && self.credit.as_ref().is_none_or(Credit::has_some)
     }
 
@@ -69,11 +75,12 @@ impl Ccc {
     #[inline(always)]
     pub fn on_send(&mut self, config: &Config, bytes: u64, busy: usize) -> (bool, u32) {
         self.backlog -= bytes;
-        let mut ask = false;
-        if let Some((nscc, limits)) = self.nscc.as_mut().zip(config.nscc.as_ref()) {
-            nscc.on_send(bytes);
-            ask = nscc.ack_request(limits, config.ack_gen_trigger.into());
-        }
+        self.in_flight += bytes as i64;
+        // the window is full, or too small for the receiver to ACK on its own account
+        let mut ask = (self.congestion.window()).is_some_and(|window| {
+            window as i64 - self.in_flight < config.packet() as i64
+                || window < config.ack_gen_trigger.into()
+        });
         let Some(limits) = &config.rccc else {
             return (ask, 0);
         };
@@ -90,57 +97,50 @@ impl Ccc {
 
     /// the backlog as far as the window lets it go
     fn useful(&self, config: &Config) -> u64 {
-        let window = self.nscc.as_ref().zip(config.nscc.as_ref());
-        window.map_or(self.backlog, |(nscc, config)| {
-            self.backlog.min(nscc.cwnd() + config.mtu)
+        (self.congestion.window()).map_or(self.backlog, |window| {
+            self.backlog.min(window + config.packet())
         })
     }
 
-    pub fn on_ack(
-        &mut self,
-        config: &Config,
-        now: Time,
-        newly_rcvd_bytes: u64,
-        marked: bool,
-        rtt: Option<Duration>,
-    ) {
-        if let Some((nscc, config)) = self.nscc.as_mut().zip(config.nscc.as_ref()) {
-            nscc.on_ack(config, now, newly_rcvd_bytes, marked, rtt);
-        }
+    #[inline(always)]
+    pub fn on_ack(&mut self, feedback: Feedback<C::Telemetry>) {
+        let feedback = self.arrived(feedback);
+        self.congestion.on_ack(&feedback);
         self.answered();
     }
 
-    /// the caller adds the packet to the backlog, as after `on_inferred_loss`
-    pub fn on_nack(
-        &mut self,
-        config: &Config,
-        now: Time,
-        bytes: u64,
-        rtt: Option<Duration>,
-        last_hop: bool,
-    ) {
+    /// the caller adds the packet to the backlog, as after `on_loss`
+    pub fn on_nack(&mut self, feedback: Feedback<C::Telemetry>, last_hop: bool) {
         let rccc = self.credit.is_some();
-        if let Some((nscc, config)) = self.nscc.as_mut().zip(config.nscc.as_ref()) {
-            let cause = match last_hop {
-                true => Nack::TrimmedLastHop { rccc },
-                false => Nack::Trimmed,
-            };
-            nscc.on_nack(config, now, bytes, rtt, cause);
-        }
+        let cause = match last_hop {
+            true => NackCause::TrimmedLastHop { rccc },
+            false => NackCause::Trimmed,
+        };
+        let feedback = self.arrived(feedback);
+        self.congestion.on_nack(&feedback, cause);
         self.answered();
     }
 
-    pub fn on_inferred_loss(&mut self, config: &Config, bytes: u64) {
-        if let Some((nscc, config)) = self.nscc.as_mut().zip(config.nscc.as_ref()) {
-            nscc.on_inferred_loss(config, bytes);
+    /// what `feedback` is about is no longer in flight
+    #[inline(always)]
+    fn arrived<'a>(&mut self, feedback: Feedback<'a, C::Telemetry>) -> Feedback<'a, C::Telemetry> {
+        self.in_flight -= feedback.bytes as i64;
+        Feedback {
+            in_flight: self.in_flight.max(0) as u64,
+            ..feedback
         }
+    }
+
+    pub fn on_loss(&mut self, now: Time, bytes: u64) {
+        self.in_flight -= bytes as i64;
+        self.congestion.on_loss(now, bytes);
         self.answered();
     }
 
+    /// a packet of `bytes` that was taken for lost has arrived, before it was sent again. the ACK
+    /// counts it too, and takes it out of what is in flight a second time
     pub fn on_spurious_loss(&mut self, bytes: u64) {
-        if let Some(nscc) = &mut self.nscc {
-            nscc.on_spurious_loss(bytes);
-        }
+        self.in_flight += bytes as i64;
     }
 
     fn answered(&mut self) {
@@ -182,5 +182,38 @@ impl Ccc {
     /// requests
     pub fn ask_again(&self, rto: Duration) -> Option<Time> {
         Some(self.dry? + rto.times(1 << self.again.min(16)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Speed;
+    use crate::model::presets::uet_htsim_65ea315::{nscc, uet};
+    use crate::model::uet::Nscc;
+
+    /// 1.5 BDP of 100 Gb/s and 12 µs are 225,000 bytes, and a packet has 4,150
+    #[test]
+    fn a_full_window_stops_the_sender() {
+        let speed = Speed::gbps(100);
+        let config = uet(speed, 1 << 20);
+        let nscc = Nscc::new(nscc(speed, Duration::from_us(12), true));
+        let mut ccc = Ccc::new(&config, nscc);
+        ccc.add(1 << 20);
+        let asks: Vec<bool> = std::iter::from_fn(|| {
+            let may = ccc.can_send(&config);
+            may.then(|| ccc.on_send(&config, config.packet(), 1).0)
+        })
+        .collect();
+        // 225,000 / 4,150, rounded down. only the last one asks for an ACK
+        assert_eq!(asks.len(), 54);
+        assert_eq!(asks.iter().position(|ask| *ask), Some(53));
+        let mut ccc = Ccc::new(&config, ());
+        ccc.add(1 << 20);
+        let sent = std::iter::from_fn(|| {
+            let may = ccc.can_send(&config);
+            may.then(|| ccc.on_send(&config, 1 << 12, 1))
+        });
+        assert!(sent.map(|(ask, _)| ask).eq([false; 256]));
     }
 }

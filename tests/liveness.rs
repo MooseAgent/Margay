@@ -17,7 +17,7 @@ use margay::model::program::{self, telemetry::Telemetry};
 use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
-use margay::model::uet::{self, Uet};
+use margay::model::uet::{self, Nscc, Uet};
 use margay::model::{
     Application, Clock, Clocked, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, Managed,
     MessageHandler, Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce,
@@ -413,7 +413,7 @@ fn conweave_ends_every_flow() {
     }
 }
 
-fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
+fn uet(name: &str, has_window: bool, change: impl Fn(uet::Config, &Case) -> uet::Config) {
     let draw = |seed| Case {
         classes: 3 * (seed % 3 / 2) as u8,
         ..Case::draw(seed)
@@ -421,8 +421,9 @@ fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
     for case in (0..12).map(draw) {
         for trimming in [true, false] {
             let speed = case.link.speed;
-            let config = htsim::uet(speed, case.base_rtt, 12_000, trimming);
-            let config = change(config, &case);
+            let config = change(htsim::uet(speed, 12_000), &case);
+            let nscc = Nscc::new(htsim::nscc(speed, case.base_rtt, trimming));
+            let control = has_window.then_some(nscc);
             let trims = Trimming {
                 bytes: htsim::HEADER,
                 class: 0,
@@ -438,7 +439,7 @@ fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
             case.check(name, (), queues, |number| {
                 let random = Random::new(case.seed, number, 2);
                 let spray = Spray::new(htsim::SPRAYING, htsim::EVS, random);
-                case.clocked(number, Uet::new(config, spray))
+                case.clocked(number, Uet::new(config, control.clone(), spray))
             });
         }
     }
@@ -446,22 +447,23 @@ fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
 
 #[test]
 fn ultra_ethernet_ends_every_flow() {
-    uet("NSCC", |config, _| config);
-    uet("RCCC", |config, case| uet::Config {
-        nscc: None,
+    uet("NSCC", true, |config, _| config);
+    uet("RCCC", false, |config, case| uet::Config {
         rccc: Some(htsim::rccc(case.link.speed, case.base_rtt)),
         ..config
     });
-    uet("NSCC and RCCC", |config, case| uet::Config {
+    uet("NSCC and RCCC", true, |config, case| uet::Config {
         rccc: Some(ue_1_1::rccc(case.link.speed, case.base_rtt, 4_150)),
         ..config
     });
-    uet("NSCC, losses found early", |config, case| uet::Config {
-        early_loss: Some(uet::EarlyLoss {
-            reordering_window: case.base_rtt,
-            tail_loss_time: case.base_rtt * 2,
-        }),
-        ..config
+    uet("NSCC, losses found early", true, |config, case| {
+        uet::Config {
+            early_loss: Some(uet::EarlyLoss {
+                reordering_window: case.base_rtt,
+                tail_loss_time: case.base_rtt * 2,
+            }),
+            ..config
+        }
     });
 }
 

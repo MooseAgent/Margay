@@ -7,7 +7,7 @@ use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
 use crate::model::tcp::{self, mptcp};
 use crate::model::{
-    dcpim, expresspass, fastpass, homa, ndp, negotiator, open_loop, phost, rotor_lb, uet,
+    dcpim, expresspass, fastpass, homa, ndp, negotiator, open_loop, phost, rotor_lb,
 };
 use crate::rapid;
 use std::convert::Infallible;
@@ -27,13 +27,7 @@ macro_rules! no_room {
     };
 }
 
-no_room!(
-    (),
-    open_loop::Header,
-    tcp::Header,
-    mptcp::Header,
-    uet::Header
-);
+no_room!((), open_loop::Header, tcp::Header, mptcp::Header);
 no_room!(homa::Header, ndp::Header, phost::Header, dcpim::Header);
 no_room!(expresspass::Header, fastpass::Header);
 no_room!(negotiator::Header, rotor_lb::Header);

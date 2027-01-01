@@ -11,6 +11,7 @@ use margay::model::presets::{ue_1_1, uet_htsim_65ea315 as uet_preset};
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{Config, dcqcn, dctcp, hpcc, timely};
+use margay::model::uet::Nscc;
 use margay::model::{
     Cable, HostId, Input, Link, Marking, Network, NodeMap, Queue, Random, Rate, Roce, Speed,
     Topology, Trimming, Uet,
@@ -229,13 +230,15 @@ fn uet(topology: &Topology, nic: u64, seed: u64) -> Result<Made, Fail> {
         let own = vec![Queue::new(u64::MAX); 2];
         (link(cable), vec![Queue::new(2 * bdp), data], own)
     };
-    let config = uet_preset::uet(Speed::gbps(nic), base_rtt, bdp(nic), true);
+    let speed = Speed::gbps(nic);
+    let config = uet_preset::uet(speed, bdp(nic));
+    let control = Nscc::new(uet_preset::nscc(speed, base_rtt, true));
     let desk = Desk::new();
     let mut network = Network::new(seed);
     let hosts = topology.build(&mut network, wire, |node| {
         let random = Random::new(seed, node, 0);
         let spray = Spray::new(uet_preset::SPRAYING, uet_preset::EVS, random);
-        (Uet::new(config, spray), Caller::new(&desk))
+        (Uet::new(config, control.clone(), spray), Caller::new(&desk))
     })?;
     let (inputs, nodes) = network.build()?;
     Ok(made(inputs, &nodes, hosts, desk))

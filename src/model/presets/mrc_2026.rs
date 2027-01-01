@@ -4,7 +4,7 @@ use super::{Source, ue_1_1};
 use crate::kernel::Duration;
 use crate::model::paths::Spraying;
 use crate::model::port::{Marking, Queue, Speed, Trimming};
-use crate::model::uet::{Config, EarlyLoss};
+use crate::model::uet::{Config, EarlyLoss, nscc};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -43,16 +43,18 @@ pub const fn spraying(base_rtt: Duration) -> Spraying {
     }
 }
 
-/// MRC on a NIC with `planes` ports of `port`, where a full packet and its ACK take
-/// `base_rtt` on the longest path. switches trim
-pub const fn mrc(planes: u16, port: Speed, base_rtt: Duration) -> Config {
-    let nic = port.times(planes as u64);
+/// its congestion control, Ultra Ethernet's, on a NIC with `planes` ports of `port`. switches trim
+pub const fn nscc(planes: u16, port: Speed, base_rtt: Duration) -> nscc::Config {
+    ue_1_1::nscc(port.times(planes as u64), base_rtt, MSS + HEADER, true)
+}
+
+/// MRC where a full packet and its ACK take `base_rtt` on the longest path
+pub const fn mrc(base_rtt: Duration) -> Config {
     Config {
         mss: MSS,
         header: HEADER,
         class: 2,
         rtx_class: 1,
-        nscc: Some(ue_1_1::nscc(nic, base_rtt, MSS + HEADER, true)),
         rccc: None,
         start_psn: 0,
         ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER,

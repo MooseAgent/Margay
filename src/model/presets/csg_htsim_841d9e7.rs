@@ -52,7 +52,6 @@ pub const fn eqds(speed: Speed, queue: u64, window: u32) -> uet::Config {
         header: EQDS_HEADER,
         class: 1,
         rtx_class: 1,
-        nscc: None,
         rccc: Some(rccc::Config {
             mtu: EQDS_MSS + EQDS_HEADER,
             max_wnd: window,

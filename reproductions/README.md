@@ -72,6 +72,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
 | [UCMP](ucmp-2024/README.md), SIGCOMM 2024 | the paper, 108 ToRs | the same share of ToR pairs with more than 1 path, paths with 2.38 hops and 2.32 in the paper, bandwidth efficiency of the paths 0.64 and 0.63. In runs 0.57 to 0.58 |
 | [NegotiaToR](negotiator-2024/README.md), SIGCOMM 2024 | the paper, 128 ToRs | 99th percentile FCT of short flows within 6% at 10% to 75% load, and 9% to 11% lower at 100%. Goodput within 1.2 points |
+| [Opus](opus-2026/README.md), SIGCOMM 2026 | the authors' simulator, 128 GPUs | time of a training iteration within 0.02% for delays up to 1 s, once GPUs there hear at once that their group is ready. It is 3.2% longer than without circuits at a delay of 100 ms, and 5.3% in the paper |
 | [TDTCP](tdtcp-2022/README.md), SIGCOMM 2022 | testbed | 22% more throughput than CUBIC, and 24% on the testbed |
 | [reTCP](retcp-2020/README.md), NSDI 2020 | testbed | 1.92x the circuit utilization of CUBIC, and 1.91x on the testbed |
 | [c-Through](c-through-2010/README.md), SIGCOMM 2010 | testbed | a flow fills a new circuit in 1 ms, and within 5 ms on the testbed |

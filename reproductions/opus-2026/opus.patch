@@ -1,0 +1,56 @@
+Changes for Opus at commit 9f9e9874, which is under the MIT license.
+
+Workload.cc: with OPUS_WAKES in the environment a rank hears at once that the last one of its group is ready, or that circuits can change. Without it the rank looks again at its next own event, such as the end of a computation. The simulator has these calls for the topologies of Figure 14 only.
+
+--- a/simulation/reconfig_backend/astra-sim/workload/Workload.cc
++++ b/simulation/reconfig_backend/astra-sim/workload/Workload.cc
+@@ -70,6 +70,13 @@
+ 
+ int Workload::num_bw_matrix = 0;
+ 
++// OPUS_WAKES: a rank that waits for its group or for circuits hears at once that they are there,
++// as it does with decimal topology ids. without it the rank looks again at its next own event
++static bool wakes() {
++    static const bool is_set = std::getenv("OPUS_WAKES") != nullptr;
++    return is_set;
++}
++
+ void Workload::vote(int comm_group_id) {
+     if (group_node_vote_count.find(comm_group_id) ==
+         group_node_vote_count.end()) {
+@@ -694,7 +701,7 @@
+         vote(comm_id);
+         // Decimal EP scheduling needs explicit wakeups for ranks whose
+         // dependency queues have no other pending event.
+-        if (AstraSim::Scheduler::decimal_topology_ids) {
++        if (AstraSim::Scheduler::decimal_topology_ids || wakes()) {
+             for (int npu_id : comm_group->involved_NPUs) {
+                 if (npu_id == this->sys->id) continue;
+                 timespec_t delta = {NS, 0.0};
+@@ -746,7 +753,7 @@
+                     if (!explicit_reconfig) {
+                         bool reconfig_success = this->scheduler->pre_reconfig(comm_group->get_id(), dim, 0);
+                         if (!reconfig_success) {
+-                            if (AstraSim::Scheduler::decimal_topology_ids) {
++                            if (AstraSim::Scheduler::decimal_topology_ids || wakes()) {
+                                 timespec_t delta = {NS, 100000.0};
+                                 this->sys->comm_NI->sim_schedule(
+                                     delta, &Sys::handleEvent,
+@@ -763,7 +770,7 @@
+                 sys->increment_inflight_coll(this->sys->id, "COLL COMM " + std::to_string(node->id()) + " COMM GROUP " + std::to_string(comm_group->get_id()));
+                 vote_rounds[comm_group->get_id()] += 1;
+ 
+-                if (AstraSim::Scheduler::decimal_topology_ids) {
++                if (AstraSim::Scheduler::decimal_topology_ids || wakes()) {
+                     for (int npu_id : comm_group->involved_NPUs) {
+                         if (npu_id == this->sys->id) continue;
+                         Sys::all_sys[npu_id]->workload->issue_dep_free_nodes();
+@@ -1049,7 +1056,7 @@
+                 }
+                 group_leader_npu_id.erase(comm_group_id);
+                 finish_rounds[comm_group_id] += 1;
+-                if (AstraSim::Scheduler::decimal_topology_ids) {
++                if (AstraSim::Scheduler::decimal_topology_ids || wakes()) {
+                     for (int npu_id : comm_groups[comm_group_id]->involved_NPUs) {
+                         timespec_t delta = {NS, 0.0};
+                         Sys::all_sys[npu_id]->comm_NI->sim_schedule(

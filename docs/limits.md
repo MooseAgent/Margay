@@ -56,7 +56,7 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Transports
 
 - Only Ultra Ethernet, RoCEv2, TCP, MPTCP and the open-loop transport let a flow name its traffic class, and only RoCEv2, the open-loop transport and `PerPort` its port. The others refuse such a flow.
-- With `PerPort` a transport tells the ports of another host apart only by its own port. So where 2 hosts have several ports in one network, the first of one talks to the first of the other, and so on.
+- With `PerPort` a transport tells the ports of another host apart only by its own port. So where 2 hosts have several ports in one network, the first of one talks to the first of the other, and so on. On an optical circuit switch it talks to the port that the circuit leads to.
 - Ultra Ethernet: all flows from one host to another in one traffic class share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: an application does not hear of a connection that was given up because none of its SYNs was answered. MPTCP has no handshake. The receive window is a constant. HyStart++ (RFC 9406) is not implemented. The CUBIC of Linux has HyStart.
 - Only TCP and Ultra Ethernet have a `PathSelection`. The other transports spray their packets or keep one path for a flow, as their papers have it.

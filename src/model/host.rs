@@ -108,6 +108,10 @@ pub trait Transport: Sized + Send {
 
 /// a transport in a network whose programs send messages `M`. one that has nothing to do with
 /// them writes `impl MessageHandler<M> for T {}`
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no transport for a network with messages `{M}`",
+    note = "one that has nothing to do with them needs `impl MessageHandler<{M}> for {Self} {{}}`"
+)]
 pub trait MessageHandler<M>: Transport {
     /// a message for this host. gives it back if it is for the application
     fn message<N: Nic<Self>>(&mut self, _from: Source, message: M, _nic: &mut N) -> Option<M> {
@@ -508,6 +512,14 @@ impl<G: Copy> LinkLayer<G> {
         credits.map_or(Time::MAX, |credits| credits.cc_update())
     }
 
+    /// a circuit can lead to another fiber of this host than the one that a packet names, and no
+    /// switch on the way has looked at the name
+    #[cold]
+    fn is_own_fiber(&self, port: u32, dst: Address) -> bool {
+        let directory = &self.directory;
+        directory.is_fiber(self.ports[port].address) && directory.host(dst) == Some(self.id)
+    }
+
     #[cold]
     fn synchronize(&mut self, now: Time, until: Time, out: &mut impl Wire<Shim = G>) {
         if let Some(credits) = &mut self.credits {
@@ -612,7 +624,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         host.nic.arrives(port, packet.class(), packet.bytes());
         let dst = packet.dst();
         match headers {
-            _ if host.nic.link.ports[port].address != dst && !dst.is_link_local() => {
+            _ if host.nic.link.ports[port].address != dst
+                && !dst.is_link_local()
+                && !host.nic.link.is_own_fiber(port, dst) =>
+            {
                 let loss = || Loss::of(packet, LossReason::Unroutable, None);
                 return host.nic.out.lost(now, loss);
             }

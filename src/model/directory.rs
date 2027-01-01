@@ -326,6 +326,11 @@ impl Directory {
         (host != u32::MAX).then_some(HostId(host))
     }
 
+    /// a host's place on an optical circuit switch, and not at a switch
+    pub(super) fn is_fiber(&self, address: Address) -> bool {
+        address.switch().0 as usize >= self.edge.len()
+    }
+
     /// the switches that hosts attach to
     pub fn racks(&self) -> impl Iterator<Item = SwitchId> {
         let racks = (0..).zip(&self.edge);

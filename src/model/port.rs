@@ -52,10 +52,11 @@ impl Speed {
     /// for a speed that is no whole number of Mb/s, or at which 8 bytes take no whole number of
     /// picoseconds: the caller rounds
     pub const fn per_byte(time: Duration) -> Speed {
-        Speed(time.times(8))
+        Speed::per_8_bytes(time.times(8))
     }
 
-    pub(super) const fn per_8_bytes(time: Duration) -> Speed {
+    /// the same, and 8 times as fine
+    pub const fn per_8_bytes(time: Duration) -> Speed {
         Speed(time)
     }
 

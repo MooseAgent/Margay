@@ -84,8 +84,9 @@ if [ ! -x "$tree/ns" ]; then
         git apply --ignore-whitespace "$here/ns2-pias.patch"
         DEB_HOST_MULTIARCH=$(cc -print-multiarch)
         export DEB_HOST_MULTIARCH
+        # its configure tests are C of before 1999
         sh ./configure --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
-            CFLAGS="-w -O2" CXXFLAGS="-w -O2 -fpermissive"
+            CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive"
         make ns
     ) >"$tree.log" 2>&1 || { echo "build failed: $tree.log" >&2; exit 1; }
 fi

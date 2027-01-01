@@ -141,7 +141,7 @@ CASES = {
         "bfc_2022 fabric bfc.txt",
     ),
     "infiniflow-2026": (
-        [],
+        [f"{R}/infiniflow-2026/ns-3.sh victim cbfc 1"],
         f"{R}/infiniflow-2026/ns-3.sh fabric cbfc {MOTIVATION}/flows/W4_load160-sigma2_8.txt 8 100000",
         f"infiniflow_2026 fabric flows={MOTIVATION}/flows/W4_load160-sigma2_8.txt lanes=8 kb=100000 "
         "byte=79 paths=ns-3",

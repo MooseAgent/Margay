@@ -13,9 +13,10 @@
 //! `lb` is ecmp, letflow, conga, drill, flowbender or hermes, and `gap` the pause between flowlets
 //! in microseconds. with `acks=first` ACKs have priority over data, as they always do under Hermes.
 //! `fault` is one of the first spine that no device notices, as in the paper on Hermes: with drops
-//! 2% of all packets are lost there, with hole all those from hosts of the first leaf, and with
-//! pairs all those between half of the pairs of hosts of the first leaf and the last. `rto` is the
-//! first RTO and the least, in milliseconds. a run ends after `until` milliseconds
+//! it loses 2% of all packets, with hole all those from hosts of the first leaf, with half those of
+//! half of the pairs of a host there and any other, and with pairs those of half of the pairs of a
+//! host there and one of the last leaf. `rto` is the first RTO and the least, in milliseconds. a
+//! run ends after `until` milliseconds
 
 mod options;
 
@@ -90,6 +91,7 @@ struct Scenario {
 enum Fault {
     Drops,
     Hole,
+    Half,
     Pairs,
 }
 
@@ -141,18 +143,22 @@ impl Scenario {
                 src: Some(leaves[0]),
                 ..Match::ALL
             };
+            let half = Match {
+                pairs: u32::MAX / 2,
+                ..from_first
+            };
             let packets = match fault {
                 Fault::Drops => Match::ALL,
                 Fault::Hole => from_first,
+                Fault::Half => half,
                 Fault::Pairs => Match {
                     dst: leaves.last().copied(),
-                    pairs: u32::MAX / 2,
-                    ..from_first
+                    ..half
                 },
             };
             let model = match fault {
                 Fault::Drops => LossModel::random(0.02),
-                Fault::Hole | Fault::Pairs => LossModel::ALL,
+                _ => LossModel::ALL,
             };
             let loss = PacketLoss { packets, model };
             network.switch_loss(Time::ZERO, spines[0], Time::MAX, loss)?;
@@ -294,6 +300,7 @@ fn main() -> Result<(), Fail> {
             None => None,
             Some("drops") => Some(Fault::Drops),
             Some("hole") => Some(Fault::Hole),
+            Some("half") => Some(Fault::Half),
             Some("pairs") => Some(Fault::Pairs),
             Some(other) => return Err(format!("no fault={other}").into()),
         },

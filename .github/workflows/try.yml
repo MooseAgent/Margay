@@ -1,4 +1,4 @@
-# experiments, on this branch alone: instructions of several versions on Arm
+# experiments, on this branch alone: where the instructions of several versions are
 name: try
 
 on:
@@ -13,13 +13,13 @@ defaults:
     shell: bash
 
 jobs:
-  arm:
+  lines:
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        machine: [ubuntu-26.04-arm]
         version: [before=33df2d0, t4=67c1297]
     steps:
       - uses: actions/checkout@v7
@@ -28,4 +28,10 @@ jobs:
       - run: git fetch -q origin main try
       - env:
           VERSION: ${{ matrix.version }}
-        run: try/arm.sh "${VERSION%%=*}" "${VERSION#*=}"
+        run: |
+          try/lines.sh "${VERSION%%=*}" "${VERSION#*=}"
+          echo "NAME=${VERSION%%=*}-$(uname -m)" >>"$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lines-${{ env.NAME }}
+          path: /tmp/lines/out

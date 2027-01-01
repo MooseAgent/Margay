@@ -1,4 +1,4 @@
-# experiments, on this branch alone: instructions of several versions on Arm
+# experiments, on this branch alone: the figures of the paper on Hermes
 name: try
 
 on:
@@ -13,19 +13,15 @@ defaults:
     shell: bash
 
 jobs:
-  arm:
-    runs-on: ${{ matrix.machine }}
-    timeout-minutes: 30
+  hermes:
+    name: ${{ matrix.load }} ${{ matrix.scheme }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        version: [before=f131bf3, paths=fae21ae]
+        load: [30, 50, 70, 90]
+        scheme: [ecmp, letflow, conga, hermes]
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - run: git fetch -q origin main try
-      - env:
-          VERSION: ${{ matrix.version }}
-        run: try/arm.sh "${VERSION%%=*}" "${VERSION#*=}"
+      - run: try/hermes.sh ${{ matrix.load }} ${{ matrix.scheme }}

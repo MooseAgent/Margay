@@ -80,6 +80,7 @@ struct Poisson {
     host: u32,
     sizes: Arc<Sizes>,
     gap: Duration,
+    paired: bool,
     at: Time,
     end: Time,
     random: Random,
@@ -89,10 +90,14 @@ impl Iterator for Poisson {
     type Item = Message;
 
     fn next(&mut self) -> Option<Message> {
-        self.at = self.at + exponential(self.gap, &mut self.random).max(Duration::from_ns(1));
+        let mut pause = exponential(self.gap, &mut self.random);
         let other = self.random.below(u64::from(HOSTS) - 1) as u32;
         let to = HostId(other + u32::from(other >= self.host));
         let share = (self.random.next() >> 11) as f64 / (1u64 << 53) as f64;
+        if self.paired {
+            pause = Duration::from_ps((-(1.0 - share).ln() * self.gap.as_ps() as f64) as u64);
+        }
+        self.at = self.at + pause.max(Duration::from_ns(1));
         let size = self.sizes.quantile(share).max(4);
         (self.at < self.end).then_some((self.at, to, size, false))
     }
@@ -333,7 +338,7 @@ fn main() -> Result<(), Fail> {
     let (directory, rest) = words
         .split_first()
         .ok_or("the directory of the size files?")?;
-    let names = "scheme workload load fabric incast us warm seed threads write flows each";
+    let names = "scheme workload load fabric incast paired us warm seed threads write flows each";
     let options = Options::new(rest, names)?;
     let letter = options.word("workload").unwrap_or("b");
     let (_, name, unit) =
@@ -365,6 +370,7 @@ fn main() -> Result<(), Fail> {
         .collect();
     let mean = sample.iter().sum::<u64>() as f64 / sample.len() as f64;
     let gap = Duration::from_ps((mean * 8_000.0 / (load * (1.0 - share))) as u64);
+    let paired = options.number("paired", 0)? > 0;
     let given = match options.word("flows") {
         Some(file) => read(&std::fs::read_to_string(file)?)?,
         None if share > 0.0 => incast(load * share, window.end, window.seed),
@@ -376,6 +382,7 @@ fn main() -> Result<(), Fail> {
                 host,
                 sizes: sizes.clone(),
                 gap,
+                paired,
                 at: Time::ZERO,
                 end: window.end,
                 random: Random::new(window.seed, host, 7),

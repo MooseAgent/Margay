@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        copy: [1, 2, 3, 4]
+        copy: [1, 2]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -28,4 +28,7 @@ jobs:
           fetch-depth: 0
       # the first version may be one of main
       - run: git fetch -q origin main
-      - run: try/seeds.sh ${{ matrix.machine }} ${{ matrix.copy }}
+      - run: try/perf.sh
+        env:
+          LAYOUTS: 3
+          ROUNDS: 2

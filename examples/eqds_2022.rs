@@ -8,7 +8,7 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::csg_htsim_841d9e7::{
-    self, EQDS_EVS, EQDS_HEADER, EQDS_MSS, EQDS_SPRAYING,
+    self, EQDS_EVS, EQDS_HEADER_SIZE, EQDS_MSS, EQDS_SPRAYING,
 };
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
@@ -18,7 +18,7 @@ use options::Options;
 use std::error::Error;
 
 /// bytes of a full packet
-const PACKET: u64 = (EQDS_MSS + EQDS_HEADER) as u64;
+const PACKET: u64 = (EQDS_MSS + EQDS_HEADER_SIZE) as u64;
 
 /// 1 us a link, no IFG between packets, no switch latency: htsim's defaults
 fn link(gbps: u64) -> Link {
@@ -28,7 +28,7 @@ fn link(gbps: u64) -> Link {
 /// `packets` of data that may be trimmed, twice that of headers
 fn switch(packets: u64) -> [Queue; 2] {
     let trimming = Some(Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: true,
         last_hop: false,
@@ -95,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (id, flow) in flows.iter().enumerate() {
         let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
         let (id, size) = (id as u32, flow.size);
-        network.start(flow.at, src, Flow::new(dst, id, size))?;
+        network.start(flow.start, src, Flow::new(dst, id, size))?;
     }
 
     let (inputs, _) = network.build()?;

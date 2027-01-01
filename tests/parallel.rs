@@ -76,7 +76,7 @@ fn a_run_that_stops_often_is_the_same_run() {
         let hosts = [0, 0, 1, 1].map(|at| {
             let nic = OpenLoop::new(open_loop::Config {
                 mss: 1_440,
-                header: 60,
+                header_size: 60,
                 class: 0,
                 spray: false,
             });
@@ -361,7 +361,7 @@ fn a_run_goes_to_the_end_of_time() {
 const HOST: Link = ethernet(800, Duration::from_ns(10));
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: 936,
-    header: 64,
+    header_size: 64,
     class: 0,
     spray: true,
 };

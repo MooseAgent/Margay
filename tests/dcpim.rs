@@ -70,8 +70,8 @@ fn matched(start: Time) -> Time {
         start + crosses(CONTROL) - Time::ZERO,
         u64::from(DCPIM.rounds),
     );
-    let next = rts.as_ps() / DCPIM.round.as_ps() + 1;
-    Time::ZERO + DCPIM.round * (next / rounds + 1) * rounds
+    let next = rts.as_ps() / DCPIM.round_time.as_ps() + 1;
+    Time::ZERO + DCPIM.round_time * (next / rounds + 1) * rounds
 }
 
 /// the ACK of a flow whose tokens are sent every `slots` packet times from `begin` on
@@ -109,7 +109,7 @@ fn a_sender_grants_the_flow_with_the_fewest_packets_left_first() {
     let alone = after_tokens(begin, 100, 2);
     assert!(done[1] >= alone && done[1] < alone + FULL * 2);
     // the longer one has two of the channels the first time, and then all
-    let phase = DCPIM.round * u64::from(DCPIM.rounds);
+    let phase = DCPIM.round_time * u64::from(DCPIM.rounds);
     let last = after_tokens(begin + phase * 4, 1_000 - 113 - 3 * 226, 1);
     assert!(done[0] >= last && done[0] < last + phase);
 }

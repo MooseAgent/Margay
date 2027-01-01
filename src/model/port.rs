@@ -220,7 +220,7 @@ pub enum MarkAt {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Trimming {
     /// bytes left
-    pub bytes: u32,
+    pub size: u32,
     /// traffic class of the trimmed packet
     pub class: u8,
     /// half the time, cut the newest packet queued and queue the arrival in its place.
@@ -262,8 +262,8 @@ pub struct PortCounters {
     pub dropped: u64,
     /// packets the link corrupted, which link layer retry sends again
     pub corrupted: u64,
-    /// packets that got lost without being dropped: the link corrupted them for good, its cable was
-    /// cut, or the link or the switch has a fault
+    /// packets that got lost without being dropped: the link corrupted them for good, or was
+    /// cut, or it or the switch has a fault
     pub lost: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
@@ -273,11 +273,11 @@ pub struct PortCounters {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum Outage {
-    /// a fault: the packet on the cable is lost, and all that waits or comes. where several
+    /// a fault: the packet on the link is lost, and all that waits or comes. where several
     /// overlap, the link is down until all have ended
-    CableCut { until: Time },
+    LinkCut { until: Time },
     /// a command, or loss of signal. each takes the place of the one before, and one that
-    /// ends no later than now ends that. a cable that is cut stays so
+    /// ends no later than now ends that. a link that is cut stays so
     Disabled { until: Time, packets: WhileDown },
 }
 
@@ -285,7 +285,7 @@ impl Outage {
     /// what is queued as this begins is lost
     pub(super) fn drops(self, now: Time) -> bool {
         match self {
-            Outage::CableCut { until } => until > now,
+            Outage::LinkCut { until } => until > now,
             Outage::Disabled { until, packets } => until > now && packets == WhileDown::Drop,
         }
     }
@@ -406,7 +406,7 @@ pub(super) fn check_queues(queues: &[Queue]) -> Result<(), &'static str> {
             "trimmed packets need a queue of their class",
         ),
         (
-            (queues.iter().filter_map(|queue| queue.trimming)).all(|trimming| trimming.bytes > 0),
+            (queues.iter().filter_map(|queue| queue.trimming)).all(|trimming| trimming.size > 0),
             "a trimmed packet has a byte at least",
         ),
         (
@@ -588,7 +588,7 @@ struct Transmitter {
 /// what the link loses besides, of which neither end is told
 #[derive(Clone)]
 struct Faults {
-    /// the cable is cut until then
+    /// the link is cut until then
     cut: Time,
     /// of the last packet that was on it as it was cut, the last bit
     hit: Time,
@@ -614,7 +614,7 @@ impl Faults {
     fn on_link<G>(&mut self, now: Time, packet: &Fields<G>) -> Option<LossReason> {
         let is_lost = lose(&mut self.link, now, packet, &mut self.random);
         match now < self.cut {
-            true => Some(LossReason::CableCut),
+            true => Some(LossReason::LinkCut),
             false => is_lost.then_some(LossReason::Silent),
         }
     }
@@ -913,14 +913,14 @@ impl<G: Copy> Port<G> {
         let sent = wire.max(now + profile.least);
         let times = (now, sent - now + profile.link.delay);
         self.tx.profile = Arc::new(profile);
-        let eight_bytes = Time::from_ps(speed.0.as_ps()).into();
-        let change = Frame::Control(Control::LinkSpeed { eight_bytes });
+        let per_8_bytes = Time::from_ps(speed.0.as_ps()).into();
+        let change = Frame::Control(Control::LinkSpeed { per_8_bytes });
         out.send(times, OutEdge(self.tx.number.into()), &change, None);
     }
 
     /// that comes in
-    pub(super) fn set_inbound_speed(&mut self, eight_bytes: PackedTime) {
-        let speed = Speed(Time::from(eight_bytes) - Time::ZERO);
+    pub(super) fn set_inbound_speed(&mut self, per_8_bytes: PackedTime) {
+        let speed = Speed(Time::from(per_8_bytes) - Time::ZERO);
         let inbound = self.inbound.take();
         self.inbound = inbound.map(|inbound| Arc::new(inbound.at_speed(speed)));
     }
@@ -946,7 +946,7 @@ impl<G: Copy> Port<G> {
         Some((Time::from_ps(before(last, whole)), last))
     }
 
-    /// the cable is cut from `now` to `until`. when a packet that was on it comes in at the latest
+    /// the link is cut from `now` to `until`. when a packet that was on it comes in at the latest
     pub(super) fn last_arrival_after_cut(&self, now: Time, until: Time) -> Option<Time> {
         let Profile { link, head, .. } = self.inbound.as_deref()?;
         // one that is sent again on the link may begin at any time before `until`
@@ -1183,7 +1183,7 @@ impl<G: Copy> Port<G> {
         };
         let packet = &mut arrival.fields;
         let lost = Loss::of(packet, LossReason::Trimmed, Some(self.tx.number.into()));
-        packet.cut(trimming.bytes, trimming.class, trim);
+        packet.cut(trimming.size, trimming.class, trim);
         let bytes = packet.bytes();
         *of = trimming.class;
         if !self.fits(now, (trimming.class, bytes), limit) {
@@ -1512,7 +1512,7 @@ impl<G: Copy> Port<G> {
         }
     }
 
-    /// the packet on the wire goes on, but for a cable that is cut (`Cuts`). true if the port
+    /// the packet on the wire goes on, but for a link that is cut (`Cuts`). true if the port
     /// sends from now, as in `tx_done`
     pub(super) fn link_down(
         &mut self,
@@ -1532,7 +1532,7 @@ impl<G: Copy> Port<G> {
             down.wire = wire;
         }
         match outage {
-            Outage::CableCut { until } => down.cut = down.cut.max(until),
+            Outage::LinkCut { until } => down.cut = down.cut.max(until),
             Outage::Disabled { until, packets } => down.disabled = (until, packets),
         }
         let until = down.wire.max(down.until());
@@ -1578,7 +1578,7 @@ impl<G: Copy> Port<G> {
         });
     }
 
-    /// until `until` the cable is cut: what is on it is lost at the far end (`Cuts`), and what
+    /// until `until` the link is cut: what is on it is lost at the far end (`Cuts`), and what
     /// goes on it at this one
     pub(super) fn begin_cut(&mut self, now: Time, until: Time) {
         let last = self.tx.until;

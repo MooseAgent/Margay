@@ -84,7 +84,7 @@ pub fn is_unscheduled(segment: &Header) -> bool {
 pub const ROCE: roce::Config = roce::Config {
     class: RDMA_CLASS,
     ack_class: RDMA_CLASS,
-    ..ns3::roce(ns3::HEADER, ns3::ACK_SIZE, false)
+    ..ns3::roce(ns3::HEADER_SIZE, ns3::ACK_SIZE, false)
 };
 pub const DCQCN: dcqcn::Config = dcqcn::Config {
     window_rtt: None,
@@ -94,7 +94,7 @@ pub const DCQCN: dcqcn::Config = dcqcn::Config {
 /// TCP, for CUBIC
 pub const TCP: tcp::Config = tcp::Config {
     mss: 1_000,
-    header: 66,
+    header_size: 66,
     initial_window: 55,
     handshake_rtt: Some(BASE_RTT),
     recovery: Recovery::Sack,

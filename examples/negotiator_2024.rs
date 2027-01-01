@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         config = without_piggybacking(config);
     }
     if options.number("pq", 1)? == 0 {
-        config.demotion = &[];
+        config.demotion_thresholds = &[];
     }
     let (load, ms) = (options.number("load", 100)?, options.number("ms", 30)?);
     let (seed, permille) = (options.number("seed", 1)?, options.number("permille", 904)?);
@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let flows = poisson(seed, config.tors, sizes, offered, until);
     for (id, flow) in (0..).zip(&flows) {
         network.start(
-            flow.at,
+            flow.start,
             HostId(flow.src),
             Flow::new(HostId(flow.dst), id, flow.size),
         )?;

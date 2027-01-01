@@ -26,7 +26,7 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a data packet
-    pub header: u32,
+    pub header_size: u32,
     /// bytes of the shortest data packet, and of what is neither data nor a credit
     pub control_size: u32,
     /// bytes of a credit on average, and by how many one may be shorter or longer
@@ -234,7 +234,7 @@ impl Feedback {
 impl ExpressPass {
     /// `random`: the stream this host draws the sizes of credits and their jitter from
     pub fn new(config: Config, random: Random) -> ExpressPass {
-        check_sizes(config.mss, config.header);
+        check_sizes(config.mss, config.header_size);
         check_control(config.control_size);
         check_range("alpha", config.alpha, f64::MIN_POSITIVE..=1.0);
         check_range("w_max", config.w_max, SHARE);
@@ -341,7 +341,7 @@ impl ExpressPass {
                 number,
                 sent,
             };
-            let bytes = (payload + self.config.header).max(self.config.control_size);
+            let bytes = (payload + self.config.header_size).max(self.config.control_size);
             let packet = Packet {
                 entropy: id,
                 class: 1,
@@ -503,8 +503,8 @@ impl Transport for ExpressPass {
     type Timer = Timer;
     type Record = Completion;
 
-    const SYMMETRIC_ROUTING: bool = true;
-    const BEGINS: bool = false;
+    const NEEDS_SYMMETRIC_ROUTES: bool = true;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<ExpressPass>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);

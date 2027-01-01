@@ -29,8 +29,8 @@ pub struct Config {
     /// a cell leaves this long after the start of its slot: the circuits have changed by then
     pub guard: Duration,
     /// bytes of a cell, and those of them that are its header
-    pub cell: u32,
-    pub header: u32,
+    pub cell_size: u32,
+    pub header_size: u32,
     /// a flow puts a cell in a queue of `2^n` cells only once it is `n` times this old. none: at
     /// once
     pub slow_start: Option<Duration>,
@@ -53,7 +53,7 @@ impl Config {
     }
 
     fn cells(&self, bytes: u64) -> u64 {
-        bytes.div_ceil((self.cell - self.header).into())
+        bytes.div_ceil((self.cell_size - self.header_size).into())
     }
 }
 
@@ -179,7 +179,7 @@ fn before(offset: u32, then: u32, epoch: u32) -> Option<u32> {
 
 impl Shoal {
     pub fn new(config: Config) -> Shoal {
-        assert!(config.nodes >= 2 && config.cell > config.header);
+        assert!(config.nodes >= 2 && config.cell_size > config.header_size);
         Shoal {
             config,
             peers: vec![Peer::default(); config.nodes as usize],
@@ -201,10 +201,10 @@ impl Shoal {
     pub fn network(config: Config, link: Link, seed: u64) -> Result<Network<Shoal>, NetworkError> {
         let mut network = Network::new(seed);
         network.cut_through(0);
-        network.min_packet(config.cell);
+        network.min_packet(config.cell_size);
         let fabric = network.switch(Duration::ZERO);
         // circuits have no buffer. a cell that comes as the one before it ends finds that there
-        let down = [Queue::new(2 * u64::from(config.cell))];
+        let down = [Queue::new(2 * u64::from(config.cell_size))];
         let up = [Queue::new(u64::MAX)];
         for _ in 0..config.nodes {
             network.host(fabric, link, (&down, &up), Shoal::new(config), ())?;
@@ -213,12 +213,12 @@ impl Shoal {
     }
 
     /// the most cells that one queue had as its circuit was there
-    pub fn longest_queue(&self) -> u32 {
+    pub fn max_queue_length(&self) -> u32 {
         self.longest
     }
 
     /// the most cells that waited here at one time
-    pub fn most_queued(&self) -> u64 {
+    pub fn max_queued(&self) -> u64 {
         self.most
     }
 
@@ -419,7 +419,7 @@ impl Transport for Shoal {
     type Timer = Timer;
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Shoal>>(&mut self, flow: Flow, nic: &mut N) {
         let cells = self.config.cells(flow.size);
@@ -528,7 +528,7 @@ impl Transport for Shoal {
             };
             nic.send(
                 0,
-                Packet::new(dst, nic.address(0), self.config.cell, header),
+                Packet::new(dst, nic.address(0), self.config.cell_size, header),
             );
         }
         let after = match to + 2 < self.config.nodes {

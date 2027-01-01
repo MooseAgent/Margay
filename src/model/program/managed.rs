@@ -151,8 +151,8 @@ impl<H, P: Program<H>, M: TrafficManager<H>> Program<H> for Managed<P, M> {
     type Registers = (P::Registers, M::Registers);
 
     const EVENTS: Events = P::EVENTS.or(M::EVENTS);
-    const PICKS_NEXT_HOPS: bool = P::PICKS_NEXT_HOPS;
-    const FLOWS_BY_ENTROPY: bool = P::FLOWS_BY_ENTROPY;
+    const SELECTS_NEXT_HOPS: bool = P::SELECTS_NEXT_HOPS;
+    const READS_ENTROPY: bool = P::READS_ENTROPY;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<P::Shim>, asic: &mut X) {

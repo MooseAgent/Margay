@@ -16,10 +16,10 @@ pub const SOURCE: Source = Source {
 
 /// T, N, and a new path at once after an RTO
 pub const FLOWBENDER: Repathing = Repathing {
-    threshold: 50_000,
+    congestion_threshold: 50_000,
     rounds: 1,
     idle_rounds: 1,
-    pause: Duration::ZERO,
+    suspend_after_rto: Duration::ZERO,
 };
 
 pub const TCP: Config = Config {

@@ -198,8 +198,8 @@ impl<H, S: Program<H>, R, A> CreditedRun<'_, H, S, R, A> {
                     at.pause(now, HeldBy::FarEnd, pause, wire);
                 });
             }
-            (&Frame::Control(Control::LinkSpeed { eight_bytes }), _) => {
-                self.at.set_inbound_speed(eight_bytes);
+            (&Frame::Control(Control::LinkSpeed { per_8_bytes }), _) => {
+                self.at.set_inbound_speed(per_8_bytes);
             }
             (_, Some(headers)) => self.wire.free(headers),
             (_, None) => {}

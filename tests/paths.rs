@@ -4,7 +4,9 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
-use margay::model::paths::{Edge, Fate, Feedback, Outgoing, Path, PathSelection, Probed, Route};
+use margay::model::paths::{
+    Endpoint, Fate, Feedback, Outgoing, Path, PathSelection, Probed, Route,
+};
 use margay::model::presets::uet_htsim_65ea315::uet;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{Device, Flow, Link, MessageHandler, Network, Queue, Speed, Uet};
@@ -42,63 +44,63 @@ impl PathSelection for Diary {
     type Message = Infallible;
     type Timer = ();
 
-    const BEGINS: bool = true;
+    const HANDLES_INIT: bool = true;
 
-    fn begin<E: Edge<Diary>>(&mut self, edge: &mut E) {
-        self.0.push((edge.now(), Told::Begins));
+    fn init<E: Endpoint<Diary>>(&mut self, endpoint: &mut E) {
+        self.0.push((endpoint.now(), Told::Begins));
     }
 
-    fn connect<E: Edge<Diary>>(&mut self, route: Route, edge: &mut E) -> (Route, bool) {
-        self.0.push((edge.now(), Told::Connects));
+    fn connect<E: Endpoint<Diary>>(&mut self, route: Route, endpoint: &mut E) -> (Route, bool) {
+        self.0.push((endpoint.now(), Told::Connects));
         (route, false)
     }
 
-    fn next<E: Edge<Diary>>(
+    fn next<E: Endpoint<Diary>>(
         &mut self,
         (route, has_sent): &mut (Route, bool),
         _: Outgoing,
-        edge: &mut E,
+        endpoint: &mut E,
     ) -> Option<Path> {
-        self.0.push((edge.now(), Told::Next));
+        self.0.push((endpoint.now(), Told::Next));
         if !std::mem::replace(has_sent, true) {
-            edge.probe(route.port, route.host, PATH);
-            edge.timer(LATER, ());
+            endpoint.probe(route.port, route.host, PATH);
+            endpoint.timer(LATER, ());
         }
         Some(PATH)
     }
 
-    fn feedback<E: Edge<Diary>>(
+    fn feedback<E: Endpoint<Diary>>(
         &mut self,
         (route, _): &mut (Route, bool),
         feedback: Feedback,
-        edge: &mut E,
+        endpoint: &mut E,
     ) {
-        self.0.push((edge.now(), Told::Feedback(feedback.fate)));
-        edge.probe(route.port, route.host, PATH);
+        self.0.push((endpoint.now(), Told::Feedback(feedback.fate)));
+        endpoint.probe(route.port, route.host, PATH);
     }
 
-    fn close<E: Edge<Diary>>(&mut self, _: (Route, bool), edge: &mut E) {
-        self.0.push((edge.now(), Told::Closes));
+    fn close<E: Endpoint<Diary>>(&mut self, _: (Route, bool), endpoint: &mut E) {
+        self.0.push((endpoint.now(), Told::Closes));
     }
 
-    fn probed<E: Edge<Diary>>(
+    fn probed<E: Endpoint<Diary>>(
         &mut self,
         connection: Option<&mut (Route, bool)>,
         _: Probed,
-        edge: &mut E,
+        endpoint: &mut E,
     ) {
         let told = Told::Probed(connection.is_some());
-        self.0.push((edge.now(), told));
+        self.0.push((endpoint.now(), told));
     }
 
-    fn timer<E: Edge<Diary>>(
+    fn timer<E: Endpoint<Diary>>(
         &mut self,
         connection: Option<&mut (Route, bool)>,
         (): (),
-        edge: &mut E,
+        endpoint: &mut E,
     ) {
         let told = Told::Timer(connection.is_some());
-        self.0.push((edge.now(), told));
+        self.0.push((endpoint.now(), told));
     }
 }
 

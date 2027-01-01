@@ -31,7 +31,7 @@ pub struct Config {
     /// behind the last packet of a queue
     pub dummies: u32,
     /// bytes that a packet is longer by for its number, and again for an ACK
-    pub header: u32,
+    pub header_size: u32,
     /// of a dummy, of an ACK by itself and of a loss notification
     pub control_size: u32,
     /// for copies and loss notifications. what is protected has a class after it ...
@@ -433,7 +433,7 @@ impl LinkGuardian {
 
 /// puts `shim` on a packet, which is longer by it
 fn write(packet: &mut Protected, shim: Shim, config: &Config) {
-    let bytes = packet.bytes() + config.header * headers(shim);
+    let bytes = packet.bytes() + config.header_size * headers(shim);
     packet.set_bytes(bytes);
     packet.shim = shim;
 }
@@ -452,8 +452,8 @@ impl<H: Clone> Program<H> for LinkGuardian {
     type Registers = bool;
 
     const EVENTS: Events = Events::NONE.ingress().dequeued();
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 
     fn registers(&self, switch: SwitchId, port: u32) -> bool {
         self.links.contains(&(switch, port))
@@ -461,7 +461,7 @@ impl<H: Clone> Program<H> for LinkGuardian {
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Protected, asic: &mut X) {
         let shim = std::mem::take(&mut packet.shim);
-        let bytes = packet.bytes() - self.config.header * headers(shim);
+        let bytes = packet.bytes() - self.config.header_size * headers(shim);
         packet.set_bytes(bytes);
         if let Some((class, next)) = shim.ack {
             self.acknowledged((from, class), next, asic);

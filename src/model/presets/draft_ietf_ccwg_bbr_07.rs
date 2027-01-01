@@ -16,7 +16,7 @@ pub const SOURCE: Source = Source {
 pub const fn bbr3(seed: u64) -> Algorithm {
     Algorithm::Bbr3(Bbr3::new(bbr3::Config {
         margin: 990,
-        loss_thresh: 20,
+        loss_threshold: 20,
         beta: 700,
         headroom: 150,
         full_loss_count: 6,

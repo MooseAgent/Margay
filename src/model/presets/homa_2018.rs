@@ -45,13 +45,13 @@ pub const SCHEDULED_CLASSES: [u8; 5] = [1, 3, 4, 7, 7];
 pub fn homa(scheduled: u8) -> Config {
     Config {
         mss: 1_442,
-        header: 76,
+        header_size: 76,
         control_size: 64,
-        unscheduled: 9_328,
+        unscheduled_bytes: 9_328,
         rtt_bytes: 9_328,
         cutoffs: Arc::default(),
         by_bytes_left: false,
         scheduled_classes: scheduled,
-        resend: Some(Duration::from_ms(2)),
+        resend_timeout: Some(Duration::from_ms(2)),
     }
 }

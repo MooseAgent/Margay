@@ -36,8 +36,8 @@ impl<H> Program<H> for Whole {
 
     // to hear of a link that comes up would be one event more
     const EVENTS: Events = Events::NONE.ingress().egress().dequeued().port_idle();
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 }
 
 /// a program that does nothing
@@ -402,7 +402,7 @@ const LINK: Link = ethernet(100, Duration::from_ns(500));
 
 const fn trimming(packets: u64) -> [Queue; 2] {
     let trimming = Some(Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: true,
         last_hop: true,
@@ -526,9 +526,7 @@ fn ndp_on_a_fat_tree() {
             }
         }
         let us = |us| Time::ZERO + Duration::from_us(us);
-        network
-            .cable_down(us(40), (SwitchId(5), 1), us(90))
-            .unwrap();
+        network.link_down(us(40), (SwitchId(5), 1), us(90)).unwrap();
         network
     }
     for (far, cuts) in [(false, 0), (true, 2)] {
@@ -807,7 +805,7 @@ impl Dice {
             match self.between(0, 5) {
                 0 if class > 0 && lossless & 1 == 0 => {
                     queue.trimming = Some(Trimming {
-                        bytes: 64,
+                        size: 64,
                         class: 0,
                         newest: self.is(50),
                         last_hop: self.is(50),
@@ -837,7 +835,7 @@ impl Dice {
             overhead: self.between(0, 28) as i32 - 16,
             limit: match self.is(80) {
                 true => CreditLimit::PerClass(credits),
-                false => CreditLimit::Port(credits),
+                false => CreditLimit::PerPort(credits),
             },
             cf_min_timer: self.one(&[0, 800, 1_600]),
             cc_msg_timer: Duration::from_us(self.between(1, 20)),
@@ -852,7 +850,7 @@ impl Dice {
         // 12 ports at most
         let reserved = cbfc.map_or(0, |cbfc| match cbfc.limit {
             CreditLimit::PerClass(credits) => 36 * u64::from(credits * cbfc.credit_size),
-            CreditLimit::Port(credits) => 12 * u64::from(credits * cbfc.credit_size),
+            CreditLimit::PerPort(credits) => 12 * u64::from(credits * cbfc.credit_size),
             _ => unreachable!(),
         });
         Buffer {
@@ -911,7 +909,7 @@ impl Dice {
             let (bytes, class) = (self.between(bytes / 2, bytes), self.between(0, classes - 1));
             let host = OpenLoop::new(open_loop::Config {
                 mss: bytes as u32 - 40,
-                header: 40,
+                header_size: 40,
                 class: class as u8,
                 spray: false,
             });
@@ -954,7 +952,7 @@ impl Dice {
             is_aligned,
             ..Dice::new(seed, what)
         };
-        let by = match S::FLOWS_BY_ENTROPY {
+        let by = match S::READS_ENTROPY {
             true => &[Multipath::Ecmp, Multipath::RoundRobin][..],
             false => &[
                 Multipath::Ecmp,
@@ -1016,7 +1014,7 @@ impl Dice {
                 let bytes = if is_aligned { 1_000 } else { bytes };
                 let host = OpenLoop::new(open_loop::Config {
                     mss: bytes as u32 - 64,
-                    header: 64,
+                    header_size: 64,
                     class: class as u8,
                     spray: self.is(50),
                 });
@@ -1071,9 +1069,9 @@ impl Dice {
             let packets = self.one(&[WhileDown::Hold, WhileDown::Drop]);
             // some name a port of a circuit switch, or are over before they begin
             let _ = match self.between(0, 2) {
-                0 => network.cable_down(time, port, until),
+                0 => network.link_down(time, port, until),
                 1 => network.switch_down(time, switch, until),
-                _ => network.link_down(time, port, until, packets),
+                _ => network.tx_down(time, port, until, packets),
             };
         }
         for ocs in ocs.iter().cycle().take(self.between(0, 4) as usize) {
@@ -1086,7 +1084,7 @@ impl Dice {
         for _ in 0..changes.unwrap_or(0) {
             let mut links = LinkState::default();
             links = match dice.is(80) {
-                true => links.cable_down((dice.one(&switches), dice.between(0, 3) as u32)),
+                true => links.link_down((dice.one(&switches), dice.between(0, 3) as u32)),
                 false => links.switch_down(dice.one(&switches)),
             };
             if let (Some(ocs), true) = (ocs, dice.is(50)) {
@@ -1113,7 +1111,7 @@ impl Dice {
                 let speeds = [10, 25, 50, 100, 200, 400, 800, 3_200].map(Speed::gbps);
                 let speeds = speeds.into_iter().filter(|speed| speed.time(8) >= made);
                 let speed = dice.one(&speeds.collect::<Vec<_>>());
-                let _ = network.cable_speed(dice.time(60), port, speed);
+                let _ = network.link_speed(dice.time(60), port, speed);
             }
         }
         // some ports are late to notice a cut, and some lose packets that nobody misses
@@ -1144,7 +1142,7 @@ impl Dice {
             let loss = PacketLoss { packets, model };
             // there may be no such port
             let _ = match dice.is(70) {
-                true => network.link_loss(time, port, until, loss),
+                true => network.tx_loss(time, port, until, loss),
                 false => network.switch_loss(time, switch, until, loss),
             };
         }

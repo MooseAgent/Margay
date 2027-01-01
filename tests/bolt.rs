@@ -17,7 +17,7 @@ const FAST: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const SLOW: Link = Link::new(Speed::gbps(40), Duration::from_us(1));
 const MSS: u32 = 1_445;
 const SWITCH: switch::Config = switch::Config {
-    threshold: 1_500,
+    congestion_threshold: 1_500,
     mtu: 1_500,
     notification: (64, 0),
     proactive_ramp_up: true,
@@ -25,7 +25,7 @@ const SWITCH: switch::Config = switch::Config {
 };
 const CONFIG: Config = Config {
     mss: MSS,
-    header: 55,
+    header_size: 55,
     ack_size: 64,
     class: 1,
     classes: 1,
@@ -53,7 +53,7 @@ impl CongestionControl for Probe {
     type Telemetry = Header;
 
     fn stamp(&mut self, progress: Progress) -> Header {
-        (self.flags)(progress.at / u64::from(MSS))
+        (self.flags)(progress.offset / u64::from(MSS))
     }
 
     fn on_ack(&mut self, ack: &Feedback<Header>) {
@@ -257,8 +257,8 @@ fn a_flow_says_where_it_is() {
         initial_window: 3,
     });
     let mut flags = |packet: u64, size| {
-        let at = packet * 1_000;
-        let Header { first, last, .. } = bolt.stamp(Progress { at, size });
+        let offset = packet * 1_000;
+        let Header { first, last, .. } = bolt.stamp(Progress { offset, size });
         (first, last)
     };
     let long: Vec<_> = (0..8).map(|packet| flags(packet, 8_000)).collect();

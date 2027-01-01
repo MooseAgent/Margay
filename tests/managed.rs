@@ -33,7 +33,7 @@ type Header = <OpenLoop as Transport>::Header;
 fn hosts(class: u8) -> OpenLoop {
     OpenLoop::new(open_loop::Config {
         mss: PAYLOAD as u32,
-        header: 64,
+        header_size: 64,
         class,
         spray: false,
     })

@@ -4,9 +4,9 @@ Kabbani, Vamanan, Hasan and Duchene, "FlowBender: Flow-level Adaptive Routing fo
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `FLOWBENDER.threshold` | 5% of the ACKs of an RTT | T, Section 4.2.1. The paper moves a flow above 5%, and margay at 5% too |
+| `FLOWBENDER.congestion_threshold` | 5% of the ACKs of an RTT | T, Section 4.2.1. The paper moves a flow above 5%, and margay at 5% too |
 | `FLOWBENDER.rounds` | 1 | N, Section 4.2.1 |
-| `FLOWBENDER.pause`, `TCP.protective_reroute` | none, and yes | Section 3.3.2: a flow also moves after an RTO |
+| `FLOWBENDER.suspend_after_rto`, `TCP.protective_reroute` | none, and yes | Section 3.3.2: a flow also moves after an RTO |
 | `TCP.min_rto` | 10 ms | Section 4.2.1 |
 | `TCP.dctcp.shift_g` | 4, a gain of 1/16 | Section 4.2.1 |
 | `MARKING` | above 90 kB | Section 4.2.1 |

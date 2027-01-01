@@ -32,18 +32,18 @@ pub const PARALLEL: Config = Config {
         slots: 16,
         slot: Duration::from_ns(60),
         guard: Duration::from_ns(10),
-        header: 30,
-        payload: PIGGYBACK,
+        header_size: 30,
+        payload_size: PIGGYBACK,
     },
     scheduled: Phase {
         slots: 30,
         slot: Duration::from_ns(90),
         guard: Duration::ZERO,
-        header: 10,
-        payload: 1_115,
+        header_size: 10,
+        payload_size: 1_115,
     },
     request_threshold: 3 * PIGGYBACK as u64,
-    demotion: &[1_000, 10_000],
+    demotion_thresholds: &[1_000, 10_000],
 };
 
 /// 64 AWGRs of 16 ports
@@ -58,7 +58,7 @@ pub const fn without_piggybacking(config: Config) -> Config {
     Config {
         predefined: Phase {
             slot: Duration::from_ns(15),
-            payload: 0,
+            payload_size: 0,
             ..config.predefined
         },
         scheduled: Phase {

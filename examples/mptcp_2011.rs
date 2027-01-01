@@ -48,7 +48,7 @@ fn link(options: &Options) -> Result<Link, Fail> {
 
 /// ACKs, and data. at a switch, then at a host
 fn queues(options: &Options) -> Result<[[Queue; 2]; 2], Fail> {
-    let packets = options.number("queue", 100)? * u64::from(TCP.mss + TCP.header);
+    let packets = options.number("queue", 100)? * u64::from(TCP.mss + TCP.header_size);
     let endless = Queue::new(u64::MAX);
     Ok([[endless, Queue::new(packets)], [endless; 2]])
 }
@@ -75,7 +75,7 @@ fn permutation(k: u32, flows: &[Arrival], options: &Options) -> Result<(), Fail>
         }
     };
     let mut network = Network::new(1);
-    network.min_packet(TCP.header);
+    network.min_packet(TCP.header_size);
     network.multipath(Multipath::SourceRouting);
     let (link, [switch, host]) = (link(options)?, queues(options)?);
     let congestion = congestion(options)?;
@@ -95,7 +95,7 @@ fn permutation(k: u32, flows: &[Arrival], options: &Options) -> Result<(), Fail>
         let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
         // a host has one flow
         let (id, size) = (flow.src, ENDLESS);
-        network.start(flow.at, src, Flow::new(dst, id, size))?;
+        network.start(flow.start, src, Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, options.number("threads", 1)? as usize);
@@ -125,7 +125,7 @@ fn permutation(k: u32, flows: &[Arrival], options: &Options) -> Result<(), Fail>
             println!("{} {} {rate:.2}", flow.src, flow.dst);
         }
     }
-    let payload = f64::from(TCP.mss) / f64::from(TCP.mss + TCP.header);
+    let payload = f64::from(TCP.mss) / f64::from(TCP.mss + TCP.header_size);
     let most = options.number("mbps", 100)? as f64 * payload;
     let mut shares: Vec<f64> = rates.iter().map(|rate| 100.0 * rate / most).collect();
     shares.sort_by(f64::total_cmp);
@@ -163,7 +163,7 @@ fn short(options: &Options) -> Result<(), Fail> {
     let subflows = options.number("subflows", 8)? as u8;
     let config = |host| Config::new(TCP, if long.contains(&host) { subflows } else { 1 });
     let mut network = Network::new(seed);
-    network.min_packet(TCP.header);
+    network.min_packet(TCP.header_size);
     let (link, [switch, host]) = (link(options)?, queues(options)?);
     let tree = FatTree {
         k: K,

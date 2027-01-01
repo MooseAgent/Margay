@@ -19,7 +19,7 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::dctcp_2010;
-use margay::model::presets::uet_htsim_65ea315::{HEADER, MSS, SPRAYING, nscc, uet};
+use margay::model::presets::uet_htsim_65ea315::{HEADER_SIZE, MSS, SPRAYING, nscc, uet};
 use margay::model::program::Forwarding;
 use margay::model::tcp::{self, Algorithm, EcnMode, Tcp};
 use margay::model::uet::Nscc;
@@ -62,7 +62,7 @@ const PROPAGATION: Duration = Duration::from_us(1);
 /// packets of 9,000 bytes, and the first window of the authors' simulator
 const TCP: tcp::Config = tcp::Config {
     mss: 8_936,
-    header: 64,
+    header_size: 64,
     initial_window: 100,
     ecn: EcnMode::Dctcp(dctcp_2010::DCTCP),
     ..tcp::Config::new(dctcp_2010::MIN_RTO)
@@ -152,7 +152,7 @@ impl Application<Message> for Member {
     type Input = Infallible;
     type Record = Infallible;
 
-    const LINK_CHANGED: bool = false;
+    const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<Member, Message>>(&mut self, input: Infallible, _: &mut H) {
         match input {}
@@ -314,7 +314,7 @@ impl Application<Message> for Trainer {
     type Input = ();
     type Record = Took;
 
-    const LINK_CHANGED: bool = false;
+    const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<Trainer, Message>>(&mut self, (): (), host: &mut H) {
         self.advance(host);
@@ -527,7 +527,7 @@ fn main() -> Result<(), Fail> {
     };
     match options.word("transport") {
         None | Some("dctcp") => {
-            let packets = |packets: u64| packets * u64::from(TCP.mss + TCP.header);
+            let packets = |packets: u64| packets * u64::from(TCP.mss + TCP.header_size);
             let marking = Marking {
                 kmin: packets(50),
                 kmax: packets(50),
@@ -542,7 +542,7 @@ fn main() -> Result<(), Fail> {
             scenario(vec![queue]).run(|_, _| Tcp::new(TCP, Algorithm::RENO))
         }
         Some("ue") => {
-            let (rtt, packet) = (PROPAGATION * 14, u64::from(MSS + HEADER));
+            let (rtt, packet) = (PROPAGATION * 14, u64::from(MSS + HEADER_SIZE));
             let bdp = speed.bytes(rtt);
             let marking = Marking {
                 kmin: bdp / 5,
@@ -552,7 +552,7 @@ fn main() -> Result<(), Fail> {
                 last_hop: true,
             };
             let trimming = Trimming {
-                bytes: HEADER,
+                size: HEADER_SIZE,
                 class: 0,
                 newest: true,
                 last_hop: true,

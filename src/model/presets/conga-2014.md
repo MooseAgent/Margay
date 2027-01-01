@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `CONGA.bits` | 3 | Section 3.6, Q |
 | `CONGA.period`, `share` | 32 µs and 0.2 | Section 3.6 gives τ = Tdre / α = 160 µs. How it divides is margay's choice, with the α of `ns3-load-balance-41a1350` |
-| `CONGA.age` | 10 ms | Section 3.3: a metric that is not updated for a long time, "e.g., 10ms", decays to zero. In margay it counts as zero from then on |
+| `CONGA.aging_time` | 10 ms | Section 3.3: a metric that is not updated for a long time, "e.g., 10ms", decays to zero. In margay it counts as zero from then on |
 | `FLOWLET_GAP` | 500 µs | Section 3.6, Tfl. The paper finds a pause with one bit, so between one and two of these |
 | `FLOWLETS` | 65,536 | Section 3.4 |
 

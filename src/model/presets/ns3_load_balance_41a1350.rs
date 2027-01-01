@@ -21,9 +21,9 @@ pub const SLOW_SPEED: Speed = Speed::gbps(2);
 pub const DELAY: Duration = Duration::from_us(10);
 /// of a segment, and of a packet with TCP, IP and PPP headers
 const MSS: u32 = 1_400;
-const HEADER: u32 = 54;
+const HEADER_SIZE: u32 = 54;
 /// packets that wait at the device, before the queue that marks
-const DEVICE: u64 = 10 * (MSS + HEADER) as u64;
+const DEVICE: u64 = 10 * (MSS + HEADER_SIZE) as u64;
 
 /// of every port, those of hosts too
 pub const QUEUES: [Queue; 1] = [Queue {
@@ -39,11 +39,11 @@ pub const QUEUES: [Queue; 1] = [Queue {
 
 pub const TCP: Config = Config {
     mss: MSS,
-    header: HEADER,
+    header_size: HEADER_SIZE,
     initial_window: 10,
     handshake: Some(Handshake {
         timeout: Duration::from_ms(5),
-        syns: 6,
+        max_syns: 6,
     }),
     max_burst: Some(2),
     limited_transmit: true,
@@ -63,7 +63,7 @@ pub const CONGA: conga::Config = conga::Config {
     period: Duration::from_us(30),
     share: 200_000,
     bits: 3,
-    age: Duration::from_ms(10),
+    aging_time: Duration::from_ms(10),
 };
 /// margay's: entries of a flowlet table
 pub const FLOWLETS: usize = 1 << 16;

@@ -17,7 +17,7 @@ const LATENCY: Duration = Duration::from_ns(100);
 const PACKET: u32 = 1_000;
 const SENDER: open_loop::Config = open_loop::Config {
     mss: PACKET,
-    header: 0,
+    header_size: 0,
     class: 0,
     spray: false,
 };

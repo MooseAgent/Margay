@@ -24,10 +24,10 @@ pub struct Flow {
     pub id: u32,
     /// payload bytes, 1 at least
     pub size: u64,
-    /// traffic class of its data, at a transport with `Transport::FLOW_CLASSES`. none: the
+    /// traffic class of its data, at a transport with `Transport::USES_FLOW_CLASS`. none: the
     /// transport's own
     pub class: Option<u8>,
-    /// port of the host that it leaves at, for a transport with `Transport::FLOW_PORTS`. none: the
+    /// port of the host that it leaves at, for a transport with `Transport::USES_FLOW_PORT`. none: the
     /// transport picks
     pub port: Option<u32>,
     /// what it means to the applications, which get it with the flow
@@ -49,12 +49,12 @@ impl Flow {
     /// `T` can give it what it asks for
     pub(super) fn check<T: Transport>(&self) {
         assert!(
-            self.class.is_none() || T::FLOW_CLASSES,
+            self.class.is_none() || T::USES_FLOW_CLASS,
             "flow {} asks for a traffic class, and its transport picks them itself",
             self.id
         );
         assert!(
-            self.port.is_none() || T::FLOW_PORTS,
+            self.port.is_none() || T::USES_FLOW_PORT,
             "flow {} asks for a port, and its transport picks that itself",
             self.id
         );
@@ -78,22 +78,22 @@ pub trait Transport: Sized + Send {
 
     /// packets between two hosts have to take the same links in both directions, if they have
     /// the same entropy value. a network where they do not is not built
-    const SYMMETRIC_ROUTING: bool = false;
+    const NEEDS_SYMMETRIC_ROUTES: bool = false;
     /// data goes in the class that `Flow::class` names. without it a flow that names one panics
-    const FLOW_CLASSES: bool = false;
+    const USES_FLOW_CLASS: bool = false;
     /// a flow leaves at the port that `Flow::port` names. without it a flow that names one panics
-    const FLOW_PORTS: bool = false;
+    const USES_FLOW_PORT: bool = false;
     /// it sends and receives at every port of its host. without it it knows port 0 alone, and
     /// `PerPort` gives each port one
     const USES_ALL_PORTS: bool = false;
-    /// `false`: there is no `begin`, and a host has an event less
-    const BEGINS: bool = true;
+    /// `false`: there is no `init`, and a host has an event less
+    const HANDLES_INIT: bool = true;
 
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache
     fn share(&mut self, _other: &Self) {}
     /// a run begins, before the first flow
-    fn begin<N: Nic<Self>>(&mut self, _nic: &mut N) {}
+    fn init<N: Nic<Self>>(&mut self, _nic: &mut N) {}
     /// the application has `flow` to send
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N);
     /// `packet` came in at `port`
@@ -234,7 +234,7 @@ struct LinkLayer<G> {
     directory: Arc<Directory>,
     /// what the transport told the application in the call being handled
     notices: Vec<Notice>,
-    /// none until a cable is cut
+    /// none until a link is cut
     cuts: Option<Box<Cuts>>,
 }
 
@@ -540,15 +540,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut EffectsOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
-            Input::Begin => self.begin(now, out),
-            Input::CableCut { port, until } => {
+            Input::Init => self.begin(now, out),
+            Input::LinkCut { port, until } => {
                 let LinkLayer { cuts, ports, .. } = &mut self.link;
                 let cuts = cuts.get_or_insert_default();
                 cuts.begin(now, &ports[port].port, port, until);
                 let (_, mut host) = self.parts(now, out);
                 host.nic.serve(port, |at, _| at.begin_cut(now, until));
             }
-            Input::LinkLoss { port, until, loss } => {
+            Input::TxLoss { port, until, loss } => {
                 self.link.ports[port].port.begin_link_loss(until, loss);
             }
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
@@ -618,7 +618,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             && cuts.may_hit(now)
             && cuts.hit(now, &ports[port].port, port, packet.bytes())
         {
-            return out.lost(now, || Loss::of(packet, LossReason::CableCut, Some(port)));
+            return out.lost(now, || Loss::of(packet, LossReason::LinkCut, Some(port)));
         }
         let (_, mut host) = self.parts(now, out);
         host.nic.arrives(port, packet.class(), packet.bytes());
@@ -661,10 +661,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             let until = until.into();
             return self.link_down(now, port, Outage::Disabled { until, packets }, out);
         }
-        if let Frame::Control(Control::LinkSpeed { eight_bytes }) = delivery.message {
+        if let Frame::Control(Control::LinkSpeed { per_8_bytes }) = delivery.message {
             let LinkLayer { cuts, ports, .. } = &mut self.link;
             let at = &mut ports[port].port;
-            at.set_inbound_speed(eight_bytes);
+            at.set_inbound_speed(per_8_bytes);
             if let Some(cuts) = cuts {
                 cuts.at_speed(now, at, port);
             }
@@ -721,7 +721,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
 
     fn begin(&mut self, now: Time, out: &mut EffectsOf<T, A, S>) {
         let (_, mut host) = self.parts(now, out);
-        host.transport.begin(&mut host.nic);
+        host.transport.init(&mut host.nic);
         self.settle(now, out);
     }
 
@@ -739,7 +739,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         let emptied = freed || outage.drops(now);
         host.nic.freed(port, emptied, host.transport);
         host.transport.link_changed(port, &mut host.nic);
-        if A::LINK_CHANGED {
+        if A::HANDLES_LINK_CHANGED {
             let up_at = host.nic.link.ports[port].port.up_at();
             if now < up_at && up_at < Time::MAX {
                 host.nic.out.timer(up_at - now, Timer::LinkUp(port));

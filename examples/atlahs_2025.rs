@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let queues = [Queue::new(u64::MAX)];
     let transport = OpenLoop::new(open_loop::Config {
         mss: 1 << 15,
-        header: 0,
+        header_size: 0,
         class: 0,
         spray: false,
     });

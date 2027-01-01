@@ -24,7 +24,7 @@ pub struct Config {
     pub increase_timer: Duration,
     pub byte_counter: Option<u64>,
     /// F: this many steps of fast recovery before the target grows
-    pub fast_recovery: u32,
+    pub fast_recovery_steps: u32,
     pub additive_increase: Rate,
     pub hyper_increase: Rate,
     pub window_rtt: Option<Duration>,
@@ -102,7 +102,7 @@ impl Dcqcn {
     /// one step after the timer or the bytes have counted `self.steps`
     fn increase(&mut self) {
         let Config {
-            fast_recovery,
+            fast_recovery_steps,
             additive_increase,
             hyper_increase,
             line_rate,
@@ -113,18 +113,18 @@ impl Dcqcn {
         let (most, least) = (by_timer.max(by_bytes), by_timer.min(by_bytes));
         // with a timer alone hyper increase follows one step of additive increase
         let hyper = match byte_counter {
-            Some(_) => least > fast_recovery,
-            None => most > fast_recovery + 1,
+            Some(_) => least > fast_recovery_steps,
+            None => most > fast_recovery_steps + 1,
         };
         if hyper {
             let steps = if byte_counter.is_some() {
-                least - fast_recovery
+                least - fast_recovery_steps
             } else {
                 1
             };
             let more = Rate(hyper_increase.0 * u64::from(steps));
             self.target = self.target.plus(more).min(line_rate);
-        } else if most > fast_recovery {
+        } else if most > fast_recovery_steps {
             self.target = self.target.plus(additive_increase).min(line_rate);
         }
         self.rate = Rate(self.rate.0 / 2 + self.target.0 / 2);

@@ -27,15 +27,15 @@ use std::sync::Arc;
 pub struct Config {
     /// payload bytes of a full packet, and header bytes of every packet
     pub mss: u32,
-    pub header: u32,
+    pub header_size: u32,
     /// of the link of a host
-    pub speed: Speed,
+    pub line_rate: Speed,
     /// the quota ends this long before the circuit does
     pub guard: Duration,
     /// hosts offer packets for other racks. without it every packet waits for a direct circuit
     pub indirect: bool,
     /// a host answers the offers of a rack this long after the first of them
-    pub patience: Duration,
+    pub answer_delay: Duration,
     /// traffic class of data, and of offers and answers
     pub class: u8,
     pub control_class: u8,
@@ -73,7 +73,7 @@ pub struct Data {
     pub packets: u32,
     pub size: u64,
     pub tag: u64,
-    pub began: Time,
+    pub start: Time,
     /// bytes that this packet carries
     pub payload: u32,
 }
@@ -138,7 +138,7 @@ impl Backlog {
     /// the next packet, and the flow if it is the last of it
     fn take(&mut self, mss: u32, from: HostId) -> Option<(Data, Option<Flow>)> {
         let (flow, began, sent) = self.flows.front_mut()?;
-        let (flow, began) = (*flow, *began);
+        let (flow, start) = (*flow, *began);
         let left = flow.size - u64::from(*sent) * u64::from(mss);
         *sent += 1;
         self.packets -= 1;
@@ -153,7 +153,7 @@ impl Backlog {
             packets: flow.packets(mss),
             size: flow.size,
             tag: flow.tag,
-            began,
+            start,
             payload: left.min(mss.into()) as u32,
         };
         Some((piece, last.then_some(flow)))
@@ -244,7 +244,7 @@ fn share(wants: &[u32], mut capacity: u32, random: &mut Random) -> Vec<u32> {
 impl Config {
     /// of a full packet at the speed of a host
     fn time(&self) -> Duration {
-        self.speed.time((self.mss + self.header).into())
+        self.line_rate.time((self.mss + self.header_size).into())
     }
 
     /// packets that each of `hosts` may send over an uplink until `until`
@@ -259,8 +259,8 @@ impl Config {
 impl RotorLb {
     /// `circuits`: of the network it runs in, whose switches run `Direct`
     pub fn new(config: Config, circuits: Arc<CircuitSchedule>, random: Random) -> RotorLb {
-        check_sizes(config.mss, config.header);
-        check_control(config.header);
+        check_sizes(config.mss, config.header_size);
+        check_control(config.header_size);
         RotorLb {
             config,
             circuits,
@@ -422,7 +422,7 @@ impl RotorLb {
             Header::Data(_) => 0,
         };
         let dst = nic.directory().address(to, 0).expect("a host of that rack");
-        let bytes = self.config.header + 4 * entries as u32;
+        let bytes = self.config.header_size + 4 * entries as u32;
         let packet = Packet {
             entropy: uplink,
             class: self.config.control_class,
@@ -631,7 +631,7 @@ impl RotorLb {
         nic: &mut impl Nic<RotorLb>,
     ) {
         let dst = nic.directory().address(host, 0).expect("a host it knows");
-        let bytes = self.config.header + piece.payload;
+        let bytes = self.config.header_size + piece.payload;
         let packet = Packet {
             entropy: uplink,
             class: self.config.class,
@@ -653,7 +653,7 @@ impl RotorLb {
             packets,
             size,
             tag,
-            began,
+            start,
             ..
         } = piece;
         if to != nic.host() {
@@ -668,7 +668,7 @@ impl RotorLb {
                 flow,
                 src: from,
                 size,
-                fct: nic.now().since(began),
+                fct: nic.now().since(start),
             };
             nic.record(|| done);
             nic.received(ReceivedFlow::new(from, flow, tag));
@@ -681,7 +681,7 @@ impl Transport for RotorLb {
     type Timer = Timer;
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<RotorLb>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);
@@ -714,7 +714,7 @@ impl Transport for RotorLb {
                     others,
                 });
                 if offers.len() == 1 {
-                    nic.timer(self.config.patience, Timer::Decide(from.switch()));
+                    nic.timer(self.config.answer_delay, Timer::Decide(from.switch()));
                 }
             }
             Header::Accept { more, others } => self.accepted(from, (more, &others), nic),

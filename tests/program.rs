@@ -18,7 +18,7 @@ const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: 936,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: true,
 };
@@ -506,8 +506,8 @@ impl<H> Program<H> for Rewrite {
     type Registers = (u32, u8);
 
     const EVENTS: Events = Events::NONE.egress();
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 
     fn registers(&self, _: SwitchId, _: u32) -> (u32, u8) {
         (self.more, self.class)

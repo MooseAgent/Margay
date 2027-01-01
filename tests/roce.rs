@@ -465,7 +465,7 @@ fn dcqcn_of_the_paper_cuts_as_a_cnp_comes() {
         cut: dcqcn::Cut::OnCnp(Duration::from_us(50)),
         clamp_target: true,
         increase_timer: Duration::from_us(55),
-        fast_recovery: 5,
+        fast_recovery_steps: 5,
         ..preset::dcqcn(LINE)
     };
     let mut control = dcqcn::Dcqcn::new(config);
@@ -887,9 +887,9 @@ fn a_congestion_control_that_cannot_be_is_refused() {
             assert!(refused(|| Swift::new(config)), "{config:?}");
         }
     }
-    let t_low = timely.t_high + timely.t_high;
+    let low_rtt = timely.high_rtt + timely.high_rtt;
     assert!(refused(|| timely::Timely::new(timely::Config {
-        t_low,
+        low_rtt,
         ..timely
     })));
     let max_cwnd = swift.min_cwnd / 2.0;

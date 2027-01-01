@@ -47,7 +47,7 @@ pub const fn queues(link: Speed) -> [Queue; 2] {
 pub const fn expresspass(link: Speed) -> Config {
     Config {
         mss: 1_460,
-        header: 78,
+        header_size: 78,
         control_size: 84,
         credit_size: 84,
         credit_spread: 8,

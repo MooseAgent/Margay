@@ -48,7 +48,7 @@ struct Fabric<T: Transport> {
 fn open_loop() -> OpenLoop {
     OpenLoop::new(open_loop::Config {
         mss: 900,
-        header: 100,
+        header_size: 100,
         class: 1,
         spray: false,
     })
@@ -189,7 +189,7 @@ fn packets_wait_for_the_tail() {
     fabric.run(Time::MAX);
     let [first, last] = fabric.counters();
     assert_eq!(first.rerouted, 1);
-    assert_eq!((last.held, last.cleared, last.timed_out), (50, 1, 0));
+    assert_eq!((last.held, last.cleared, last.timeouts), (50, 1, 0));
     assert_eq!(fabric.sent(), [102, 898]);
     // what was held leaves at line rate, and what comes after it waits behind it
     assert_eq!(fabric.trace[0].0, alone(1_000) + LATE);
@@ -203,9 +203,9 @@ fn packets_do_not_wait_for_a_lost_tail_forever() {
     let loss = LossModel::Every(NonZeroU64::new(102).unwrap());
     let mut fabric = over_the_slow_path(Link { loss, ..SLOW });
     fabric.run(ns(31_359));
-    assert_eq!((fabric.held(), fabric.counters()[1].timed_out), (250, 0));
+    assert_eq!((fabric.held(), fabric.counters()[1].timeouts), (250, 0));
     fabric.run(ns(31_360));
-    assert_eq!((fabric.held(), fabric.counters()[1].timed_out), (0, 1));
+    assert_eq!((fabric.held(), fabric.counters()[1].timeouts), (0, 1));
     fabric.run(Time::MAX);
     assert_eq!(fabric.counters()[1].held, 250);
 }
@@ -249,7 +249,7 @@ fn hosts_see_all_in_order() {
     fabric.run(Time::MAX);
     let [first, last] = fabric.counters();
     assert!(first.rerouted > 100, "{first:?}");
-    assert!(last.held > 1_000 && last.timed_out == 0, "{last:?}");
+    assert!(last.held > 1_000 && last.timeouts == 0, "{last:?}");
     let again = fabric.trace.iter().map(|(_, record)| match record {
         roce::Record::Completion { retransmits, .. } => *retransmits,
         other => panic!("{other:?}"),

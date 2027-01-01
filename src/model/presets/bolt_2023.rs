@@ -23,7 +23,7 @@ pub const DUMBBELL_RTT: Duration = Duration::from_us(8);
 /// bytes of a full packet
 pub const PACKET_SIZE: u32 = 1_500;
 /// Ethernet, IPv4, UDP and Bolt
-pub const HEADER: u32 = 18 + 20 + 8 + 9;
+pub const HEADER_SIZE: u32 = 18 + 20 + 8 + 9;
 /// an ACK or a notification: the shortest frame of Ethernet
 pub const ACK_SIZE: u32 = 64;
 
@@ -34,7 +34,7 @@ pub fn bolt(speed: Speed, base_rtt: Duration, mtu: u32) -> roce::bolt::Config {
         line_rate,
         base_rtt,
         mtu,
-        mss: mtu - HEADER,
+        mss: mtu - HEADER_SIZE,
         initial_window: line_rate.bytes(base_rtt).div_ceil(mtu.into()) as u32,
     }
 }
@@ -42,7 +42,7 @@ pub fn bolt(speed: Speed, base_rtt: Duration, mtu: u32) -> roce::bolt::Config {
 /// at a switch. notifications go in class 0
 pub const fn switch(mtu: u32) -> program::bolt::Config {
     program::bolt::Config {
-        threshold: mtu as u64,
+        congestion_threshold: mtu as u64,
         mtu,
         notification: (ACK_SIZE, 0),
         proactive_ramp_up: true,

@@ -5,7 +5,7 @@
 | Preset | Value | Name in the draft |
 | --- | --- | --- |
 | `bbr3.margin` | 0.99 | `PacingMarginPercent`, 1% |
-| `bbr3.loss_thresh` | 2% | `LossThresh` |
+| `bbr3.loss_threshold` | 2% | `LossThresh` |
 | `bbr3.beta` | 0.7 | `Beta` |
 | `bbr3.headroom` | 0.15 | `Headroom` |
 | `bbr3.full_loss_count` | 6 | `StartupFullLossCnt` |

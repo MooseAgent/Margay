@@ -21,7 +21,7 @@ pub struct Config {
     /// payload of a full packet
     pub mss: u32,
     /// what a packet has besides
-    pub header: u32,
+    pub header_size: u32,
     pub class: u8,
     /// a new entropy value for every packet, else the flow's id for all of them
     pub spray: bool,
@@ -123,7 +123,7 @@ const NO_FLOW: u64 = u64::MAX;
 
 impl OpenLoop {
     pub fn new(config: Config) -> OpenLoop {
-        check_sizes(config.mss, config.header);
+        check_sizes(config.mss, config.header_size);
         OpenLoop {
             config,
             current: None,
@@ -202,7 +202,7 @@ impl OpenLoop {
     fn fill<N: Nic<OpenLoop>>(&mut self, nic: &mut N) {
         let Config {
             mss,
-            header,
+            header_size,
             class,
             spray,
         } = self.config;
@@ -242,7 +242,7 @@ impl OpenLoop {
                 ecn: Ecn::Ect,
                 trim: Trim::Trimmable,
                 ttl: 127,
-                ..Packet::new(dst, nic.address(port), header + payload, segment)
+                ..Packet::new(dst, nic.address(port), header_size + payload, segment)
             };
             let is_last = *left == 0;
             self.sent = self.sent.wrapping_add(1);
@@ -269,10 +269,10 @@ impl Transport for OpenLoop {
     type Timer = ();
     type Record = Completion;
 
-    const FLOW_CLASSES: bool = true;
-    const FLOW_PORTS: bool = true;
+    const USES_FLOW_CLASS: bool = true;
+    const USES_FLOW_PORT: bool = true;
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");

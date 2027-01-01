@@ -19,13 +19,13 @@ const CONTROL: Duration = SPEED.time(64);
 /// a BDP of 53 packets, which an RTT of 4.2 us takes
 const CONFIG: Config = Config {
     mss: MSS as u32,
-    gap: 0,
+    wire_overhead: 0,
     bdp: 53 * 1_060,
-    credit: 80 * 1_060,
-    unscheduled: 53 * 1_060,
+    max_credit: 80 * 1_060,
+    unscheduled_threshold: 53 * 1_060,
     sender_threshold: 26 * 1_060,
     min_limits: [5 * 1_060, 2 * 1_060],
-    resend: None,
+    resend_timeout: None,
     ..SIRD
 };
 
@@ -60,7 +60,7 @@ fn run(config: Config, loss: LossModel, flows: &[(Time, u32, u32, u64)], until: 
     }
     let down = PortId::from(network.address(HostId(0), 0).unwrap());
     for port in [down, PortId::from((HostId(0), 0))] {
-        network.link_loss(us(10), port, us(5_000), loss).unwrap();
+        network.tx_loss(us(10), port, us(5_000), loss).unwrap();
     }
     for (id, (at, from, to, bytes)) in (0..).zip(flows) {
         let flow = Flow::new(HostId(*to), id, *bytes);
@@ -139,7 +139,7 @@ fn what_is_out_bounds_the_queue() {
     let flows: Vec<_> = (1..6).map(|from| (us(0), from, 0, 500 * MSS)).collect();
     for credit in [60, 80, 160] {
         let config = Config {
-            credit: credit * 1_060,
+            max_credit: credit * 1_060,
             ..CONFIG
         };
         let done = run(config, LossModel::None, &flows, us(500));
@@ -182,8 +182,8 @@ fn a_sender_says_that_it_has_more_credit_than_it_can_use() {
 #[test]
 fn what_is_lost_is_asked_for_again() {
     let config = Config {
-        credit: 54 * 1_060,
-        resend: Some(Duration::from_us(50)),
+        max_credit: 54 * 1_060,
+        resend_timeout: Some(Duration::from_us(50)),
         ..CONFIG
     };
     let mut flows: Vec<_> = (1..6).map(|from| (us(0), from, 0, 500 * MSS)).collect();

@@ -128,8 +128,8 @@ impl Part {
                             packet.stays();
                             out.pass_on(&delivery);
                         }
-                        Frame::Control(Control::LinkSpeed { eight_bytes }) => {
-                            hardware.ports[port as usize].set_inbound_speed(*eight_bytes);
+                        Frame::Control(Control::LinkSpeed { per_8_bytes }) => {
+                            hardware.ports[port as usize].set_inbound_speed(*per_8_bytes);
                         }
                         Frame::Control(control) => {
                             unreachable!("{control:?} without a buffer or a circuit")
@@ -565,8 +565,8 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
                 at.pause(now, HeldBy::FarEnd, (class, paused), wire);
                 self.count_sent((now, rank), before);
             }
-            (&Frame::Control(Control::LinkSpeed { eight_bytes }), _) => {
-                at.set_inbound_speed(eight_bytes);
+            (&Frame::Control(Control::LinkSpeed { per_8_bytes }), _) => {
+                at.set_inbound_speed(per_8_bytes);
             }
             (&Frame::Control(Control::LossOfSignal { until, packets }), _) => {
                 let until = until.into();

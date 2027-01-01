@@ -20,7 +20,7 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a packet, and all of an ACK, a NACK or a PULL
-    pub header: u32,
+    pub header_size: u32,
     /// in packets
     pub initial_window: u32,
     /// time between two PULLs of a receiver
@@ -163,8 +163,8 @@ impl Permutation {
 impl Ndp {
     /// `random`: the stream this host shuffles its paths with
     pub fn new(config: Config, random: Random) -> Ndp {
-        check_sizes(config.mss, config.header);
-        check_control(config.header);
+        check_sizes(config.mss, config.header_size);
+        check_control(config.header_size);
         assert!(config.initial_window > 0, "a flow must send at once");
         let pacer = Pacer {
             last: Time::ZERO,
@@ -182,7 +182,7 @@ impl Ndp {
     }
 
     fn control(&mut self, to: Address, entropy: u32, header: Header, nic: &mut impl Nic<Ndp>) {
-        let packet = Packet::new(to, nic.address(0), self.config.header, header);
+        let packet = Packet::new(to, nic.address(0), self.config.header_size, header);
         nic.reply(0, Packet { entropy, ..packet });
     }
 
@@ -261,7 +261,7 @@ impl Sender {
             last: seq + 1 == self.packets,
             tag: self.flow.tag,
         };
-        let bytes = config.mss + config.header;
+        let bytes = config.mss + config.header_size;
         let packet = Packet {
             entropy: self.paths.next(random),
             class: config.class,
@@ -278,7 +278,7 @@ impl Transport for Ndp {
     type Timer = ();
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     /// its packets take every shortest path to `flow.dst` in turn
     fn start<N: Nic<Ndp>>(&mut self, flow: Flow, nic: &mut N) {

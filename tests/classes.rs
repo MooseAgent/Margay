@@ -56,7 +56,7 @@ fn run(buffer: Buffer, classes: usize, class: u8, leaves: u8) -> Ran {
     let [from, to] = [FAST, SLOW].map(|link| {
         let host = OpenLoop::new(open_loop::Config {
             mss: PACKET - 64,
-            header: 64,
+            header_size: 64,
             class,
             spray: true,
         });

@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let slow = Speed::per_byte(Duration::from_ps(8_000_000 / options.number("mbps", 100)?));
     let config = TCP;
-    let packet = u64::from(config.mss + config.header);
+    let packet = u64::from(config.mss + config.header_size);
     let room = |packets: u64| [Queue::new(packets * packet)];
     let mut network = Network::new(seed);
     let [near, far] = [(); 2].map(|_| network.switch(Duration::ZERO));

@@ -39,7 +39,7 @@ impl<H> Program<H> for Drill {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
-    const FLOWS_BY_ENTROPY: bool = false;
+    const READS_ENTROPY: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let count = asic.next_hops(packet.dst()).len();

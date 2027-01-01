@@ -22,7 +22,7 @@ pub struct Config {
     /// Q: bits of a load on the wire
     pub bits: u32,
     /// a load of which nothing was heard for this long counts as 0
-    pub age: Duration,
+    pub aging_time: Duration,
 }
 
 impl Config {
@@ -126,7 +126,7 @@ impl Conga {
 
     /// the next load to tell `leaf`: in turns, news first
     fn feedback(&mut self, leaf: SwitchId, now: Time) -> Option<(u16, u8)> {
-        let age = self.config.age;
+        let age = self.config.aging_time;
         let (loads, turn) = self.from.get_mut(&leaf)?;
         let order = (*turn..loads.len()).chain(0..*turn);
         let mut known =
@@ -151,7 +151,7 @@ impl Conga {
     ) {
         let (now, dst) = (asic.now(), packet.dst());
         let feedback = self.feedback(dst.switch(), now);
-        let (age, to) = (self.config.age, self.to.get(&dst.switch()));
+        let (age, to) = (self.config.aging_time, self.to.get(&dst.switch()));
         let port = self.flowlets.port(&packet, asic, |asic, before| {
             let hops = asic.next_hops(dst).to_vec();
             let mut load = |port: u32| {
@@ -236,7 +236,7 @@ mod tests {
         period: Duration::from_us(20),
         share: 200_000,
         bits: 3,
-        age: Duration::from_ms(10),
+        aging_time: Duration::from_ms(10),
     };
 
     /// 10 Gb/s carry 25,000 bytes in 20 us, and 125,000 is a load of 1

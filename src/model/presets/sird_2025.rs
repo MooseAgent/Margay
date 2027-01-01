@@ -51,17 +51,17 @@ pub const BDP: u64 = 100_000;
 
 pub const SIRD: Config = Config {
     mss: 1_458,
-    header: 60,
+    header_size: 60,
     control_size: 64,
-    gap: 20,
-    speed: Speed::gbps(100),
+    wire_overhead: 20,
+    line_rate: Speed::gbps(100),
     bdp: BDP,
-    credit: BDP * 3 / 2,
-    unscheduled: BDP,
+    max_credit: BDP * 3 / 2,
+    unscheduled_threshold: BDP,
     sender_threshold: 33 * 1_458,
     gain: 0.08,
     min_limits: [BDP / 10, BDP * 3 / 100],
     every_packet: true,
     classes: [0, 1],
-    resend: Some(Duration::from_ms(2)),
+    resend_timeout: Some(Duration::from_ms(2)),
 };

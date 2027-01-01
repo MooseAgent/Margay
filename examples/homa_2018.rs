@@ -275,7 +275,7 @@ fn main() -> Result<(), Fail> {
     config.by_bytes_left = options.number("left", 0)? > 0;
     config.balance(&sample, 8 - scheduled);
     // nothing is lost, and HomaSimulation has no RESEND
-    config.resend = None;
+    config.resend_timeout = None;
     println!(
         "W{workload}: mean {payload:.0} bytes, {:.3} of the load is payload, cutoffs {:?}",
         payload / taken,

@@ -142,7 +142,7 @@ fn main() -> Result<(), Fail> {
                 _ => 0,
             };
             let host = |random| Ndp::new(ndp, random);
-            let how = (scheme, alpha, ndp.header);
+            let how = (scheme, alpha, ndp.header_size);
             circuits(&setup, how, &NDP_QUEUES, host, bytes, |done| {
                 Some(done.flow)
             })
@@ -158,18 +158,20 @@ fn main() -> Result<(), Fail> {
                 _ => None,
             };
             let host = |_| Tcp::new(TCP_DCTCP, RENO);
-            let how = (scheme, alpha, TCP_DCTCP.header);
+            let how = (scheme, alpha, TCP_DCTCP.header_size);
             circuits(&setup, how, &DCTCP_QUEUES, host, bytes, ended)
         }
         ("opera", "ndp") => {
             let mut network = Network::with_program(seed, ScheduledRouting::default());
-            network.min_packet(ndp.header);
+            network.min_packet(ndp.header_size);
             setup.rotors(ROTORS, &mut network, &NDP_QUEUES)?;
             setup.hosts(&mut network, &NDP_QUEUES, |random| Ndp::new(ndp, random))?;
             let schedule = network.routing_schedule(preset::OPERA_GUARD)?;
             network.program(ScheduledRouting(Arc::new(schedule)));
             let ended = |done: ndp::Completion| Some(done.flow);
-            run(network, &setup, ndp.header, ended, |_| Counters::default())
+            run(network, &setup, ndp.header_size, ended, |_| {
+                Counters::default()
+            })
         }
         ("vlb", "ndp") => {
             let mut network = Network::with_program(seed, Direct::default());
@@ -180,7 +182,7 @@ fn main() -> Result<(), Fail> {
             })?;
             network.program(Direct(circuits));
             let ended = |done: rotor_lb::Completion| Some(done.flow);
-            let header = preset::ROTOR_LB.header;
+            let header = preset::ROTOR_LB.header_size;
             run(network, &setup, header, ended, |_| Counters::default())
         }
         _ => Err(format!("scheme={scheme} transport={transport}: not a pair of these").into()),
@@ -238,7 +240,7 @@ where
     let flows = &setup.flows;
     for (id, flow) in (0..).zip(flows) {
         let to = Flow::new(HostId(flow.dst), id, flow.size);
-        network.start(flow.at, HostId(flow.src), to)?;
+        network.start(flow.start, HostId(flow.src), to)?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, setup.threads);
@@ -251,8 +253,8 @@ where
             match record {
                 Record::Transport(record) => {
                     if let Some(flow) = ended(record) {
-                        let Arrival { at, size, .. } = flows[flow as usize];
-                        fcts.push((size, (time - at).as_ps() as f64 / 1e6));
+                        let Arrival { start, size, .. } = flows[flow as usize];
+                        fcts.push((size, (time - start).as_ps() as f64 / 1e6));
                     }
                 }
                 Record::Loss(Loss {

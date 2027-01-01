@@ -407,7 +407,7 @@ fn keeps<G>(queue: &Queue, has_room: bool, packet: &Fields<G>) -> u32 {
         return packet.bytes();
     }
     let trimming = queue.trimming.filter(|_| packet.trim() != Trim::Never);
-    trimming.map_or(0, |trimming| trimming.bytes.min(packet.bytes()))
+    trimming.map_or(0, |trimming| trimming.size.min(packet.bytes()))
 }
 
 impl<F: Clone + Send> Ucmp<F> {

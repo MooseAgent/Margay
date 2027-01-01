@@ -23,11 +23,11 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a data packet
-    pub header: u32,
+    pub header_size: u32,
     /// bytes of a GRANT and of a RESEND, and of the shortest data packet
     pub control_size: u32,
     /// bytes of payload that a message sends without a grant: RTTbytes
-    pub unscheduled: u64,
+    pub unscheduled_bytes: u64,
     /// those that a receiver grants ahead of what has arrived. in the paper RTTbytes as well
     pub rtt_bytes: u64,
     /// the largest message of each unscheduled class but the last, from class 0 on.
@@ -41,14 +41,14 @@ pub struct Config {
     pub scheduled_classes: u8,
     /// a receiver asks again for what it misses of a message after this long without a
     /// packet of it, though it may only wait in a queue. `None` where nothing is lost
-    pub resend: Option<Duration>,
+    pub resend_timeout: Option<Duration>,
 }
 
 impl Config {
     /// sets `cutoffs` so that each of `classes` unscheduled classes gets an equal share of what
     /// is sent in them, GRANTs included, for messages like `sizes`: a sample, or a trace
     pub fn balance(&mut self, sizes: &[u64], classes: u8) {
-        let (mss, unscheduled) = (u64::from(self.mss), self.unscheduled);
+        let (mss, unscheduled) = (u64::from(self.mss), self.unscheduled_bytes);
         // bytes by the size, or the bytes left, that gives them their class
         let mut sent = BTreeMap::from([(0, 0)]);
         for size in sizes.iter().copied() {
@@ -61,7 +61,7 @@ impl Config {
                 .filter(|_| self.by_bytes_left);
             for at in first.chain(last) {
                 let left = size - at;
-                let bytes = left.min(mss) + u64::from(self.header);
+                let bytes = left.min(mss) + u64::from(self.header_size);
                 let by = if self.by_bytes_left { left } else { size };
                 *sent.entry(by).or_default() += bytes.max(self.control_size.into());
             }
@@ -103,12 +103,12 @@ pub struct Data {
     pub flow: u32,
     pub size: u64,
     pub tag: u64,
-    pub at: u64,
+    pub offset: u64,
     pub payload: u32,
     /// asked for by a RESEND
-    pub again: bool,
+    pub is_retransmission: bool,
     /// when the message was started
-    pub began: Time,
+    pub start: Time,
 }
 
 /// written by a receiver when every byte of a message has arrived
@@ -168,10 +168,10 @@ struct Receiving {
 
 impl Homa {
     pub fn new(config: Config) -> Homa {
-        check_sizes(config.mss, config.header);
+        check_sizes(config.mss, config.header_size);
         check_control(config.control_size);
         assert!(
-            config.unscheduled > 0 && config.rtt_bytes > 0,
+            config.unscheduled_bytes > 0 && config.rtt_bytes > 0,
             "a message must begin without a grant"
         );
         assert!(config.scheduled_classes > 0, "grants need a class");
@@ -200,13 +200,13 @@ impl Homa {
     /// of the packet at byte `at` of a message
     fn class(&self, size: u64, at: u64, granted: u8) -> u8 {
         let Config {
-            unscheduled,
+            unscheduled_bytes,
             rtt_bytes,
             by_bytes_left,
             ..
         } = self.config;
         let left = size - at;
-        match at < unscheduled {
+        match at < unscheduled_bytes {
             true if by_bytes_left => self.unscheduled_class(left),
             true => self.unscheduled_class(size),
             false if by_bytes_left && left <= rtt_bytes => {
@@ -231,7 +231,7 @@ impl Homa {
             next,
             offset,
             class,
-            began,
+            began: start,
         } = *sending;
         let payload = (offset - next).min(self.config.mss.into()) as u32;
         let data = Data {
@@ -239,10 +239,10 @@ impl Homa {
             flow: id,
             size: flow.size,
             tag: flow.tag,
-            at: next,
+            offset: next,
             payload,
-            again: false,
-            began,
+            is_retransmission: false,
+            start,
         };
         sending.next += u64::from(payload);
         if sending.next == flow.size {
@@ -258,7 +258,7 @@ impl Homa {
     }
 
     fn data<N: Nic<Homa>>(&mut self, dst: Address, data: Data, class: u8, nic: &mut N) {
-        let bytes = (data.payload + self.config.header).max(self.config.control_size);
+        let bytes = (data.payload + self.config.header_size).max(self.config.control_size);
         self.packet(dst, bytes, class, Header::Data(data), nic);
     }
 
@@ -335,17 +335,17 @@ impl Homa {
     fn arrive<N: Nic<Homa>>(&mut self, from: Address, data: Data, nic: &mut N) {
         let key = (data.src, data.flow);
         if !self.receiving.contains_key(&key) {
-            if data.again || self.repeated.contains(&key) {
+            if data.is_retransmission || self.repeated.contains(&key) {
                 return;
             }
-            let offset = data.size.min(self.config.unscheduled);
+            let offset = data.size.min(self.config.unscheduled_bytes);
             let message = Receiving {
                 from,
                 size: data.size,
                 tag: data.tag,
                 pieces: Pieces::default(),
                 offset,
-                began: data.began,
+                began: data.start,
                 heard: nic.now(),
                 asked: false,
             };
@@ -354,7 +354,7 @@ impl Homa {
                 self.waiting
                     .insert((data.size - offset, data.src, data.flow));
             }
-            if let Some(resend) = self.config.resend
+            if let Some(resend) = self.config.resend_timeout
                 && u64::from(data.payload) < data.size
             {
                 nic.timer(resend, key);
@@ -362,8 +362,8 @@ impl Homa {
         }
         let message = self.receiving.get_mut(&key).expect("it is there");
         message.heard = nic.now();
-        let to = data.at + u64::from(data.payload);
-        message.pieces.add(data.at, to);
+        let to = data.offset + u64::from(data.payload);
+        message.pieces.add(data.offset, to);
         if message.pieces.arrived() == message.size {
             if message.asked {
                 self.repeated.insert(key);
@@ -388,7 +388,7 @@ impl Transport for Homa {
     type Timer = (HostId, u32);
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Homa>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);
@@ -396,7 +396,7 @@ impl Transport for Homa {
             flow,
             dst,
             next: 0,
-            offset: flow.size.min(self.config.unscheduled),
+            offset: flow.size.min(self.config.unscheduled_bytes),
             class: 0,
             began: nic.now(),
         };
@@ -415,8 +415,8 @@ impl Transport for Homa {
             } => self.allow(flow, offset, class, nic),
             Header::Resend(data, class) => match self.sending.get(&data.flow) {
                 // it waits for others with fewer bytes left, or a GRANT was lost
-                Some(sending) if data.at >= sending.next => {
-                    self.allow(data.flow, data.at + u64::from(data.payload), class, nic);
+                Some(sending) if data.offset >= sending.next => {
+                    self.allow(data.flow, data.offset + u64::from(data.payload), class, nic);
                 }
                 _ => self.data(packet.src, data, class, nic),
             },
@@ -429,24 +429,25 @@ impl Transport for Homa {
     }
 
     fn timer<N: Nic<Homa>>(&mut self, key: (HostId, u32), nic: &mut N) {
-        let (Some(message), Some(mut next)) = (self.receiving.get_mut(&key), self.config.resend)
+        let (Some(message), Some(mut next)) =
+            (self.receiving.get_mut(&key), self.config.resend_timeout)
         else {
             return;
         };
         let silent = nic.now() - message.heard;
         if silent < next {
             next = next - silent;
-        } else if let Some((at, end)) = message.pieces.missing(message.offset) {
+        } else if let Some((offset, end)) = message.pieces.missing(message.offset) {
             message.asked = true;
             let data = Data {
                 src: key.0,
                 flow: key.1,
                 size: message.size,
                 tag: message.tag,
-                at,
-                payload: (end - at).min(self.config.mss.into()) as u32,
-                again: true,
-                began: message.began,
+                offset,
+                payload: (end - offset).min(self.config.mss.into()) as u32,
+                is_retransmission: true,
+                start: message.began,
             };
             let to = message.from;
             let class = self.unscheduled_class(data.size);
@@ -469,14 +470,14 @@ mod tests {
     fn config(cutoffs: &[u64], by_bytes_left: bool) -> Config {
         Config {
             mss: 1_000,
-            header: 60,
+            header_size: 60,
             control_size: 64,
-            unscheduled: 5_000,
+            unscheduled_bytes: 5_000,
             rtt_bytes: 5_000,
             cutoffs: Arc::from(cutoffs),
             by_bytes_left,
             scheduled_classes: 5,
-            resend: None,
+            resend_timeout: None,
         }
     }
 

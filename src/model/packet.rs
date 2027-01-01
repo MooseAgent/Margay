@@ -541,7 +541,7 @@ pub enum Control {
     },
     /// packets that come over this link from here on take so long for each 8 bytes. this takes no
     /// time on the wire
-    LinkSpeed { eight_bytes: PackedTime },
+    LinkSpeed { per_8_bytes: PackedTime },
 }
 
 /// a time in 2 words of 4 bytes, for a frame without gaps

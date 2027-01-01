@@ -48,7 +48,7 @@ fn run(growth: Algorithm, rtt: Duration, one_in: u64, cycles: u64) -> Result<See
     let lost = LossModel::Every(NonZeroU64::new(one_in).ok_or("one in none")?);
     let config = Config {
         mss: SEGMENT,
-        header: HEADER,
+        header_size: HEADER,
         initial_window: 10,
         ..Config::new(Duration::from_s(1))
     };

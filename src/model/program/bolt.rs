@@ -13,7 +13,7 @@ use std::convert::Infallible;
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     /// CCTHRESH: a queue of this many bytes is congestion
-    pub threshold: u64,
+    pub congestion_threshold: u64,
     /// bytes of a full packet
     pub mtu: u32,
     /// bytes and class of a notification
@@ -58,8 +58,8 @@ impl Program<Header> for Bolt {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 
     fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {
@@ -82,7 +82,7 @@ impl Program<Header> for Bolt {
             tokens.supply = tokens.supply.saturating_add(supply).min(token);
             tokens.last = now;
             let bolt = &mut header.telemetry;
-            if queue >= config.threshold {
+            if queue >= config.congestion_threshold {
                 if !bolt.dec {
                     (bolt.dec, bolt.inc) = (true, false);
                     let queue = u32::try_from(queue).unwrap_or(u32::MAX);

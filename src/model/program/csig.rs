@@ -84,8 +84,8 @@ impl<H> Program<H> for Csig {
     type Registers = Meter;
 
     const EVENTS: Events = Events::NONE.egress();
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 
     fn registers(&self, switch: SwitchId, port: u32) -> Meter {
         assert!(self.interval > Duration::ZERO, "a rate needs an interval");

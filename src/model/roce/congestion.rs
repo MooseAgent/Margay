@@ -39,7 +39,7 @@ impl<'a, T> Feedback<'a, T> {
 #[derive(Clone, Copy, Debug)]
 pub struct Progress {
     /// first payload byte of the packet
-    pub at: u64,
+    pub offset: u64,
     /// of the flow
     pub size: u64,
 }

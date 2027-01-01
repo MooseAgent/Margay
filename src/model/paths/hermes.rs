@@ -2,7 +2,7 @@
 //! RTT, and moves a flow off a congested path if there is enough to gain. it stops using paths that
 //! lose packets. one host of each rack probes the others, and tells its rack
 
-use super::{Edge, Fate, Feedback, Kind, Outgoing, Path, PathSelection, Probed, Reply, Route};
+use super::{Endpoint, Fate, Feedback, Kind, Outgoing, Path, PathSelection, Probed, Reply, Route};
 use crate::kernel::{Duration, Time};
 use crate::model::directory::HostId;
 use crate::model::dre::Dre;
@@ -18,37 +18,37 @@ pub use crate::model::dre::Decay;
 pub struct Config {
     /// T_ECN: with a smaller share of its bytes marked, and an RTT below `low_rtt`, a path is good.
     /// with a larger one, and an RTT above `high_rtt`, it is congested. any other path is gray
-    pub ecn: u32,
+    pub ecn_threshold: u32,
     /// T_RTT_low
     pub low_rtt: Duration,
     /// T_RTT_high
     pub high_rtt: Duration,
     /// Delta_ECN and Delta_RTT: a path is notably better than another if both are lower by more
-    pub better_ecn: u32,
-    pub better_rtt: Duration,
+    pub ecn_margin: u32,
+    pub rtt_margin: Duration,
     /// S: a flow leaves a congested path if it has sent more on it,
-    pub sent: u64,
+    pub sent_threshold: u64,
     /// and R: takes a smaller share of its host's link, which has this speed
-    pub rate: u32,
-    pub speed: Speed,
+    pub rate_threshold: u32,
+    pub line_rate: Speed,
     /// how fast the estimates of rates forget
     pub decay: Decay,
     /// of the newest sample in a path's share of marks and RTT
     pub gain: u32,
     /// one host of each rack probes 2 random paths to each other rack so often, and the best one of
     /// before. none: no probes
-    pub probes: Option<Duration>,
+    pub probe_interval: Option<Duration>,
     /// a path has failed for 2 hosts after more RTOs without an ACK between
-    pub timeouts: u32,
+    pub max_timeouts: u32,
     /// it has failed for all if it is not congested and loses a larger share of its bytes, in so
     /// long
-    pub loss: u32,
+    pub loss_threshold: u32,
     pub loss_period: Duration,
     /// what a flow loses so soon after it has moved does not count: packets on the new path may
     /// have overtaken those on the old one
-    pub grace: Duration,
+    pub reordering_window: Duration,
     /// ACKs of a flow stay on their path unless they pause for longer
-    pub ack_pause: Duration,
+    pub ack_flowlet_gap: Duration,
 }
 
 /// a flow, from its sender
@@ -118,8 +118,10 @@ pub struct Hermes {
 impl Config {
     fn quality(&self, sensed: &Sensed) -> Quality {
         match sensed.seen {
-            Some((ecn, rtt)) if ecn < self.ecn && rtt < self.low_rtt => Quality::Good,
-            Some((ecn, rtt)) if ecn > self.ecn && rtt > self.high_rtt => Quality::Congested,
+            Some((ecn, rtt)) if ecn < self.ecn_threshold && rtt < self.low_rtt => Quality::Good,
+            Some((ecn, rtt)) if ecn > self.ecn_threshold && rtt > self.high_rtt => {
+                Quality::Congested
+            }
             _ => Quality::Gray,
         }
     }
@@ -128,7 +130,7 @@ impl Config {
     fn is_notably_better(&self, a: &Sensed, b: &Sensed) -> bool {
         match (a.seen, b.seen) {
             (Some(a), Some(b)) => {
-                a.0.saturating_add(self.better_ecn) < b.0 && a.1 + self.better_rtt < b.1
+                a.0.saturating_add(self.ecn_margin) < b.0 && a.1 + self.rtt_margin < b.1
             }
             _ => false,
         }
@@ -152,7 +154,7 @@ impl Config {
     /// with each packet and loss: whether too much is lost
     fn count(&self, sensed: &mut Sensed, now: Time, (sent, lost): (u64, u64)) {
         if now - sensed.since >= self.loss_period {
-            let too_much = sensed.lost * 1_000_000 > sensed.sent * u64::from(self.loss);
+            let too_much = sensed.lost * 1_000_000 > sensed.sent * u64::from(self.loss_threshold);
             sensed.failed |= too_much && self.quality(sensed) != Quality::Congested;
             (sensed.since, sensed.sent, sensed.lost) = (now, 0, 0);
         }
@@ -190,7 +192,7 @@ impl Hermes {
 
     fn has_failed(&mut self, host: HostId, rack: SwitchId, path: u16) -> bool {
         let timeouts = self.timeouts.get(&(host, path)).copied();
-        timeouts.is_some_and(|count| count > self.config.timeouts) || self.at(rack, path).failed
+        timeouts.is_some_and(|count| count > self.config.max_timeouts) || self.at(rack, path).failed
     }
 
     /// of `those`, one at random of the paths on which this host sends least
@@ -259,16 +261,16 @@ impl Hermes {
     }
 
     /// probes each other rack, if this host is the first of its own
-    fn probe<E: Edge<Hermes>>(&mut self, edge: &mut E) {
-        let Some(interval) = self.config.probes else {
+    fn probe<E: Endpoint<Hermes>>(&mut self, endpoint: &mut E) {
+        let Some(interval) = self.config.probe_interval else {
             return;
         };
-        let directory = edge.directory();
-        let Some(here) = directory.address(edge.host(), 0) else {
+        let directory = endpoint.directory();
+        let Some(here) = directory.address(endpoint.host(), 0) else {
             return;
         };
         let first = |rack| directory.hosts_at(rack).next();
-        if first(here.switch()) != Some(edge.host()) {
+        if first(here.switch()) != Some(endpoint.host()) {
             return;
         }
         let others = directory.racks().filter(|rack| *rack != here.switch());
@@ -276,10 +278,10 @@ impl Hermes {
             .filter_map(|rack| Some((rack, first(rack)?)))
             .collect();
         for (rack, host) in others {
-            let Some(to) = edge.directory().address(host, 0) else {
+            let Some(to) = endpoint.directory().address(host, 0) else {
                 continue;
             };
-            let paths = edge.directory().paths(here, to).min(1 << 16) as u64;
+            let paths = endpoint.directory().paths(here, to).min(1 << 16) as u64;
             if paths < 2 {
                 continue;
             }
@@ -292,10 +294,10 @@ impl Hermes {
                 }
             }
             for path in those {
-                edge.probe(0, host, along(path));
+                endpoint.probe(0, host, along(path));
             }
         }
-        edge.timer(interval, Round);
+        endpoint.timer(interval, Round);
     }
 
     fn hear(&mut self, report: Report) {
@@ -318,14 +320,14 @@ impl PathSelection for Hermes {
     type Message = Report;
     type Timer = Round;
 
-    const BEGINS: bool = true;
+    const HANDLES_INIT: bool = true;
 
-    fn begin<E: Edge<Hermes>>(&mut self, edge: &mut E) {
-        self.probe(edge);
+    fn init<E: Endpoint<Hermes>>(&mut self, endpoint: &mut E) {
+        self.probe(endpoint);
     }
 
-    fn connect<E: Edge<Hermes>>(&mut self, route: Route, edge: &mut E) -> Connection {
-        let paths = edge
+    fn connect<E: Endpoint<Hermes>>(&mut self, route: Route, endpoint: &mut E) -> Connection {
+        let paths = endpoint
             .directory()
             .paths(route.from, route.to)
             .clamp(1, 1 << 15) as u16;
@@ -343,13 +345,13 @@ impl PathSelection for Hermes {
         }
     }
 
-    fn next<E: Edge<Hermes>>(
+    fn next<E: Endpoint<Hermes>>(
         &mut self,
         flow: &mut Connection,
         packet: Outgoing,
-        edge: &mut E,
+        endpoint: &mut E,
     ) -> Option<Path> {
-        let (now, config) = (edge.now(), self.config);
+        let (now, config) = (endpoint.now(), self.config);
         let rack = flow.to.switch();
         let to = (flow.host, rack, flow.paths);
         let before = flow.path;
@@ -357,7 +359,7 @@ impl PathSelection for Hermes {
             if flow.anew || self.has_failed(flow.host, rack, flow.path) {
                 flow.path = self.pick(to, None, now);
                 flow.anew = false;
-            } else if flow.sent > config.sent
+            } else if flow.sent > config.sent_threshold
                 && config.quality(self.at(rack, flow.path)) == Quality::Congested
                 && is_slower(flow.rate.bytes(now, config.decay), config)
                 && let Some(path) = self.better(to, flow.path, now)
@@ -378,16 +380,18 @@ impl PathSelection for Hermes {
         Some(along(flow.path))
     }
 
-    fn feedback<E: Edge<Hermes>>(
+    fn feedback<E: Endpoint<Hermes>>(
         &mut self,
         flow: &mut Connection,
         feedback: Feedback,
-        edge: &mut E,
+        endpoint: &mut E,
     ) {
-        let (now, config) = (edge.now(), self.config);
+        let (now, config) = (endpoint.now(), self.config);
         let sensed = self.at(flow.to.switch(), feedback.path);
         if feedback.fate == Fate::Lost {
-            let counts = flow.moved.is_none_or(|moved| now - moved > config.grace);
+            let counts = flow
+                .moved
+                .is_none_or(|moved| now - moved > config.reordering_window);
             let lost = if counts { feedback.bytes } else { 0 };
             return config.count(sensed, now, (0, lost));
         }
@@ -397,25 +401,25 @@ impl PathSelection for Hermes {
         self.timeouts.remove(&(flow.host, feedback.path));
     }
 
-    fn timeout<E: Edge<Hermes>>(&mut self, flow: &mut Connection, _: &mut E) {
+    fn timeout<E: Endpoint<Hermes>>(&mut self, flow: &mut Connection, _: &mut E) {
         flow.anew = true;
         *self.timeouts.entry((flow.host, flow.path)).or_default() += 1;
     }
 
     /// as a flow that begins. the path of before may be one that loses them
-    fn reply<E: Edge<Hermes>>(&mut self, reply: Reply, edge: &mut E) -> u32 {
-        let (now, rack) = (edge.now(), reply.to.switch());
-        let paths = edge
+    fn reply<E: Endpoint<Hermes>>(&mut self, reply: Reply, endpoint: &mut E) -> u32 {
+        let (now, rack) = (endpoint.now(), reply.to.switch());
+        let paths = endpoint
             .directory()
             .paths(reply.from, reply.to)
             .clamp(1, 1 << 15) as u16;
-        let Some(host) = edge.directory().host(reply.to).filter(|_| paths > 1) else {
+        let Some(host) = endpoint.directory().host(reply.to).filter(|_| paths > 1) else {
             return reply.entropy;
         };
         let key = (reply.to, reply.flow);
         let before = self.acks.get(&key).copied();
         let path = match before {
-            Some((path, last)) if now - last <= self.config.ack_pause => path,
+            Some((path, last)) if now - last <= self.config.ack_flowlet_gap => path,
             _ => {
                 self.at(rack, paths - 1);
                 self.pick((host, rack, paths), before.map(|(path, _)| path), now)
@@ -425,14 +429,14 @@ impl PathSelection for Hermes {
         path.into()
     }
 
-    fn probed<E: Edge<Hermes>>(
+    fn probed<E: Endpoint<Hermes>>(
         &mut self,
         _: Option<&mut Connection>,
         probed: Probed,
-        edge: &mut E,
+        endpoint: &mut E,
     ) {
-        let directory = edge.directory();
-        let (here, there) = (edge.host(), directory.address(probed.host, 0));
+        let directory = endpoint.directory();
+        let (here, there) = (endpoint.host(), directory.address(probed.host, 0));
         let (Some(rack), Some(own)) = (there, directory.address(here, 0)) else {
             return;
         };
@@ -440,7 +444,7 @@ impl PathSelection for Hermes {
             rack: rack.switch(),
             path: probed.path,
             marked: probed.marked,
-            rtt: edge.now() - probed.sent,
+            rtt: endpoint.now() - probed.sent,
         };
         let this = (report.rtt, report.path);
         let best = self.best.entry(report.rack).or_insert(this);
@@ -450,16 +454,21 @@ impl PathSelection for Hermes {
             .hosts_at(own.switch())
             .filter(|host| *host != here);
         for host in others.collect::<Vec<_>>() {
-            edge.tell(0, host, along(0), REPORT, report);
+            endpoint.send_message(0, host, along(0), REPORT, report);
         }
     }
 
-    fn message<E: Edge<Hermes>>(&mut self, _: HostId, report: Report, _: &mut E) {
+    fn message<E: Endpoint<Hermes>>(&mut self, _: HostId, report: Report, _: &mut E) {
         self.hear(report);
     }
 
-    fn timer<E: Edge<Hermes>>(&mut self, _: Option<&mut Connection>, _: Round, edge: &mut E) {
-        self.probe(edge);
+    fn timer<E: Endpoint<Hermes>>(
+        &mut self,
+        _: Option<&mut Connection>,
+        _: Round,
+        endpoint: &mut E,
+    ) {
+        self.probe(endpoint);
     }
 }
 
@@ -470,6 +479,6 @@ const REPORT: u32 = 64;
 fn is_slower(bytes: u64, config: Config) -> bool {
     let Decay { period, share } = config.decay;
     // at a rate it goes toward that times `period` over `share`
-    let time = u128::from(config.speed.time(bytes).as_ps()) * u128::from(share);
-    time < u128::from(period.as_ps()) * u128::from(config.rate)
+    let time = u128::from(config.line_rate.time(bytes).as_ps()) * u128::from(share);
+    time < u128::from(period.as_ps()) * u128::from(config.rate_threshold)
 }

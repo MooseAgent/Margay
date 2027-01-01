@@ -9,7 +9,7 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::Spray;
-use margay::model::presets::uet_htsim_65ea315::{self, DELAY, EVS, HEADER, MSS, SPRAYING};
+use margay::model::presets::uet_htsim_65ea315::{self, DELAY, EVS, HEADER_SIZE, MSS, SPRAYING};
 use margay::model::presets::{pfabric_2013, ue_1_1};
 use margay::model::uet::Nscc;
 use margay::model::workload::{Arrival, poisson};
@@ -20,7 +20,7 @@ use options::numbers;
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(800);
-const PACKET: u64 = (MSS + HEADER) as u64;
+const PACKET: u64 = (MSS + HEADER_SIZE) as u64;
 /// ports of a switch of the fat tree
 const K: u32 = 8;
 const HOSTS: u32 = K * K * K / 4;
@@ -31,10 +31,10 @@ const FAST: Speed = Speed::per_byte(Duration::from_ps(1));
 fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64), Box<dyn Error>> {
     let link = |speed, delay| Link::new(speed, delay);
     let hop = DELAY + SPEED.time(PACKET);
-    let base_rtt = (hop + DELAY + SPEED.time(HEADER.into())) * 6;
+    let base_rtt = (hop + DELAY + SPEED.time(HEADER_SIZE.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);
     let trimming = Trimming {
-        bytes: HEADER,
+        size: HEADER_SIZE,
         class: 0,
         newest: true,
         last_hop: true,
@@ -83,9 +83,14 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
         }
     }
     for (id, flow) in (0..).zip(flows) {
-        let Arrival { at, src, dst, size } = *flow;
+        let Arrival {
+            start,
+            src,
+            dst,
+            size,
+        } = *flow;
         let flow = Flow::new(HostId(dst), id, size);
-        network.start(at, HostId(src), flow)?;
+        network.start(start, HostId(src), flow)?;
     }
     let (inputs, _) = network.build()?;
     let (mut run, mut trace) = (Parallel::new(inputs, threads), Vec::new());
@@ -114,7 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let across = |per: u32, size| {
         let senders = if per == 1 { HOSTS } else { HOSTS / 2 };
         let flow = |src| Arrival {
-            at: Time::ZERO,
+            start: Time::ZERO,
             src,
             dst: (HOSTS / 2 + src / per) % HOSTS,
             size,

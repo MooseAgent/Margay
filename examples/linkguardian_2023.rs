@@ -123,7 +123,7 @@ impl<T: Transport<Header: Clone>> Run<T> {
 /// packets of 1,518 bytes, one every 124.56 ns: 98.78 Gb/s with preamble and gap
 const PACED: open_loop::Config = open_loop::Config {
     mss: 1_478,
-    header: 40,
+    header_size: 40,
     class: 1,
     spray: false,
 };
@@ -215,7 +215,7 @@ fn speed(options: &Options) -> Fallible<()> {
 
 const TCP: tcp::Config = tcp::Config {
     // with that of Ethernet
-    header: 58,
+    header_size: 58,
     min_rto: Duration::from_ms(1),
     recovery: Recovery::Rack,
     // half of the 6 MB of net.ipv4.tcp_rmem

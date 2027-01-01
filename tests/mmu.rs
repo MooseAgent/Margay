@@ -71,7 +71,7 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
     for class in classes.into_iter().chain([LOSSY]) {
         let host = OpenLoop::new(open_loop::Config {
             mss: PAYLOAD as u32,
-            header: 64,
+            header_size: 64,
             class,
             spray: false,
         });

@@ -21,7 +21,7 @@ const ROOMY: [Queue; 2] = [Queue::new(1 << 40); 2];
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -77,7 +77,7 @@ fn run_with(
             period: PERIOD,
             drain,
             voq_size: u64::MAX,
-            class: 0,
+            control_class: 0,
             matching: greedy,
         }),
     );
@@ -108,14 +108,14 @@ fn run_with(
     network.management_link(controller, ocs, LINK).unwrap();
     let at = |ns| Time::ZERO + Duration::from_ns(ns);
     let mut lost = |port, from, until| {
-        (network.link_down(at(from), port, at(until), WhileDown::Drop)).unwrap();
+        (network.tx_down(at(from), port, at(until), WhileDown::Drop)).unwrap();
     };
     match fault {
         Some(Fault::Rack(from, until)) => lost((controller, 0), from, until),
         Some(Fault::CircuitSwitch(from, until)) => lost((controller, racks), from, until),
         Some(Fault::Fiber(from, until)) => {
             let port = (plan[0].switch, plan[0].fiber.0);
-            network.cable_down(at(from), port, at(until)).unwrap();
+            network.link_down(at(from), port, at(until)).unwrap();
         }
         None => {}
     }
@@ -129,7 +129,7 @@ fn run_with(
         period: PERIOD,
         drain,
         voq_size: u64::MAX,
-        class: 0,
+        control_class: 0,
         matching: greedy,
     }));
     for (id, (from, to, packets)) in (0..).zip(flows) {

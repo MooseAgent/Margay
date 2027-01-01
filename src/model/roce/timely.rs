@@ -14,12 +14,12 @@ pub struct Config {
     pub gain: f64,
     /// beta
     pub decrease_factor: f64,
-    /// below `low` the rate grows whatever the gradient, above `high` it falls
-    pub t_low: Duration,
-    pub t_high: Duration,
+    /// below `low_rtt` the rate grows whatever the gradient, above `high_rtt` it falls
+    pub low_rtt: Duration,
+    pub high_rtt: Duration,
     /// D_minRTT: what a difference is measured against
     pub min_rtt: Duration,
-    /// delta, and what takes its place after `hyperactive` increases in a row
+    /// delta, and what takes its place after `hyper_after` increases in a row
     pub additive_increase: Rate,
     pub hyper_increase: Rate,
     pub hyper_after: u32,
@@ -43,7 +43,10 @@ impl Timely {
         check_rates(config.min_rate, config.line_rate);
         check_range("gain", config.gain, SHARE);
         check_range("decrease_factor", config.decrease_factor, SHARE);
-        assert!(config.t_low <= config.t_high, "t_low is above t_high");
+        assert!(
+            config.low_rtt <= config.high_rtt,
+            "low_rtt is above high_rtt"
+        );
         Timely {
             config,
             rate: config.line_rate,
@@ -73,8 +76,8 @@ impl CongestionControl for Timely {
             min_rate,
             gain,
             decrease_factor,
-            t_low,
-            t_high,
+            low_rtt,
+            high_rtt,
             min_rtt,
             additive_increase,
             hyper_increase,
@@ -84,10 +87,10 @@ impl CongestionControl for Timely {
         let ps = |time: Duration| time.as_ps() as f64;
         self.difference = (1.0 - gain) * self.difference + gain * (ps(ack.rtt) - ps(before));
         let gradient = self.difference / ps(min_rtt);
-        let factor = if ack.rtt < t_low || (ack.rtt <= t_high && gradient <= 0.0) {
+        let factor = if ack.rtt < low_rtt || (ack.rtt <= high_rtt && gradient <= 0.0) {
             None
-        } else if ack.rtt > t_high {
-            Some(1.0 - decrease_factor * (1.0 - ps(t_high) / ps(ack.rtt)))
+        } else if ack.rtt > high_rtt {
+            Some(1.0 - decrease_factor * (1.0 - ps(high_rtt) / ps(ack.rtt)))
         } else {
             Some((1.0 - decrease_factor * gradient).max(0.0))
         };

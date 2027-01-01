@@ -35,7 +35,7 @@ pub struct Config {
     pub request_threshold: u64,
     /// what a ToR has for another goes by priority: a byte goes one down for each of these that
     /// is not more than the bytes of its flow before it
-    pub demotion: &'static [u64],
+    pub demotion_thresholds: &'static [u64],
 }
 
 /// how AWGRs join ToRs
@@ -57,8 +57,8 @@ pub struct Phase {
     /// for lasers to tune
     pub guard: Duration,
     /// bytes of a packet, besides data and of data at most
-    pub header: u32,
-    pub payload: u32,
+    pub header_size: u32,
+    pub payload_size: u32,
 }
 
 impl Phase {
@@ -279,7 +279,7 @@ impl Negotiator {
         network.cut_through(0);
         // light has no buffer to wait in. a packet that comes as the one before it ends still
         // finds that there
-        let full = |phase: Phase| u64::from(phase.header + phase.payload);
+        let full = |phase: Phase| u64::from(phase.header_size + phase.payload_size);
         let down = [Queue::new(
             2 * full(config.scheduled).max(full(config.predefined)),
         )];
@@ -409,7 +409,7 @@ impl Negotiator {
         let Config {
             predefined,
             request_threshold,
-            demotion,
+            demotion_thresholds,
             ..
         } = self.config;
         for port in 0..self.config.uplinks {
@@ -417,9 +417,9 @@ impl Negotiator {
                 continue;
             };
             let backlog = &mut self.backlogs[to as usize];
-            let data = match predefined.payload {
+            let data = match predefined.payload_size {
                 0 => None,
-                payload => backlog.take(payload, demotion),
+                payload => backlog.take(payload, demotion_thresholds),
             };
             let header = Header {
                 request: backlog.bytes > request_threshold,
@@ -438,13 +438,14 @@ impl Negotiator {
     fn scheduled(&mut self, nic: &mut impl Nic<Negotiator>) {
         let Config {
             scheduled,
-            demotion,
+            demotion_thresholds,
             ..
         } = self.config;
         for port in 0..self.config.uplinks {
             let to = self.matches[port as usize];
             let backlog = to.map(|to| &mut self.backlogs[to as usize]);
-            let data = backlog.and_then(|backlog| backlog.take(scheduled.payload, demotion));
+            let data = backlog
+                .and_then(|backlog| backlog.take(scheduled.payload_size, demotion_thresholds));
             if let (Some(to), Some(data)) = (to, data) {
                 self.waiting -= u64::from(data.payload);
                 let header = Header {
@@ -470,7 +471,7 @@ impl Negotiator {
         let payload = header.data.map_or(0, |piece| piece.payload);
         nic.send(
             port,
-            Packet::new(dst, nic.address(port), phase.header + payload, header),
+            Packet::new(dst, nic.address(port), phase.header_size + payload, header),
         );
     }
 }
@@ -481,11 +482,11 @@ impl Transport for Negotiator {
     type Record = Completion;
 
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Negotiator>>(&mut self, flow: Flow, nic: &mut N) {
         let now = nic.now();
-        self.backlogs[flow.dst.0 as usize].add(&flow, now, self.config.demotion);
+        self.backlogs[flow.dst.0 as usize].add(&flow, now, self.config.demotion_thresholds);
         self.waiting += flow.size;
         self.act_after(now, nic);
     }

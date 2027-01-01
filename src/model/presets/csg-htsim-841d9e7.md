@@ -6,19 +6,19 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 | --- | --- | --- |
 | `QUEUE_PACKETS` | 15 packets | `DEFAULT_QUEUE_SIZE` in `main_ndp.cpp` |
 | `ndp(..).mss` | 9,000 bytes | `packet_size` in `main_ndp.cpp` |
-| `ndp(..).header` | 64 bytes | `ACKSIZE` in `cbrpacket.h`, the size of a packet without its payload |
+| `ndp(..).header_size` | 64 bytes | `ACKSIZE` in `cbrpacket.h`, the size of a packet without its payload |
 | `ndp(..).initial_window` | 15 packets | `cwnd` in `main_ndp.cpp` |
 | `ndp(..).pull_interval` | a packet's time over 0.99 | `main_ndp.cpp` makes its pull pacers with a rate of 0.99 of the link |
 | `ndp(..).class` | 1 | margay's: data in a class below headers and control, as htsim's queues serve headers first |
-| `EQDS_MSS` and `EQDS_HEADER` | 4,086 and 64 bytes | `packet_size` of 4,150 in `main_eqds.cpp`, less `_hdr_size` in `eqds.cpp` |
+| `EQDS_MSS` and `EQDS_HEADER_SIZE` | 4,086 and 64 bytes | `packet_size` of 4,150 in `main_eqds.cpp`, less `_hdr_size` in `eqds.cpp` |
 | `eqds(..)`, its `queue` and `window` | the caller's | `DEFAULT_QUEUE_SIZE` and `DEFAULT_CWND` in `main_eqds.cpp` are 35 and 50 packets |
-| `eqds(..).rccc`, `grant` | 4,096 bytes | `_credit_per_pull` in `eqds.cpp`, 8 units of 512 bytes |
-| `eqds(..).rccc`, `interval` | 99% of the time of 4,198 bytes | `EqdsPullPacer` there: a packet of 4,160 bytes and a gap of 38 |
+| `eqds(..).rccc`, `grant_size` | 4,096 bytes | `_credit_per_pull` in `eqds.cpp`, 8 units of 512 bytes |
+| `eqds(..).rccc`, `grant_interval` | 99% of the time of 4,198 bytes | `EqdsPullPacer` there: a packet of 4,160 bytes and a gap of 38 |
 | `eqds(..).rccc`, `eqds` | true | `EqdsPullPacer::doNextEvent`, `EqdsSrc::spendCredit` and `EqdsSink::handlePullTarget` there |
 | `EQDS_SPRAYING`, `EQDS_EVS` | `SkipOnce`, 64 | `nextEntropy`, `penalizePath` and `_max_penalty` there, `path_entropy_size` in `main_eqds.cpp` |
 | `eqds(..).ack_gen_trigger` | every fourth full packet | `_bytes_unacked_threshold` in `eqds.cpp`, 16,384 bytes, which counts headers too |
 | `eqds(..).rto` | 150 µs and 6 full queues | `_min_rto` in `main_eqds.cpp`. Its RTO does not grow |
-| `SWIFT.mss` and `.header` | 4,000 and 0 bytes | `packet_size` in `main_swift.cpp`. A packet has no more bytes than its payload |
+| `SWIFT.mss` and `.header_size` | 4,000 and 0 bytes | `packet_size` in `main_swift.cpp`. A packet has no more bytes than its payload |
 | `SWIFT.ack_size` | 40 bytes | `ACKSIZE` in `swiftpacket.h` |
 | `SWIFT.ack_every` | every packet | `SwiftSubflowSink::receivePacket` in `swift.cpp` |
 | `SWIFT.class` and `.ack_class` | one class | its queues are first in, first out |
@@ -30,7 +30,7 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 | `swift(..).base_target` | 20 µs, and one `hop_target` | `_base_delay` there. It adds its `_h` for each link, one more than switches |
 | `swift(..).hop_target` | 3,053,435 ps | `_h` there, `_base_delay` over 6.55 |
 | `swift(..).flow_scaling` | 100 µs from 0.1 to 100 packets | `_fs_range`, `_fs_min_cwnd` and `_fs_max_cwnd` there |
-| `TCP.mss` and `.header` | 1,460 and 40 bytes | margay's split of packets of 1,500 bytes, `DEFAULTDATASIZE` in `network.cpp`, and ACKs of 40, `ACKSIZE` in `tcppacket.h`. There a packet is all payload |
+| `TCP.mss` and `.header_size` | 1,460 and 40 bytes | margay's split of packets of 1,500 bytes, `DEFAULTDATASIZE` in `network.cpp`, and ACKs of 40, `ACKSIZE` in `tcppacket.h`. There a packet is all payload |
 | `TCP.initial_window` | 10 packets | `_cwnd` in `tcp.cpp`. Its slow start ends at 100 packets, margay's at the first loss |
 | `TCP.recovery` | NewReno | `TcpSrc::receivePacket` in `tcp.cpp` |
 | `TCP`, minimum RTO | 250 ms | there too. The first RTO is 3 s there, and the minimum in margay |

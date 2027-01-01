@@ -86,7 +86,7 @@ where
     let mut network = Network::with_program(1, Forwarding::new());
     let transport = OpenLoop::new(open_loop::Config {
         mss: 936,
-        header: 64,
+        header_size: 64,
         class: 0,
         spray: false,
     });
@@ -99,7 +99,7 @@ where
             if at == 0 {
                 let [from, until] = [2, 3].map(|us| Time::ZERO + Duration::from_us(us));
                 network
-                    .link_down(from, (host, 0), until, WhileDown::Hold)
+                    .tx_down(from, (host, 0), until, WhileDown::Hold)
                     .unwrap();
             }
         }

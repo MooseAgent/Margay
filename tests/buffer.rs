@@ -25,7 +25,7 @@ const PACKET: u64 = 1_000;
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -251,7 +251,7 @@ fn a_lossless_class_is_fifo_and_not_trimmed() {
     let queue = Queue::new(1 << 20);
     let trims = |class| Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class,
             newest: false,
             last_hop: false,

@@ -347,7 +347,7 @@ where
         match input {
             Input::Reconfigure { port, peer } => self.0.reconfigure(now, [(port, peer)], out),
             Input::Rotate => self.timer(now, Rotate, out),
-            Input::CableCut { port, until } => self.0.fiber_cut(now, port, until, out),
+            Input::LinkCut { port, until } => self.0.fiber_cut(now, port, until, out),
             _ => {}
         }
     }

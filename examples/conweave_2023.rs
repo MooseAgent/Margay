@@ -49,9 +49,15 @@ fn write_flows(options: &Options) -> Result<(), Fail> {
     );
     let flows = workload::poisson(seed, hosts, preset::ALI_STORAGE, offered, until);
     println!("{}", flows.len());
-    for Arrival { at, src, dst, size } in flows {
+    for Arrival {
+        start,
+        src,
+        dst,
+        size,
+    } in flows
+    {
         // that simulator needs time zero to be longer ago than `CONWEAVE.inactive`
-        let start = at.as_ps() as f64 / 1e12 + 1e-3;
+        let start = start.as_ps() as f64 / 1e12 + 1e-3;
         println!("{src} {dst} 3 100 {size} {start:.9}");
     }
     Ok(())
@@ -117,7 +123,7 @@ impl Fabric<'_> {
             None => preset::lossless(9 << 20),
         });
         // ECMP gives a flow the path that is its id modulo their number
-        if !S::PICKS_NEXT_HOPS {
+        if !S::SELECTS_NEXT_HOPS {
             network.multipath(Multipath::SourceRouting);
         }
         let line = Queue::new(u64::MAX);
@@ -126,7 +132,7 @@ impl Fabric<'_> {
         let link = match options.number("ns", 0)? {
             0 => LINK,
             _ => {
-                let bytes = u64::from(config.mss + config.header);
+                let bytes = u64::from(config.mss + config.header_size);
                 let ns = LINK.speed.time(bytes).as_ps() / 1_000;
                 let byte = Duration::from_ps((ns * 1_000 + bytes / 2) / bytes);
                 Link::new(Speed::per_byte(byte), LINK.delay)
@@ -197,7 +203,10 @@ impl Fabric<'_> {
                 4
             };
             // as that simulator has it: a full packet at each hop, and every byte on one link
-            let (mss, header) = (u64::from(self.config.mss), u64::from(self.config.header));
+            let (mss, header) = (
+                u64::from(self.config.mss),
+                u64::from(self.config.header_size),
+            );
             let hop = LINK.delay * 2 + LINK.speed.time(mss);
             let least = hop * links + LINK.speed.time(size + size.div_ceil(mss) * header);
             let ns = |time: Duration| time.as_ps() / 1_000;
@@ -250,7 +259,7 @@ fn fabric(file: &str, options: &Options) -> Result<(), Fail> {
                 sum(|counters| counters.rerouted),
                 sum(|counters| counters.held),
                 sum(|counters| counters.cleared),
-                sum(|counters| counters.timed_out)
+                sum(|counters| counters.timeouts)
             );
             let [median, high, most] =
                 [50.0, 99.0, 100.0].map(|percent| percentile(&mut flows, percent));

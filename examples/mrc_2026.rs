@@ -23,7 +23,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::Completion;
 use margay::model::paths::{EvSet, Spray, Spraying};
 use margay::model::presets::mrc_2026::{
-    self, EVS, FABRIC_LINK_DELAY, HEADER, HOST_LINK_DELAY, LATENCY, MSS, base_rtt, spraying,
+    self, EVS, FABRIC_LINK_DELAY, HEADER_SIZE, HOST_LINK_DELAY, LATENCY, MSS, base_rtt, spraying,
 };
 use margay::model::uet::{self, Nscc};
 use margay::model::{
@@ -112,7 +112,7 @@ fn watch(
         print!("{:.1} ms ", step as f64 * STEP.as_ps() as f64 / 1e9);
         for ((from, to), before) in flows.iter().zip(&mut before) {
             let bytes = uet(*to).rcvd_bytes(*from);
-            let payload = (bytes - *before) * u64::from(MSS) / u64::from(MSS + HEADER);
+            let payload = (bytes - *before) * u64::from(MSS) / u64::from(MSS + HEADER_SIZE);
             *before = bytes;
             print!(" {:6.1}", payload as f64 * 8_000.0 / STEP.as_ps() as f64);
         }
@@ -160,15 +160,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (mut network, fabric, flows) = pair(None, None, seed)?;
             let host = fabric.hosts[0];
             for port in 0..4 {
-                network.cable_down(at(2 + 2 * u64::from(port)), (host, port), at(12))?;
-                network.cable_down(at(16), (host, port), at(22))?;
+                network.link_down(at(2 + 2 * u64::from(port)), (host, port), at(12))?;
+                network.link_down(at(16), (host, port), at(22))?;
             }
             watch(network, 26, &flows)
         }
         "cables" => {
             let (mut network, fabric, flows) = pair(Some(16), None, seed)?;
             for (number, leaf) in (0..20).zip(fabric.leaves.iter().cycle()) {
-                network.cable_down(at(2 + u64::from(number)), (*leaf, number % 16), Time::MAX)?;
+                network.link_down(at(2 + u64::from(number)), (*leaf, number % 16), Time::MAX)?;
             }
             watch(network, 26, &flows)
         }

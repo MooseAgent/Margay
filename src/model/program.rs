@@ -124,11 +124,11 @@ pub trait Program<H>: Clone + Send {
 
     const EVENTS: Events = Events::ALL;
     /// `false`: every packet takes the port of `Asic::forward`. a transport that has
-    /// `Transport::SYMMETRIC_ROUTING` goes with no other program
-    const PICKS_NEXT_HOPS: bool = true;
+    /// `Transport::NEEDS_SYMMETRIC_ROUTES` goes with no other program
+    const SELECTS_NEXT_HOPS: bool = true;
     /// `false`: entropy values are nothing to it. `Multipath::SourceRouting`, which uses them
     /// up, goes with no other program
-    const FLOWS_BY_ENTROPY: bool = true;
+    const READS_ENTROPY: bool = true;
 
     /// a packet to forward, from port `from`
     #[inline(always)]
@@ -376,8 +376,8 @@ impl<H> Program<H> for () {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE;
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 }
 
 /// a switch that only forwards, where hosts send messages `M` to each other
@@ -399,6 +399,6 @@ impl<H, M: Clone + Hash + Send> Program<H> for Forwarding<M> {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE;
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 }

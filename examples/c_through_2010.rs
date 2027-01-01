@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         period: PERIOD,
         drain: DRAIN,
         voq_size,
-        class: 0,
+        control_class: 0,
         matching: in_turn,
     };
     let program = DemandAware::new(demand.clone());

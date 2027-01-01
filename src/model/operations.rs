@@ -378,7 +378,7 @@ impl<M> Application<M> for OperationGraph {
     type Input = ();
     type Record = OperationId;
 
-    const LINK_CHANGED: bool = false;
+    const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<OperationGraph, M>>(&mut self, (): (), host: &mut H) {
         assert!(self.run.waits.is_empty(), "a graph runs once");

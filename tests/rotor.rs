@@ -25,11 +25,11 @@ const EACH: u64 = QUOTA / HOSTS as u64;
 
 const CONFIG: Config = Config {
     mss: 1_436,
-    header: 64,
-    speed: LINK.speed,
+    header_size: 64,
+    line_rate: LINK.speed,
     guard: GUARD,
     indirect: true,
-    patience: Duration::from_us(5),
+    answer_delay: Duration::from_us(5),
     class: 1,
     control_class: 0,
 };

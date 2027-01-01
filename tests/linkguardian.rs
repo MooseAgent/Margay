@@ -42,7 +42,7 @@ impl Transport for Numbers {
     /// of what has come
     type Record = (u8, u64);
 
-    const FLOW_CLASSES: bool = true;
+    const USES_FLOW_CLASS: bool = true;
 
     fn start<N: Nic<Numbers>>(&mut self, flow: Flow, nic: &mut N) {
         self.timer((flow, 0), nic);

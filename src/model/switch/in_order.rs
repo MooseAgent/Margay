@@ -82,10 +82,10 @@ impl<H, S: Program<H>> Switch<H, S> {
                     continue;
                 };
                 let port = delivery.from.0;
-                if let Frame::Control(Control::LinkSpeed { eight_bytes }) = delivery.message
+                if let Frame::Control(Control::LinkSpeed { per_8_bytes }) = delivery.message
                     && let Some(at) = data_plane.hardware.ports.get_mut(port as usize)
                 {
-                    at.set_inbound_speed(eight_bytes);
+                    at.set_inbound_speed(per_8_bytes);
                     cuts.at_speed(now, at, port);
                     continue;
                 }
@@ -98,7 +98,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                     out.bodies.take(headers);
                     // a copy for it, so that no other packet has to be in memory
                     let packet = *packet;
-                    let loss = move || Loss::of(&packet, LossReason::CableCut, Some(port));
+                    let loss = move || Loss::of(&packet, LossReason::LinkCut, Some(port));
                     out.record(now, 0, move || Record::Loss(loss()));
                     continue;
                 }
@@ -163,7 +163,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         match input {
             Input::Program(input) => data_plane.input(now, input, run),
             Input::Reroute(routes) => data_plane.hardware.routes = routes,
-            Input::CableCut { port, until } => {
+            Input::LinkCut { port, until } => {
                 if others.is_none() || !sends(port) {
                     let at = &data_plane.hardware.ports[port as usize];
                     cuts.begin(now, at, port, until);
@@ -172,7 +172,7 @@ impl<H, S: Program<H>> Switch<H, S> {
                     data_plane.hardware.begin_cut(now, port, until);
                 }
             }
-            Input::LinkLoss { port, until, loss } => {
+            Input::TxLoss { port, until, loss } => {
                 data_plane.hardware.begin_link_loss(port, until, loss);
             }
             Input::SwitchLoss { port, until, loss } => {

@@ -16,7 +16,7 @@ pub const SOURCE: Source = Source {
 
 /// payload and header bytes of a full packet: 4,150 in all
 pub const MSS: u32 = 4_086;
-pub const HEADER: u32 = 64;
+pub const HEADER_SIZE: u32 = 64;
 /// entropy values of a flow
 pub const EVS: u16 = 64;
 /// `UecMpMixed`, its default
@@ -41,7 +41,7 @@ pub const fn rto(queue: u64, speed: Speed) -> Duration {
 /// with the payload of a packet and not with its whole size, that quick adapt keeps its
 /// delay threshold with trimming, and that an ACK needs no valid RTT
 pub const fn nscc(speed: Speed, base_rtt: Duration, trimming: bool) -> nscc::Config {
-    let standard = ue_1_1::nscc(speed, base_rtt, MSS + HEADER, trimming);
+    let standard = ue_1_1::nscc(speed, base_rtt, MSS + HEADER_SIZE, trimming);
     let payload = ue_1_1::nscc(speed, base_rtt, MSS, trimming);
     nscc::Config {
         fi: payload.fi,
@@ -63,10 +63,10 @@ pub const REPS: Spraying = Spraying::Reps {
 pub const fn rccc(speed: Speed, base_rtt: Duration) -> rccc::Config {
     let unit = speed.time(256).as_ps() * 100 / ue_1_1::CREDIT_RATE;
     rccc::Config {
-        grant: 16_384,
-        interval: Duration::from_ps(16_384 / 256 * unit),
-        share: true,
-        ..ue_1_1::rccc(speed, base_rtt, MSS + HEADER)
+        grant_size: 16_384,
+        grant_interval: Duration::from_ps(16_384 / 256 * unit),
+        splits_demand: true,
+        ..ue_1_1::rccc(speed, base_rtt, MSS + HEADER_SIZE)
     }
 }
 
@@ -74,13 +74,13 @@ pub const fn rccc(speed: Speed, base_rtt: Duration) -> rccc::Config {
 pub const fn uet(speed: Speed, queue: u64) -> Config {
     Config {
         mss: MSS,
-        header: HEADER,
+        header_size: HEADER_SIZE,
         class: 1,
         rtx_class: 1,
         rccc: None,
         start_psn: 0,
         // the sink counts whole packets against 16,384 bytes: every fourth full packet
-        ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * HEADER,
+        ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * HEADER_SIZE,
         ack_gen_min_pkt_add: 0,
         rto: rto(queue, speed),
         rto_doublings: 0,

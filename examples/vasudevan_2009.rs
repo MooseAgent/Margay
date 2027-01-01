@@ -105,8 +105,8 @@ fn run(
     seed: u64,
 ) -> Result<f64, Box<dyn Error>> {
     let config = tcp(min_rto);
-    let packet = u64::from(config.mss + config.header);
-    let ack = u64::from(config.header);
+    let packet = u64::from(config.mss + config.header_size);
+    let ack = u64::from(config.header_size);
     // what is left of the RTT after a segment and its ACK have crossed two links each
     let delays = BASE_RTT - SPEED.time(2 * packet + 2 * ack);
     let link = Link::new(SPEED, Duration::from_ps(delays.as_ps() / 4));

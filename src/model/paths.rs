@@ -27,78 +27,89 @@ pub trait PathSelection: Clone + Send {
     type Message: Copy + Eq + Hash + Debug + Send;
     type Timer: Copy + Eq + Hash + Debug + Send;
 
-    /// `false`: there is no `begin`, as with `Transport::BEGINS`
-    const BEGINS: bool = true;
+    /// `false`: there is no `init`, as with `Transport::HANDLES_INIT`
+    const HANDLES_INIT: bool = true;
     /// false: a connection keeps its first path whatever becomes of its packets, so a transport
     /// need not ask or tell
-    const CHOOSES: bool = true;
+    const CHANGES_PATHS: bool = true;
 
     /// a run begins, before the first flow
-    fn begin<E: Edge<Self>>(&mut self, _edge: &mut E) {}
+    fn init<E: Endpoint<Self>>(&mut self, _endpoint: &mut E) {}
 
     /// a connection begins
-    fn connect<E: Edge<Self>>(&mut self, route: Route, edge: &mut E) -> Self::Connection;
+    fn connect<E: Endpoint<Self>>(&mut self, route: Route, endpoint: &mut E) -> Self::Connection;
 
     /// the path of the next packet. none: no path will do. with Ultra Ethernet the packet then waits
     /// until there is feedback, an answer to a probe, a message or a timer, and with TCP it takes
     /// the path of the one before
-    fn next<E: Edge<Self>>(
+    fn next<E: Endpoint<Self>>(
         &mut self,
         connection: &mut Self::Connection,
         packet: Outgoing,
-        edge: &mut E,
+        endpoint: &mut E,
     ) -> Option<Path>;
 
     /// what has become of a packet
-    fn feedback<E: Edge<Self>>(
+    fn feedback<E: Endpoint<Self>>(
         &mut self,
         _connection: &mut Self::Connection,
         _feedback: Feedback,
-        _edge: &mut E,
+        _endpoint: &mut E,
     ) {
     }
 
     /// a window of data is acknowledged, about an RTT after it left: `acked` bytes, `marked` of
     /// them with ECN-CE. of TCP with DCTCP
-    fn round<E: Edge<Self>>(
+    fn round<E: Endpoint<Self>>(
         &mut self,
         _connection: &mut Self::Connection,
         (_marked, _acked): (u64, u64),
-        _edge: &mut E,
+        _endpoint: &mut E,
     ) {
     }
 
     /// an RTO has expired
-    fn timeout<E: Edge<Self>>(&mut self, _connection: &mut Self::Connection, _edge: &mut E) {}
+    fn timeout<E: Endpoint<Self>>(
+        &mut self,
+        _connection: &mut Self::Connection,
+        _endpoint: &mut E,
+    ) {
+    }
 
     /// a connection has ended
-    fn close<E: Edge<Self>>(&mut self, _connection: Self::Connection, _edge: &mut E) {}
+    fn close<E: Endpoint<Self>>(&mut self, _connection: Self::Connection, _endpoint: &mut E) {}
 
     /// the entropy value of an ACK that is about to leave this host. of TCP: with Ultra Ethernet
     /// what answers a packet takes that of the packet
-    fn reply<E: Edge<Self>>(&mut self, reply: Reply, _edge: &mut E) -> u32 {
+    fn reply<E: Endpoint<Self>>(&mut self, reply: Reply, _endpoint: &mut E) -> u32 {
         reply.entropy
     }
 
-    /// the answer to a probe has come. with the connection for which `Edge::probe` was called, if
+    /// the answer to a probe has come. with the connection for which `Endpoint::probe` was called, if
     /// it was for one that still sends
-    fn probed<E: Edge<Self>>(
+    fn probed<E: Endpoint<Self>>(
         &mut self,
         _connection: Option<&mut Self::Connection>,
         _probed: Probed,
-        _edge: &mut E,
+        _endpoint: &mut E,
     ) {
     }
 
     /// from the one at host `from`
-    fn message<E: Edge<Self>>(&mut self, _from: HostId, _message: Self::Message, _edge: &mut E) {}
+    fn message<E: Endpoint<Self>>(
+        &mut self,
+        _from: HostId,
+        _message: Self::Message,
+        _endpoint: &mut E,
+    ) {
+    }
 
-    /// with the connection for which `Edge::timer` was called, if it was for one that still sends
-    fn timer<E: Edge<Self>>(
+    /// with the connection for which `Endpoint::timer` was called, if it was for one that still sends
+    fn timer<E: Endpoint<Self>>(
         &mut self,
         _connection: Option<&mut Self::Connection>,
         _timer: Self::Timer,
-        _edge: &mut E,
+        _endpoint: &mut E,
     ) {
     }
 }
@@ -110,14 +121,14 @@ impl PathSelection for () {
     type Message = Infallible;
     type Timer = Infallible;
 
-    const CHOOSES: bool = false;
-    const BEGINS: bool = false;
+    const CHANGES_PATHS: bool = false;
+    const HANDLES_INIT: bool = false;
 
-    fn connect<E: Edge<()>>(&mut self, route: Route, _: &mut E) -> u32 {
+    fn connect<E: Endpoint<()>>(&mut self, route: Route, _: &mut E) -> u32 {
         route.flow
     }
 
-    fn next<E: Edge<()>>(&mut self, flow: &mut u32, _: Outgoing, _: &mut E) -> Option<Path> {
+    fn next<E: Endpoint<()>>(&mut self, flow: &mut u32, _: Outgoing, _: &mut E) -> Option<Path> {
         Some(Path {
             index: 0,
             entropy: *flow,
@@ -125,9 +136,9 @@ impl PathSelection for () {
     }
 }
 
-/// the edge of the network, as a path selection sees it: its host. a port number the host does
+/// the end of the paths, as a path selection sees it: its host. a port number the host does
 /// not have panics
-pub trait Edge<P: PathSelection> {
+pub trait Endpoint<P: PathSelection> {
     fn now(&self) -> Time;
     fn host(&self) -> HostId;
     fn directory(&self) -> &Directory;
@@ -139,7 +150,7 @@ pub trait Edge<P: PathSelection> {
     fn probe(&mut self, port: u32, to: HostId, path: Path) -> Time;
     /// sends `message` to `to` from `port` in a packet of `bytes`, in the class of ACKs. it can
     /// get lost
-    fn tell(&mut self, port: u32, to: HostId, path: Path, bytes: u32, message: P::Message);
+    fn send_message(&mut self, port: u32, to: HostId, path: Path, bytes: u32, message: P::Message);
     fn timer(&mut self, delay: Duration, timer: P::Timer);
 }
 
@@ -232,7 +243,7 @@ pub struct Probed {
     pub port: u32,
     /// `Path::index`
     pub path: u16,
-    /// when the probe left, to the nanosecond: the same as `Edge::probe` returned
+    /// when the probe left, to the nanosecond: the same as `Endpoint::probe` returned
     pub sent: Time,
     /// it arrived with ECN-CE
     pub marked: bool,

@@ -68,7 +68,7 @@ fn rotors(tors: u32, rotors: u32, seed: u64, config: Config<Bytes>) -> Rotors {
     }
     let open_loop = open_loop::Config {
         mss: PACKET - 64,
-        header: 64,
+        header_size: 64,
         class: 0,
         spray: true,
     };
@@ -378,7 +378,7 @@ fn between_two(
         }
         let transport = OpenLoop::new(open_loop::Config {
             mss: PACKET - 64,
-            header: 64,
+            header_size: 64,
             class: 0,
             spray: false,
         });

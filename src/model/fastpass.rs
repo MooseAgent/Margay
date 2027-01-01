@@ -28,7 +28,7 @@ pub struct Config {
     /// payload bytes of a full packet
     pub mss: u32,
     /// header bytes of a data packet, and all of an ACK, a request and an allocation
-    pub header: u32,
+    pub header_size: u32,
     /// for a full packet
     pub timeslot: Duration,
     /// an epoch: as many timeslots are allocated at a time, `TIMESLOTS` at most
@@ -182,8 +182,8 @@ impl Fastpass {
     }
 
     fn new(config: Config, role: Role) -> Fastpass {
-        check_sizes(config.mss, config.header);
-        check_control(config.header);
+        check_sizes(config.mss, config.header_size);
+        check_control(config.header_size);
         let batch = config.batch as usize;
         assert!((1..=TIMESLOTS).contains(&batch), "a batch of {batch}");
         Fastpass {
@@ -209,7 +209,12 @@ impl Fastpass {
         let packet = Packet {
             entropy: self.sent,
             class: if payload > 0 { self.config.class } else { 0 },
-            ..Packet::new(dst, nic.address(0), payload + self.config.header, header)
+            ..Packet::new(
+                dst,
+                nic.address(0),
+                payload + self.config.header_size,
+                header,
+            )
         };
         nic.send(0, packet);
     }
@@ -274,7 +279,7 @@ impl Transport for Fastpass {
     type Timer = Timer;
     type Record = Completion;
 
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Fastpass>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);

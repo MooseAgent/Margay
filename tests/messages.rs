@@ -19,7 +19,7 @@ const LINK: Link = ethernet(800, Duration::from_ns(10));
 const LATENCY: Duration = Duration::from_ns(250);
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: 936,
-    header: 64,
+    header_size: 64,
     class: 0,
     spray: true,
 };
@@ -215,7 +215,7 @@ fn a_message_waits_and_is_lost_as_any_packet() {
     // the third finds the cable between switches 1 and 2 cut
     network.start(at(10_000), HostId(0), tell(2, 100)).unwrap();
     let cable = (SWITCHES[1], 1);
-    (network.link_down(at(10_000), cable, at(20_000), WhileDown::Drop)).unwrap();
+    (network.tx_down(at(10_000), cable, at(20_000), WhileDown::Drop)).unwrap();
     let (trace, lost) = run(network);
     let first = hop(9_000).times(4) - LATENCY;
     // right behind the first all the way: preamble and gap are 20 bytes

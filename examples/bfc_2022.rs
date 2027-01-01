@@ -22,7 +22,9 @@ use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::bfc_2022::{self, BASE_RTT, BUFFER, FABRIC, LINK, queues};
 use margay::model::presets::bfc_ns3_nsdi2022_2d3a229::{BFC, ROCE};
 use margay::model::presets::hpcc_2019;
-use margay::model::presets::ns3_datacenter_4dd55d8::{HEADER, TELEMETRY, TELEMETRY_ACK_SIZE};
+use margay::model::presets::ns3_datacenter_4dd55d8::{
+    HEADER_SIZE, TELEMETRY_ACK_SIZE, TELEMETRY_SIZE,
+};
 use margay::model::program::{Program, bfc::Bfc, telemetry::Telemetry};
 use margay::model::roce::{self, Config, hpcc};
 use margay::model::roce::{CongestionControl, FixedRate};
@@ -35,7 +37,7 @@ use std::error::Error;
 type Fail = Box<dyn Error>;
 
 /// bytes of a full packet
-const PACKET: u32 = ROCE.mss + ROCE.header;
+const PACKET: u32 = ROCE.mss + ROCE.header_size;
 
 /// flow sizes in steps: a size, and the share of flows up to it
 struct Sizes(Vec<(u64, f64)>);
@@ -190,7 +192,7 @@ impl Scenario {
             acknowledged,
             lost,
             peak: nodes.switches.iter().filter_map(peak).max().unwrap_or(0),
-            header: config.header,
+            header: config.header_size,
             ack: config.ack_size,
         })
     }
@@ -205,7 +207,12 @@ impl Scenario {
                     max_stage: 5,
                     ..hpcc_2019::hpcc(line, BASE_RTT)
                 });
-                let config = hpcc_2019::roce(HEADER + TELEMETRY, TELEMETRY_ACK_SIZE, true, false);
+                let config = hpcc_2019::roce(
+                    HEADER_SIZE + TELEMETRY_SIZE,
+                    TELEMETRY_ACK_SIZE,
+                    true,
+                    false,
+                );
                 let pfc = Buffer {
                     size: BUFFER.size,
                     ..hpcc_2019::buffer(100)

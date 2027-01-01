@@ -17,14 +17,14 @@ const LINK: Link = ethernet(10, Duration::from_us(1));
 fn config(cutoffs: &[u64], scheduled: u8) -> Config {
     Config {
         mss: MSS,
-        header: HEADER,
+        header_size: HEADER,
         control_size: 64,
-        unscheduled: 10 * u64::from(MSS),
+        unscheduled_bytes: 10 * u64::from(MSS),
         rtt_bytes: 10 * u64::from(MSS),
         cutoffs: Arc::from(cutoffs),
         by_bytes_left: false,
         scheduled_classes: scheduled,
-        resend: Some(Duration::from_us(200)),
+        resend_timeout: Some(Duration::from_us(200)),
     }
 }
 
@@ -97,7 +97,7 @@ fn a_message_alone_goes_at_the_rate_of_its_link() {
 fn the_first_grant_comes_after_a_round_trip() {
     let packet = u64::from(MSS);
     let config = Config {
-        unscheduled: packet,
+        unscheduled_bytes: packet,
         ..config(&[], 1)
     };
     let done = run((&config, LINK, 2), &[(Time::ZERO, 0, 1, 200 * packet)]);
@@ -110,7 +110,7 @@ fn the_first_grant_comes_after_a_round_trip() {
 #[test]
 fn grants_are_for_whole_packets() {
     let config = Config {
-        unscheduled: 10 * u64::from(MSS) + 700,
+        unscheduled_bytes: 10 * u64::from(MSS) + 700,
         rtt_bytes: 10 * u64::from(MSS) + 700,
         ..config(&[], 1)
     };

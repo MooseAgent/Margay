@@ -9,7 +9,7 @@ use crate::model::routes::{Multipath, Routes, Table, TableBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// which cables and circuits there are at some time, for `Network::routes`. by default all cables
+/// which links and circuits there are at some time, for `Network::routes`. by default all links
 /// are up, and the circuits are those connected before the run
 #[derive(Clone, Default, Debug)]
 pub struct LinkState {
@@ -19,13 +19,13 @@ pub struct LinkState {
 }
 
 impl LinkState {
-    /// the cable at `port` is down
-    pub fn cable_down(mut self, port: impl Into<PortId>) -> LinkState {
+    /// the link at `port` is down
+    pub fn link_down(mut self, port: impl Into<PortId>) -> LinkState {
         self.down.push(port.into());
         self
     }
 
-    /// every cable at `switch` is
+    /// every link at `switch` is
     pub fn switch_down(mut self, switch: SwitchId) -> LinkState {
         self.switches_down.push(switch);
         self

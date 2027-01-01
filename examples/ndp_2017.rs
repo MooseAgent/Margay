@@ -23,7 +23,7 @@ fn link(gbps: u64) -> Link {
 /// `packets` of data that may be trimmed, twice that of headers
 fn switch(packets: u64) -> [Queue; 2] {
     let trimming = Some(Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: true,
         last_hop: false,
@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (id, flow) in flows.iter().enumerate() {
         let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
         let (id, size) = (id as u32, flow.size);
-        network.start(flow.at, src, Flow::new(dst, id, size))?;
+        network.start(flow.start, src, Flow::new(dst, id, size))?;
     }
 
     let (inputs, _) = network.build()?;

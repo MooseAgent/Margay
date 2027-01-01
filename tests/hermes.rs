@@ -207,8 +207,15 @@ fn a_pair_keeps_off_the_path_that_loses_its_packets() {
 fn flows_find_the_path_that_is_left() {
     let mut all = 0;
     for seed in 0..5 {
-        let probes = None;
-        let mut fabric = fabric(2, seed, Config { probes, ..config() });
+        let probe_interval = None;
+        let mut fabric = fabric(
+            2,
+            seed,
+            Config {
+                probe_interval,
+                ..config()
+            },
+        );
         let hole = hole(&fabric.leaves, u32::MAX, 0);
         for spine in &fabric.spines[1..] {
             (fabric
@@ -236,8 +243,15 @@ fn flows_find_the_path_that_is_left() {
 /// one path loses all ACKs of a rack. that of the segment that comes again takes another
 #[test]
 fn an_ack_leaves_the_path_of_one_that_got_lost() {
-    let probes = None;
-    let mut fabric = fabric(2, 1, Config { probes, ..config() });
+    let probe_interval = None;
+    let mut fabric = fabric(
+        2,
+        1,
+        Config {
+            probe_interval,
+            ..config()
+        },
+    );
     let acks = PacketLoss {
         packets: Match {
             src: Some(fabric.leaves[1]),
@@ -298,7 +312,7 @@ fn a_flow_leaves_a_congested_path() {
         let mut fabric = fabric(2, seed, config());
         for spine in &fabric.spines[1..] {
             let (at, port) = (Time::ZERO + Duration::from_ms(1), PortId::Switch(*spine, 1));
-            (fabric.network.cable_speed(at, port, Speed::gbps(1))).unwrap();
+            (fabric.network.link_speed(at, port, Speed::gbps(1))).unwrap();
         }
         let (src, dst) = (fabric.hosts[0][0], fabric.hosts[1][0]);
         let flow = Flow::new(dst, 0, 20_000_000);

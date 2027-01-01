@@ -415,7 +415,7 @@ fn main() -> Result<(), Fail> {
         // no scheme loses packets, and none has to look for losses
         None | Some("sird") => {
             let config = sird::Config {
-                resend: None,
+                resend_timeout: None,
                 ..SIRD
             };
             let setup = (fabric, sources(), &window);
@@ -429,9 +429,9 @@ fn main() -> Result<(), Fail> {
             let mut config = homa::Config {
                 // that simulator counts the payload of what goes without a grant, and the bytes on
                 // the wire of what it grants
-                unscheduled: options.number("unscheduled", BDP)?,
+                unscheduled_bytes: options.number("unscheduled", BDP)?,
                 rtt_bytes: BDP * 1_442 / 1_538,
-                resend: None,
+                resend_timeout: None,
                 ..homa_2018::homa(scheduled)
             };
             config.balance(&sample, 8 - scheduled);
@@ -446,13 +446,13 @@ fn main() -> Result<(), Fail> {
             let slot = FABRIC.host_link.speed.time(1_500);
             let bdp = slot * u64::from(PACKETS);
             let config = dcpim::Config {
-                round: Duration::from_ns(7_020 * 13 / 10),
-                short: PACKETS,
-                window: PACKETS,
-                pause: bdp + slot * 7,
-                resend: bdp,
-                grace: Duration::from_ns(3_510) + slot * 4,
-                classes: &[PACKETS],
+                round_time: Duration::from_ns(7_020 * 13 / 10),
+                short_flow_packets: PACKETS,
+                token_window: PACKETS,
+                window_timeout: bdp + slot * 7,
+                resend_timeout: bdp,
+                token_expiry: Duration::from_ns(3_510) + slot * 4,
+                cutoffs: &[PACKETS],
                 ..dcpim_2022::DCPIM
             };
             fabric.switch_queues = &none[..3];

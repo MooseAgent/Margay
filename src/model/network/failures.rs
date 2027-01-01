@@ -12,14 +12,14 @@ use crate::model::port::{Outage, Speed, WhileDown};
 use crate::model::program::Program;
 use crate::model::{Device, Input};
 
-/// of the cable at a port, or of the link that it sends on
+/// of both directions of a link, of what a port sends, or of a switch
 #[derive(Clone, Copy)]
 enum Failure {
-    CableDown { until: Time },
-    LinkLoss { until: Time, loss: PacketLoss },
+    LinkDown { until: Time },
+    TxLoss { until: Time, loss: PacketLoss },
     SwitchLoss { until: Time, loss: PacketLoss },
-    LinkDown { until: Time, packets: WhileDown },
-    CableSpeed(Speed),
+    TxDown { until: Time, packets: WhileDown },
+    LinkSpeed(Speed),
 }
 
 /// in the order given: when, and at which port
@@ -37,25 +37,25 @@ pub(super) struct Cables {
 pub type NodeInputs<I, J> = Vec<(Time, NodeId, Input<I, J>)>;
 
 impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T, A, S> {
-    /// how long a port takes to notice that its cable is cut. until then it sends on, and that is
+    /// how long a port takes to notice that its link is down. until then it sends on, and that is
     /// lost. none unless this says so
     pub fn detection_time(&mut self, time: Duration) {
         self.detection_time = time;
     }
 
-    /// at `time` the cable at `port` is cut, and what is on it is lost. its ports notice after
-    /// `detection_time`: what waits there is lost, and hosts and programs hear of it. the cable is
+    /// at `time` the link at `port` is cut in both directions, and what is on it is lost. its ports notice after
+    /// `detection_time`: what waits there is lost, and hosts and programs hear of it. the link is
     /// whole again at `until`, or once every other cut of it has ended too
-    pub fn cable_down(
+    pub fn link_down(
         &mut self,
         time: Time,
         port: impl Into<PortId>,
         until: Time,
     ) -> Result<(), NetworkError> {
-        self.fail(time, port.into(), Failure::CableDown { until })
+        self.fail(time, port.into(), Failure::LinkDown { until })
     }
 
-    /// every cable at `switch` is cut, as by a switch that fails. other switches find no
+    /// every link at `switch` is cut, as by a switch that fails. other switches find no
     /// way around unless `reroute` shows them one
     pub fn switch_down(
         &mut self,
@@ -63,12 +63,12 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         switch: SwitchId,
         until: Time,
     ) -> Result<(), NetworkError> {
-        (0..self.ports(switch)?).try_for_each(|port| self.cable_down(time, (switch, port), until))
+        (0..self.ports(switch)?).try_for_each(|port| self.link_down(time, (switch, port), until))
     }
 
     /// from `time` to `until` packets that `port` begins to send are lost, all or those that
     /// `loss` picks. no device notices: a gray failure
-    pub fn link_loss(
+    pub fn tx_loss(
         &mut self,
         time: Time,
         port: impl Into<PortId>,
@@ -76,7 +76,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         loss: impl Into<PacketLoss>,
     ) -> Result<(), NetworkError> {
         let loss = loss.into();
-        self.fail(time, port.into(), Failure::LinkLoss { until, loss })
+        self.fail(time, port.into(), Failure::TxLoss { until, loss })
     }
 
     /// the same for packets inside of `switch`, on their way from any port to the queues of
@@ -94,10 +94,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         ports.try_for_each(|port| self.fail(time, PortId::Switch(switch, port), failure))
     }
 
-    /// from `time` on the cable at `port` goes on at `speed` in both directions, as with fewer lanes. a
+    /// from `time` on the link at `port` goes on at `speed` in both directions, as with fewer lanes. a
     /// packet that is leaving goes on as it began. it cannot be faster than it was made, and a
     /// fiber to an optical circuit switch keeps its speed
-    pub fn cable_speed(
+    pub fn link_speed(
         &mut self,
         time: Time,
         port: impl Into<PortId>,
@@ -106,21 +106,21 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let port = port.into();
         self.locate(port)?;
         match self.far_end(port) {
-            (CableEnd::Ocs(..), _) => Err(NetworkError::CableSpeed(port)),
-            _ => self.fail(time, port, Failure::CableSpeed(speed)),
+            (CableEnd::Ocs(..), _) => Err(NetworkError::LinkSpeed(port)),
+            _ => self.fail(time, port, Failure::LinkSpeed(speed)),
         }
     }
 
-    /// at `time` the link is down for what `port` sends, until `until`, or up if that is not
-    /// after `time`. takes the place of what this said before, and leaves a cable cut that is
-    pub fn link_down(
+    /// from `time` to `until` `port` sends nothing, and still receives. its link is up again if that is not
+    /// after `time`. takes the place of what this said before, and leaves a link cut that is
+    pub fn tx_down(
         &mut self,
         time: Time,
         port: impl Into<PortId>,
         until: Time,
         packets: WhileDown,
     ) -> Result<(), NetworkError> {
-        self.fail(time, port.into(), Failure::LinkDown { until, packets })
+        self.fail(time, port.into(), Failure::TxDown { until, packets })
     }
 
     fn fail(&mut self, time: Time, port: PortId, failure: Failure) -> Result<(), NetworkError> {
@@ -156,13 +156,13 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
 /// each says what the function of `Network` with its name does, in inputs for a run that has not
 /// come to `time`
 impl NodeMap {
-    pub fn cable_down<I, J>(
+    pub fn link_down<I, J>(
         &self,
         time: Time,
         port: impl Into<PortId>,
         until: Time,
     ) -> Result<NodeInputs<I, J>, NetworkError> {
-        self.inputs(time, port.into(), Failure::CableDown { until })
+        self.inputs(time, port.into(), Failure::LinkDown { until })
     }
 
     pub fn switch_down<I, J>(
@@ -171,10 +171,10 @@ impl NodeMap {
         switch: SwitchId,
         until: Time,
     ) -> Result<NodeInputs<I, J>, NetworkError> {
-        self.at_all_ports(switch, |port| self.cable_down(time, port, until))
+        self.at_all_ports(switch, |port| self.link_down(time, port, until))
     }
 
-    pub fn link_loss<I, J>(
+    pub fn tx_loss<I, J>(
         &self,
         time: Time,
         port: impl Into<PortId>,
@@ -182,7 +182,7 @@ impl NodeMap {
         loss: impl Into<PacketLoss>,
     ) -> Result<NodeInputs<I, J>, NetworkError> {
         let loss = loss.into();
-        self.inputs(time, port.into(), Failure::LinkLoss { until, loss })
+        self.inputs(time, port.into(), Failure::TxLoss { until, loss })
     }
 
     pub fn switch_loss<I, J>(
@@ -197,23 +197,23 @@ impl NodeMap {
         self.at_all_ports(switch, |port| self.inputs(time, port, failure))
     }
 
-    pub fn cable_speed<I, J>(
+    pub fn link_speed<I, J>(
         &self,
         time: Time,
         port: impl Into<PortId>,
         speed: Speed,
     ) -> Result<NodeInputs<I, J>, NetworkError> {
-        self.inputs(time, port.into(), Failure::CableSpeed(speed))
+        self.inputs(time, port.into(), Failure::LinkSpeed(speed))
     }
 
-    pub fn link_down<I, J>(
+    pub fn tx_down<I, J>(
         &self,
         time: Time,
         port: impl Into<PortId>,
         until: Time,
         packets: WhileDown,
     ) -> Result<NodeInputs<I, J>, NetworkError> {
-        self.inputs(time, port.into(), Failure::LinkDown { until, packets })
+        self.inputs(time, port.into(), Failure::TxDown { until, packets })
     }
 
     fn at_all_ports<I, J>(
@@ -241,12 +241,12 @@ impl NodeMap {
         let [near, far] = self.cables.ends(port)?;
         let (node, port) = near;
         Ok(match failure {
-            Failure::CableDown { until } => {
-                let cut = |(node, port)| (time, node, Input::CableCut { port, until });
+            Failure::LinkDown { until } => {
+                let cut = |(node, port)| (time, node, Input::LinkCut { port, until });
                 let mut inputs = vec![cut(near), cut(far)];
                 let noticed = time.checked_add(self.cables.detection_time);
                 if let Some(noticed) = noticed.filter(|noticed| *noticed < until) {
-                    let outage = Outage::CableCut { until };
+                    let outage = Outage::LinkCut { until };
                     // an optical circuit switch looks at no light
                     let ends = [near, far]
                         .into_iter()
@@ -257,17 +257,17 @@ impl NodeMap {
                 }
                 inputs
             }
-            Failure::LinkLoss { until, loss } => {
-                vec![(time, node, Input::LinkLoss { port, until, loss })]
+            Failure::TxLoss { until, loss } => {
+                vec![(time, node, Input::TxLoss { port, until, loss })]
             }
             Failure::SwitchLoss { until, loss } => {
                 vec![(time, node, Input::SwitchLoss { port, until, loss })]
             }
-            Failure::LinkDown { until, packets } => {
+            Failure::TxDown { until, packets } => {
                 let outage = Outage::Disabled { until, packets };
                 vec![(time, node, Input::LinkDown { port, outage })]
             }
-            Failure::CableSpeed(speed) => {
+            Failure::LinkSpeed(speed) => {
                 let slower = |(node, port)| (time, node, Input::LinkSpeed { port, speed });
                 vec![slower(near), slower(far)]
             }
@@ -318,8 +318,8 @@ impl Failures {
                 inputs
                     .event(time, node, input)
                     .map_err(|error| match failure {
-                        Failure::CableSpeed(_) if error == InputError::Refused(node) => {
-                            NetworkError::CableSpeed(port)
+                        Failure::LinkSpeed(_) if error == InputError::Refused(node) => {
+                            NetworkError::LinkSpeed(port)
                         }
                         _ => error.into(),
                     })?;

@@ -22,7 +22,7 @@ const NS_10: Duration = Duration::from_ns(10);
 const QUEUES: [Queue; 2] = [Queue::new(1 << 30); 2];
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: 936,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -200,7 +200,7 @@ fn a_port_is_idle_by_every_clock() {
     let ends = [Clock::default(), Clock::ahead(US(1)), Clock::behind(US(1))].map(|clock| {
         let program = InfiniFlow::new(infiniflow::Config {
             channels: 8,
-            buffer: 10 * 1_000,
+            buffer_size: 10 * 1_000,
             qmin: 3 * 1_000,
             qmax: 6 * 1_000,
             priority_class: 1,

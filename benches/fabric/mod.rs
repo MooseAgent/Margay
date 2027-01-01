@@ -40,7 +40,7 @@ pub fn network(leaves: u32, each: u32, packets: u64) -> Network<OpenLoop> {
         for _ in 0..each {
             let burst = OpenLoop::new(open_loop::Config {
                 mss: PAYLOAD,
-                header: HEADER,
+                header_size: HEADER,
                 class: 1,
                 spray: true,
             });

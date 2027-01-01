@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `LINKGUARDIAN.copies` | 1 | section 4.1: 1 copy at loss rates of 10⁻⁵ and 10⁻⁴, 2 at 10⁻³. In general the fewest for which the loss rate to the power of copies + 1 is 10⁻⁸ or less, which gives 3 at 10⁻² |
 | `LINKGUARDIAN.dummies` | 3 | `dummy_pkt_max_count` in `sender/devtest_cmds.py`. The paper has 1 in its text |
-| `LINKGUARDIAN.header` | 3 bytes | `linkradar_data_h` and `linkradar_lack_h` in `common/linkradar_hdr.p4` |
+| `LINKGUARDIAN.header_size` | 3 bytes | `linkradar_data_h` and `linkradar_lack_h` in `common/linkradar_hdr.p4` |
 | `LINKGUARDIAN.control_size` | 64 bytes | the least of Ethernet |
 | `REORDERING_100G`, `REORDERING_25G`, `REORDERING_10G`, `timeout` | 7, 7.5 and 13.5 µs | `TIMEOUT_VAL_100NS` in `receiver/receiver.p4`, ackNoTimeout in the paper |
 | their `pause_threshold` and `resume_threshold` | 500 and 460, 537 and 497, 662 and 622 cells of 80 bytes | `receiver/setup-ae.py` |

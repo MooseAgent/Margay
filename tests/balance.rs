@@ -17,7 +17,7 @@ const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
 const PACKET: u32 = 1_000;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PACKET - 100,
-    header: 100,
+    header_size: 100,
     class: 0,
     spray: false,
 };
@@ -115,7 +115,7 @@ fn a_leaf_hears_of_a_load_it_cannot_see() {
         period: us(20),
         share: 200_000,
         bits: 3,
-        age: Duration::from_ms(10),
+        aging_time: Duration::from_ms(10),
     };
     let flowlets = FlowletTable::new(us(500), 4_096);
     let mut conga = fabric(Conga::new(config, flowlets.clone()), 3, &flows);
@@ -241,7 +241,7 @@ fn a_flow_alone_is_not_held_up() {
         period: Duration::from_us(20),
         share: 200_000,
         bits: 3,
-        age: Duration::from_ms(10),
+        aging_time: Duration::from_ms(10),
     };
     let mut conga = fabric(Conga::new(config, flowlets), 2, &flows);
     let sent = conga.sent(0, Duration::from_ms(1));

@@ -32,7 +32,7 @@ pub struct Config {
     /// payload of a full packet
     pub mss: u32,
     /// what a data packet has besides, telemetry included
-    pub header: u32,
+    pub header_size: u32,
     /// bytes of an ACK or a NACK
     pub ack_size: u32,
     /// of data, the first of `classes`. a flow that names none takes the one that the fewest
@@ -243,7 +243,7 @@ pub enum Record {
 
 impl<C: CongestionControl> Roce<C> {
     pub fn new(config: Config, congestion: C) -> Roce<C> {
-        check_sizes(config.mss, config.header);
+        check_sizes(config.mss, config.header_size);
         check_control(config.ack_size);
         assert!(config.ack_every > 0);
         let classes = usize::from(config.class) + usize::from(config.classes);
@@ -481,28 +481,33 @@ impl<C: CongestionControl> Sending<C> {
 
     fn send<N: Nic<Roce<C>>>(&mut self, (port, class): (u32, u8), config: &Config, nic: &mut N) {
         let Flow { id, size, tag, .. } = self.flow;
-        let at = self.ready.expect("it may send");
-        let payload = (size - at).min(config.mss.into()) as u32;
+        let offset = self.ready.expect("it may send");
+        let payload = (size - offset).min(config.mss.into()) as u32;
         let data = Header {
             src: nic.host(),
             flow: id,
             kind: Kind::Data {
-                at,
+                at: offset,
                 payload,
                 size,
                 tag,
             },
             left: nic.now(),
-            telemetry: self.congestion.stamp(Progress { at, size }),
+            telemetry: self.congestion.stamp(Progress { offset, size }),
         };
         let packet = Packet {
             entropy: id,
             class,
             ecn: Ecn::Ect,
-            ..Packet::new(self.dst, nic.address(port), config.header + payload, data)
+            ..Packet::new(
+                self.dst,
+                nic.address(port),
+                config.header_size + payload,
+                data,
+            )
         };
         self.sent += 1;
-        if at == self.next {
+        if offset == self.next {
             self.next += u64::from(payload);
         } else if let Some(recovery) = &mut self.recovery {
             recovery.next += 1;
@@ -590,10 +595,10 @@ impl<C: CongestionControl> Transport for Roce<C> {
     type Timer = Timer;
     type Record = Record;
 
-    const FLOW_CLASSES: bool = true;
-    const FLOW_PORTS: bool = true;
+    const USES_FLOW_CLASS: bool = true;
+    const USES_FLOW_PORT: bool = true;
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them

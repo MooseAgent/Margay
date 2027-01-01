@@ -129,19 +129,19 @@ impl<T: Transport> Transport for Clocked<T> {
     type Timer = T::Timer;
     type Record = T::Record;
 
-    const SYMMETRIC_ROUTING: bool = T::SYMMETRIC_ROUTING;
-    const FLOW_CLASSES: bool = T::FLOW_CLASSES;
-    const FLOW_PORTS: bool = T::FLOW_PORTS;
+    const NEEDS_SYMMETRIC_ROUTES: bool = T::NEEDS_SYMMETRIC_ROUTES;
+    const USES_FLOW_CLASS: bool = T::USES_FLOW_CLASS;
+    const USES_FLOW_PORT: bool = T::USES_FLOW_PORT;
     const USES_ALL_PORTS: bool = T::USES_ALL_PORTS;
-    const BEGINS: bool = T::BEGINS;
+    const HANDLES_INIT: bool = T::HANDLES_INIT;
 
     fn share(&mut self, other: &Self) {
         self.runs.share(&other.runs);
     }
 
-    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Self>>(&mut self, nic: &mut N) {
         let (transport, mut nic) = self.parts(nic);
-        transport.begin(&mut nic);
+        transport.init(&mut nic);
     }
 
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {
@@ -249,7 +249,7 @@ impl<M, A: Application<M>> Application<M> for Clocked<A> {
     type Input = A::Input;
     type Record = A::Record;
 
-    const LINK_CHANGED: bool = A::LINK_CHANGED;
+    const HANDLES_LINK_CHANGED: bool = A::HANDLES_LINK_CHANGED;
 
     fn input<H: Host<Self, M>>(&mut self, input: A::Input, host: &mut H) {
         let (app, mut host) = self.parts(host);
@@ -327,8 +327,8 @@ impl<H, P: Program<H>> Program<H> for Clocked<P> {
     type Registers = (Clock, P::Registers);
 
     const EVENTS: Events = P::EVENTS;
-    const PICKS_NEXT_HOPS: bool = P::PICKS_NEXT_HOPS;
-    const FLOWS_BY_ENTROPY: bool = P::FLOWS_BY_ENTROPY;
+    const SELECTS_NEXT_HOPS: bool = P::SELECTS_NEXT_HOPS;
+    const READS_ENTROPY: bool = P::READS_ENTROPY;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<P::Shim>, asic: &mut X) {

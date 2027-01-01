@@ -12,7 +12,7 @@ use crate::model::program::EgressMetadata;
 /// how long a packet takes to the far end of a link. times are in ps
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::model) struct Serialization {
-    eight_bytes: u64,
+    per_8_bytes: u64,
     /// in bytes
     preamble: u64,
     ifg: u64,
@@ -27,7 +27,7 @@ impl Serialization {
         let time = |bytes: u64| link.speed.time(bytes).as_ps();
         let (preamble, ifg) = (u64::from(link.preamble), time(link.ifg.into()));
         Serialization {
-            eight_bytes: time(8),
+            per_8_bytes: time(8),
             preamble,
             ifg,
             head: time(preamble + u64::from(head)) + ifg,
@@ -37,7 +37,7 @@ impl Serialization {
 
     #[inline(always)]
     pub(in crate::model) fn time(&self, bytes: u64) -> u64 {
-        bytes * self.eight_bytes / 8
+        bytes * self.per_8_bytes / 8
     }
 
     #[inline(always)]

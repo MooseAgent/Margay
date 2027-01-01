@@ -34,6 +34,6 @@ pub const FABRIC: Torus = Torus {
 };
 
 /// bytes that a full packet carries
-pub const PACKET: u32 = 8_192;
+pub const PACKET_SIZE: u32 = 8_192;
 /// a packet is so many bytes or a multiple of it. for `Network::cut_through` too
 pub const FLIT: u32 = 256;

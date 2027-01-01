@@ -389,7 +389,7 @@ impl Port {
 }
 
 /// runs a port alone: at the times of `Wire::due`, and by `Port::due` once something comes for
-/// it, where it recovers when it can. at any time what it is given comes before what it does
+/// it. at any time what it is given comes before what it does
 fn alone(port: Port, given: &[(Time, Told)]) -> Far {
     let (mut timed, mut far) = (port.clone(), Far::default());
     let mut left = given.iter().peekable();
@@ -409,13 +409,11 @@ fn alone(port: Port, given: &[(Time, Told)]) -> Far {
     let (mut served, mut same) = (port, Far::default());
     for (at, told) in given {
         served.catch_up(*at, &mut same);
-        served.recover(*at);
         served.is_told(*at, *told, &mut same);
     }
     served.catch_up(Time::MAX, &mut same);
-    if served.recover(Time::MAX) {
-        assert_eq!(served.is_plain(), was_plain);
-    }
+    served.recover(Time::MAX);
+    assert_eq!(served.is_plain(), was_plain);
     assert!((&far.arrived, &far.dropped) == (&same.arrived, &same.dropped));
     assert!(far.numbers.is_empty() && same.numbers.is_empty());
     far

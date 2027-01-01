@@ -123,7 +123,7 @@ pub enum LossReason {
     QueueFull,
     /// its queue had no room, and it goes on without its payload
     Trimmed,
-    /// the program of the switch dropped it
+    /// the program of the switch dropped it, such as a traffic manager without room
     Program,
     /// the link is down, and its port keeps nothing
     LinkDown,
@@ -131,7 +131,8 @@ pub enum LossReason {
     CableCut,
     /// on its link, as `Link::loss` says
     Corrupted,
-    /// on its link, by a fault that no device sees: `Network::link_loss`
+    /// by a fault of its link or of a switch, which no device sees: `Network::link_loss` and
+    /// `switch_loss`
     Silent,
     /// at an optical circuit switch, with no circuit or before it is lit
     NoCircuit,

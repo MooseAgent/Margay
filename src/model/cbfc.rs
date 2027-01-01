@@ -138,8 +138,8 @@ pub(super) struct Credits {
     waiting: PortSet,
     /// when the next CC_Update leaves
     cc_update: Time,
-    /// a link of the node can corrupt a packet
-    pub(super) may_lose: bool,
+    /// until then a link of the node may lose a packet
+    lossy_until: Time,
     /// the packet being handled, while nothing has queued it
     arriving: Option<Held>,
 }
@@ -200,7 +200,10 @@ impl Credits {
             releases: ports.iter().map(|_| Releases::default()).collect(),
             waiting: PortSet::new(ports.len()),
             cc_update: Time::MAX,
-            may_lose: ports.iter().any(Port::loses_packets),
+            lossy_until: match ports.iter().any(Port::loses_packets) {
+                true => Time::MAX,
+                false => Time::ZERO,
+            },
             arriving: None,
         }
     }
@@ -245,11 +248,16 @@ impl Credits {
         self.cc_update
     }
 
-    /// a CC_Update may leave by `until`. it says what has left by then, so it has its place in the
+    /// a CC_Update may leave from `since` to `until`. it says what has left by then, so it has its place in the
     /// order of a node
     #[inline(always)]
-    pub(super) fn may_synchronize(&self, until: Time) -> bool {
-        self.may_lose || self.cc_update <= until
+    pub(super) fn may_synchronize(&self, since: Time, until: Time) -> bool {
+        since < self.lossy_until || self.cc_update <= until
+    }
+
+    /// until `until` a link of the node loses packets
+    pub(super) fn may_lose(&mut self, until: Time) {
+        self.lossy_until = self.lossy_until.max(until);
     }
 
     /// those that are due leave

@@ -8,8 +8,8 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::program::mmu::{Config, Mmu, Sharing};
 use margay::model::{
-    Alpha, Device, Flow, HostId, Link, Loss, LossReason, Managed, Network, NodeMap, OpenLoop,
-    Queue, QueueDiscipline, Record, Transport, open_loop,
+    Alpha, Device, Flow, HostId, Link, LossReason, Managed, Network, NodeMap, OpenLoop, Queue,
+    QueueDiscipline, Record, Transport, open_loop,
 };
 
 /// 800 Gb/s, 2 m
@@ -102,13 +102,10 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
     }
     run.run(until, &mut trace).unwrap();
     let lost = |record: &Record<_, _, _>| {
-        matches!(
-            record,
-            Record::Loss(Loss {
-                reason: LossReason::QueueFull,
-                ..
-            })
-        )
+        let Record::Loss(loss) = record else {
+            return false;
+        };
+        loss.reason == LossReason::Program
     };
     let dropped = trace.iter().filter(|(_, _, record)| lost(record)).count() as u64;
     Ran {

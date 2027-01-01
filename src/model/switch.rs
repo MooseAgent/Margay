@@ -154,9 +154,6 @@ impl<H, S: Program<H>> Switch<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let hardware = &mut self.data_plane.hardware;
-        if !hardware.impaired.is_empty() {
-            hardware.recover(inbox.since());
-        }
         let cuts = &self.parts[inbox.part() as usize].cuts;
         if !S::EVENTS.leaves_ports_apart()
             || !inbox.can_group()

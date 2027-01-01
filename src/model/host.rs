@@ -228,8 +228,6 @@ struct LinkLayer<G> {
     notices: Vec<Notice>,
     /// none until a cable is cut
     cuts: Option<Box<Cuts>>,
-    /// ports with an outage or a fault
-    impaired: Vec<u32>,
 }
 
 /// the flows the application has started
@@ -380,7 +378,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                     directory,
                     notices: Vec::new(),
                     cuts: None,
-                    impaired: Vec::new(),
                 },
                 transport,
                 app,
@@ -429,9 +426,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         let HostNode { stack, timers } = self;
-        if !stack.link.impaired.is_empty() {
-            stack.link.recover(inbox.since());
-        }
         out.bodies.fetch(inbox);
         inbox.sort();
         stack.link.limit = inbox.until().min(stack.link.cc_update());
@@ -472,18 +466,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
 }
 
 impl<G: Copy> LinkLayer<G> {
-    /// as `Hardware::recover`
-    #[cold]
-    fn recover(&mut self, since: Time) {
-        let ports = &mut self.ports;
-        self.impaired
-            .retain(|port| !ports[*port].port.recover(since));
-        if let Some(credits) = &mut self.credits {
-            let lossy = || ports.all().iter().any(|at| at.port.loses_packets());
-            credits.may_lose = !self.impaired.is_empty() || lossy();
-        }
-    }
-
     /// when a CC_Update leaves
     #[inline(always)]
     fn cc_update(&self) -> Time {
@@ -515,10 +497,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
                 let LinkLayer { cuts, ports, .. } = &mut self.link;
                 let cuts = cuts.get_or_insert_default();
                 cuts.begin(now, &ports[port].port, port, until);
-                self.impair(now, port, out, |at| at.begin_cut(now, until));
+                let (_, mut host) = self.parts(now, out);
+                host.nic.serve(port, |at, _| at.begin_cut(now, until));
             }
             Input::LinkLoss { port, until, loss } => {
-                self.impair(now, port, out, |at| at.begin_link_loss(until, loss));
+                self.link.ports[port].port.begin_link_loss(until, loss);
             }
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
             Input::LinkSpeed { port, speed } => {
@@ -691,25 +674,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         self.settle(now, out);
     }
 
-    /// something happens to `port` that it is not told
-    fn impair(
-        &mut self,
-        now: Time,
-        port: u32,
-        out: &mut EffectsOf<T, A, S>,
-        fault: impl FnOnce(&mut Port<S::Shim>),
-    ) {
-        let (_, mut host) = self.parts(now, out);
-        host.nic.link.impaired.push(port);
-        host.nic.serve(port, |at, _| fault(at));
-        if let Some(credits) = &mut host.nic.link.credits {
-            credits.may_lose = true;
-        }
-    }
-
     fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut EffectsOf<T, A, S>) {
         let (app, mut host) = self.parts(now, out);
-        host.nic.link.impaired.push(port);
         let freed = host
             .nic
             .serve(port, |port, wire| port.link_down(now, outage, wire));

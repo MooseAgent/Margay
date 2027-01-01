@@ -345,8 +345,6 @@ pub(super) struct Profile {
     loss_free: u64,
     /// each class has one order, and no packet needs a random number to be sent
     is_plain: bool,
-    /// the link can lose a packet, or send it again
-    loses: bool,
     wire: Serialization,
 }
 
@@ -429,7 +427,6 @@ impl Profile {
                 .unwrap_or(0),
             classes: limits,
             is_plain: batch::is_plain(queues, link.loss),
-            loses: link.loss != LossModel::None,
             wire: Serialization::new(&link, u32::MAX),
         }
     }
@@ -464,17 +461,7 @@ impl Profile {
             mark_free: self.mark_free,
             loss_free: self.loss_free,
             is_plain: self.is_plain,
-            loses: self.loses,
             wire: Serialization::new(&link, head),
-        }
-    }
-
-    /// the same on a link with a fault
-    fn losing(&self) -> Profile {
-        Profile {
-            is_plain: false,
-            loses: true,
-            ..self.at_speed(self.link.speed)
         }
     }
 
@@ -569,8 +556,6 @@ struct Transmitter {
 /// what the link loses besides, of which neither end is told
 #[derive(Clone)]
 struct Faults {
-    /// that of the port without them
-    profile: Arc<Profile>,
     /// the cable is cut until then
     cut: Time,
     /// of the last packet that was on it as it was cut, the last bit
@@ -626,6 +611,8 @@ const SLOW_PATH: u8 = 1;
 const CALLS_BACK: u8 = 1 << 1;
 /// `Transmitter::sets` are to go
 const SETS: u8 = 1 << 2;
+/// an outage or a fault has begun, and may not be over
+const IMPAIRED: u8 = 1 << 3;
 
 /// who keeps a class of a port from sending
 #[derive(Clone, Copy)]
@@ -686,7 +673,7 @@ impl Transmitter {
         out.egress(metadata, || behind, packet, headers);
         self.packets += 1;
         self.bytes += u64::from(packet.bytes());
-        if profile.loses {
+        if profile.link.loss != LossModel::None || self.slow & IMPAIRED != 0 {
             return self.transmit_slow(now, (packet, headers), sets, out);
         }
         let (mut takes, mut delay) = profile.wire.of(packet.bytes());
@@ -869,9 +856,6 @@ impl<G: Copy> Port<G> {
         let sent = wire.max(now + profile.least);
         let times = (now, sent - now + profile.link.delay);
         self.tx.profile = Arc::new(profile);
-        if let Some(faults) = &mut self.tx.faults {
-            faults.profile = Arc::new(faults.profile.at_speed(speed));
-        }
         let eight_bytes = Time::from_ps(speed.0.as_ps()).into();
         let change = Frame::Control(Control::LinkSpeed { eight_bytes });
         out.send(times, OutEdge(self.tx.number.into()), &change, None);
@@ -971,7 +955,7 @@ impl<G: Copy> Port<G> {
             usize::from(class) < self.tx.profile.classes.len(),
             "a packet of a class the port has no queue for"
         );
-        if self.tx.profile.loses && self.is_lost_on_the_way(now, packet) {
+        if self.tx.slow & IMPAIRED != 0 && self.is_lost_on_the_way(now, packet) {
             return self.lose(now, LossReason::Silent, (packet, headers), out);
         }
         if self.may_transmit(now, class, bytes) {
@@ -1440,7 +1424,7 @@ impl<G: Copy> Port<G> {
         out: &mut impl Wire<Shim = G>,
     ) -> bool {
         let wire = self.tx.free_at;
-        self.tx.slow |= SLOW_PATH;
+        self.tx.slow |= SLOW_PATH | IMPAIRED;
         let slow_path = self.slow_path.get_or_insert_default();
         let down = slow_path.down.get_or_insert(Down {
             wire,
@@ -1499,6 +1483,7 @@ impl<G: Copy> Port<G> {
 
     #[cold]
     fn is_lost_on_the_way(&mut self, now: Time, packet: &Fields<G>) -> bool {
+        self.recover(now);
         let faults = self.tx.faults.as_mut();
         faults.is_some_and(|faults| lose(&mut faults.switch, now, packet, &mut faults.random))
     }
@@ -1521,15 +1506,10 @@ impl<G: Copy> Port<G> {
 
     /// one begins
     fn fault(&mut self) -> &mut Faults {
-        let Transmitter {
-            faults,
-            profile,
-            random,
-            ..
-        } = &mut self.tx;
-        let faults = faults.get_or_insert_with(|| {
+        self.tx.slow |= IMPAIRED;
+        let Transmitter { faults, random, .. } = &mut self.tx;
+        faults.get_or_insert_with(|| {
             Box::new(Faults {
-                profile: profile.clone(),
                 cut: Time::ZERO,
                 hit: Time::ZERO,
                 link: Vec::new(),
@@ -1537,37 +1517,29 @@ impl<G: Copy> Port<G> {
                 lost: 0,
                 random: random.fork(),
             })
-        });
-        *profile = Arc::new(faults.profile.losing());
-        faults
+        })
     }
 
-    /// goes back to its fast paths once all outages and faults ended before `now`. whether they did
-    pub(super) fn recover(&mut self, now: Time) -> bool {
+    /// what is over by `now` no longer matters, and the port may go the fast paths again
+    fn recover(&mut self, now: Time) {
+        let mut is_impaired = false;
         if let Some(faults) = &mut self.tx.faults {
             for active in [&mut faults.link, &mut faults.switch] {
-                active.retain(|fault| now <= fault.until);
+                active.retain(|fault| now < fault.until);
+                is_impaired |= !active.is_empty();
             }
-            if !faults.link.is_empty() || !faults.switch.is_empty() || now <= faults.cut {
-                return false;
+            is_impaired |= now < faults.cut;
+        }
+        if let Some(slow_path) = &mut self.slow_path {
+            slow_path.down = slow_path.down.filter(|down| now < down.until());
+            is_impaired |= slow_path.down.is_some();
+            if slow_path.down.is_none() && slow_path.scheduler.is_none() {
+                self.tx.slow &= !SLOW_PATH;
             }
-            self.tx.profile = faults.profile.clone();
         }
-        let Some(slow_path) = &mut self.slow_path else {
-            return true;
-        };
-        if slow_path
-            .down
-            .as_ref()
-            .is_some_and(|down| now <= down.until())
-        {
-            return false;
+        if !is_impaired {
+            self.tx.slow &= !IMPAIRED;
         }
-        slow_path.down = None;
-        if slow_path.scheduler.is_none() {
-            self.tx.slow &= !SLOW_PATH;
-        }
-        true
     }
 
     pub(super) fn is_up(&self, now: Time) -> bool {

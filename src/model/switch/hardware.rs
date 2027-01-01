@@ -6,6 +6,7 @@ use crate::kernel::{Duration, Group, OutEdge, Slot, Time};
 use crate::model::buffer::Shared;
 use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
 use crate::model::directory::{DeviceId, Directory};
+use crate::model::loss::PacketLoss;
 use crate::model::packet::{Address, Control, Descriptor, Fields, Frame, SwitchId};
 use crate::model::port::{Admission, HeldBy, Outage, Port, Scratch};
 use crate::model::port_set::PortSet;
@@ -56,8 +57,6 @@ pub(super) struct Hardware<H, S: Program<H>> {
     pub dequeued: Vec<(u32, u8)>,
     /// per port, bit `c`: the program has paused class `c` at the far end. empty until it does
     paused: Vec<u32>,
-    /// ports with an outage or a fault
-    pub impaired: Vec<u32>,
     pub random: Random,
     /// for messages
     pub directory: Arc<Directory>,
@@ -101,7 +100,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
             notify: vec![false; ports.len()],
             dequeued: Vec::new(),
             paused: Vec::new(),
-            impaired: Vec::new(),
             ports,
             routes,
             turns,
@@ -122,7 +120,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
             return true;
         };
         let credits = self.credits.as_ref();
-        if credits.is_some_and(|credits| credits.may_synchronize(inbox.until())) {
+        if credits.is_some_and(|credits| credits.may_synchronize(inbox.since(), inbox.until())) {
             return false;
         }
         let mut bytes = 0;
@@ -447,17 +445,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         }
     }
 
-    /// `port`, which a fault begins to lose packets of
-    pub fn impaired(&mut self, port: u32) -> &mut Port<S::Shim> {
-        self.impaired.push(port);
-        if let Some(credits) = &mut self.credits {
-            credits.may_lose = true;
-        }
-        &mut self.ports[port as usize]
-    }
-
     pub fn begin_cut(&mut self, now: Time, port: u32, until: Time) {
-        self.impaired.push(port);
         let at = &mut self.ports[port as usize];
         let Some(credits) = &mut self.credits else {
             return at.begin_cut(now, until);
@@ -465,18 +453,13 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let before = credits.before(now, port, at);
         at.begin_cut(now, until);
         credits.after(now, port, at, before);
-        credits.may_lose = true;
+        credits.may_lose(until);
     }
 
-    /// `Port::recover` of the ports that are impaired, before a visit from `since` on
-    #[cold]
-    pub fn recover(&mut self, since: Time) {
-        let ports = &mut self.ports;
-        self.impaired
-            .retain(|port| !ports[*port as usize].recover(since));
+    pub fn begin_link_loss(&mut self, port: u32, until: Time, loss: PacketLoss) {
+        self.ports[port as usize].begin_link_loss(until, loss);
         if let Some(credits) = &mut self.credits {
-            let lossy = || ports.iter().any(Port::loses_packets);
-            credits.may_lose = !self.impaired.is_empty() || lossy();
+            credits.may_lose(until);
         }
     }
 
@@ -487,7 +470,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
         outage: Outage,
         out: &mut impl Execution<H, S>,
     ) -> bool {
-        self.impaired.push(port);
         if !outage.drops(now) {
             return self.dequeue(now, port, out, |port, wire| {
                 port.link_down(now, outage, wire)

@@ -339,7 +339,7 @@ fn random_flows_arrive_or_find_no_room() {
             match record {
                 Record::Transport(done) => arrived += done.size.div_ceil(936),
                 Record::Loss(Loss {
-                    reason: LossReason::QueueFull,
+                    reason: LossReason::QueueFull | LossReason::Program,
                     ..
                 }) => dropped += 1,
                 other => panic!("{other:?}"),

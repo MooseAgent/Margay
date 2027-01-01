@@ -1566,12 +1566,14 @@ impl<G: Copy> Port<G> {
     }
 
     pub(super) fn is_up(&self, now: Time) -> bool {
-        now >= self.up_at()
+        self.down().is_none_or(|down| now >= down.until())
     }
 
     /// when its link is up again, or was. `Time::MAX`: it stays down for now
     pub(super) fn up_at(&self) -> Time {
-        self.down().map_or(Time::ZERO, Down::until)
+        let slow_path = self.slow_path.as_ref();
+        let down = slow_path.and_then(|slow_path| slow_path.down.as_ref());
+        down.map_or(Time::ZERO, Down::until)
     }
 
     pub fn speed(&self) -> Speed {

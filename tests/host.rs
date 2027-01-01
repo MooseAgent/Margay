@@ -9,7 +9,7 @@ use margay::model::paths::Spray;
 use margay::model::presets::{
     csg_htsim_841d9e7, ns3_datacenter_4dd55d8, ue_1_1, uet_htsim_65ea315,
 };
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::uet::Nscc;
 use margay::model::{

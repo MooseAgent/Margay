@@ -20,7 +20,7 @@ use margay::model::presets::ns3_datacenter_4dd55d8::{
     ACK_SIZE, HEADER, MSS, TELEMETRY, TELEMETRY_ACK_SIZE, TIMESTAMP,
 };
 use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::RateControl;
+use margay::model::roce::CongestionControl;
 use margay::model::roce::{self, Config, dcqcn, dctcp, hpcc, timely};
 use margay::model::workload::{self, Arrival};
 use margay::model::{Cable, Flow, Link, Marking, Network, Queue, Record, Roce, Speed, Topology};
@@ -62,7 +62,7 @@ fn whole_ns(speed: Speed, bytes: u64) -> Speed {
     Speed::per_byte(Duration::from_ps((ns * 1_000 + bytes / 2) / bytes))
 }
 
-fn run<C: RateControl + Send>(
+fn run<C: CongestionControl + Send>(
     (topology, flows): (&Topology, &[Asked]),
     (config, control): (Config, C),
     marking: fn(u64) -> Marking,

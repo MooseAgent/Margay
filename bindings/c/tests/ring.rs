@@ -5,7 +5,7 @@ use margay::model::app::Completion;
 use margay::model::presets::hpcc_2019 as preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{ACK_SIZE, HEADER};
 use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::{
     HostId, Link, Network, Queue, Rate, Record, RingAllReduce, Roce, Speed, Topology,
 };

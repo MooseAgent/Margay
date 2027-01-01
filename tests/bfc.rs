@@ -7,8 +7,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::bfc_2022::{BFC, ROCE, queues};
 use margay::model::program::bfc::{Bfc, Config};
+use margay::model::roce::FixedRate;
 use margay::model::roce::Record;
-use margay::model::roce::control::FixedRate;
 use margay::model::{
     self, Buffer, Device, Flow, HostId, Link, Multipath, Network, NetworkError, Pfc, Queue,
     QueueDiscipline, Rate, Roce, Speed, Xoff,

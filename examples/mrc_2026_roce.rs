@@ -13,15 +13,15 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::mrc_2026::{FABRIC_LINK_DELAY, HOST_LINK_DELAY, LATENCY, roce};
-use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
+use margay::model::roce::{CongestionControl, FixedRate};
 use margay::model::{Flow, LeafSpine, Link, Network, Queue, Rate, Roce, Speed};
 use options::numbers;
 use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(400);
 /// payload in Gb/s of each of `transfers`, one row for every way
-fn run<C: RateControl + Send>(
+fn run<C: CongestionControl + Send>(
     control: &C,
     transfers: &[(usize, usize)],
     queue_pairs: u32,

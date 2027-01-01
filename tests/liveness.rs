@@ -14,7 +14,6 @@ use margay::model::presets::{
     uet_htsim_65ea315 as htsim,
 };
 use margay::model::program::{self, telemetry::Telemetry};
-use margay::model::roce::control::RateControl;
 use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Nscc, Uet};
@@ -253,7 +252,7 @@ fn tcp_ends_every_flow() {
 
 fn roce<C, S>(name: &str, program: S, control: impl Fn(Rate, Duration) -> C)
 where
-    C: RateControl<Telemetry: Send> + Send,
+    C: roce::CongestionControl<Telemetry: Send> + Send,
     S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible>,
     S: Program<roce::Header<C::Telemetry>, Timer = Infallible, Input = Infallible>,
     S: Program<roce::Header<C::Telemetry>, Record = Infallible> + Clone + Send,
@@ -279,9 +278,7 @@ where
 
 #[test]
 fn rocev2_ends_every_flow() {
-    roce("fixed rate", Telemetry, |line, _| {
-        roce::control::FixedRate(line)
-    });
+    roce("fixed rate", Telemetry, |line, _| roce::FixedRate(line));
     roce("DCQCN", Telemetry, |line, _| {
         dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line))
     });
@@ -333,7 +330,7 @@ fn bfc_ends_every_flow() {
         queues[0].size = 1 << 30;
         let line = Rate::of(case.link.speed);
         case.check("BFC", program::bfc::Bfc::new(switch), &queues, |number| {
-            case.clocked(number, Roce::new(config, roce::control::FixedRate(line)))
+            case.clocked(number, Roce::new(config, roce::FixedRate(line)))
         });
     }
 }
@@ -369,7 +366,7 @@ fn both_end_every_flow_in_one_buffer() {
             let line = Rate::of(case.link.speed);
             let program = Managed::new((), program::mmu::Mmu::new(switch));
             case.check("both", program, &[turns, turns, turns], |number| {
-                let roce = Roce::new(config, roce::control::FixedRate(line));
+                let roce = Roce::new(config, roce::FixedRate(line));
                 let tcp = tcp::Config {
                     class: 1,
                     ..tcp::Config::new(Duration::from_ms(1))

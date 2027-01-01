@@ -12,7 +12,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::RateControl;
+use margay::model::roce::CongestionControl;
 use margay::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::{Device, Flow, HostId, Link, Network, Queue, Roce, Speed, cable};
 use options::Options;
@@ -26,7 +26,7 @@ const BURST: Duration = Duration::from_ms(3);
 /// three times 25 Gb/s for 1 us
 const HEADROOM: u64 = 9_375;
 
-fn run<C: RateControl + Send>(
+fn run<C: CongestionControl + Send>(
     config: Config,
     control: C,
     (senders, each, seed): (u32, u64, u64),

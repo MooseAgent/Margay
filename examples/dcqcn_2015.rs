@@ -13,8 +13,8 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::dcqcn_2015::{BUFFER, DCQCN, MARKING, ROCE, SPEED};
-use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::dcqcn::Dcqcn;
+use margay::model::roce::{CongestionControl, FixedRate};
 use margay::model::{Flow, HostId, Link, Network, NetworkError, Queue, Rate, Roce, SwitchId};
 use options::numbers;
 use std::error::Error;
@@ -27,7 +27,7 @@ type Testbed<C> = (Network<Roce<C>, ()>, Vec<HostId>);
 
 /// racks T1 and T2 under leaves L1 and L2, T3 and T4 under L3 and L4, and two spines over
 /// all leaves, with five hosts in each rack
-fn clos<C: RateControl>(seed: u64, control: &C) -> Result<Testbed<C>, NetworkError> {
+fn clos<C: CongestionControl>(seed: u64, control: &C) -> Result<Testbed<C>, NetworkError> {
     let link = Link {
         preamble: 8,
         ifg: 12,
@@ -66,7 +66,7 @@ fn clos<C: RateControl>(seed: u64, control: &C) -> Result<Testbed<C>, NetworkErr
 }
 
 /// throughputs in Gb/s of each of `flows`, sorted: one for every way
-fn run<C: RateControl + Send>(
+fn run<C: CongestionControl + Send>(
     control: &C,
     flows: &[(usize, usize)],
     (ways, threads): (u64, usize),

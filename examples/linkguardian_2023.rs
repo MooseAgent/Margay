@@ -22,7 +22,7 @@ use margay::model::presets::linkguardian_2023::{
 };
 use margay::model::presets::{hpcc_2019, linux_6_18};
 use margay::model::program::linkguardian::{Config, Counters, LinkGuardian};
-use margay::model::roce::{self, control::FixedRate};
+use margay::model::roce::{self, FixedRate};
 use margay::model::tcp::{self, Recovery, Tcp};
 use margay::model::{
     Device, Flow, HostId, Link, LossModel, MarkAt, Marking, Network, NodeMap, OpenLoop, Queue,

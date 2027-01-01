@@ -7,7 +7,7 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::paths::{Spray, Spraying};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, hpcc_2019, mrc_2026, uet_htsim_65ea315};
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::tcp::{self, Algorithm};
 use margay::model::uet::Nscc;
 use margay::model::{

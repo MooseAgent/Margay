@@ -17,7 +17,7 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::{conweave_ns3_236a801, hpcc_2019, irn_2018};
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::roce::{Config, Record as Told};
 use margay::model::workload::{self, Arrival};
 use margay::model::{Flow, Link, Multipath, Network, Rate, Record, Roce};

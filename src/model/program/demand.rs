@@ -12,8 +12,7 @@ use crate::kernel::Duration;
 use crate::model::directory::Source;
 use crate::model::host::MessageHandler;
 use crate::model::packet::{Connections, SwitchId};
-use crate::model::roce::control::RateControl;
-use crate::model::tcp::CongestionControl;
+use crate::model::{roce, tcp, uet};
 use std::collections::VecDeque;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -380,6 +379,6 @@ impl<H> Program<H> for DemandAware {
 // no host gets a message
 impl MessageHandler<Message> for crate::model::Ndp {}
 impl MessageHandler<Message> for crate::model::OpenLoop {}
-impl<C: RateControl> MessageHandler<Message> for crate::model::Roce<C> {}
-impl<C: CongestionControl> MessageHandler<Message> for crate::model::tcp::Tcp<C> {}
-impl MessageHandler<Message> for crate::model::Uet {}
+impl<C: roce::CongestionControl> MessageHandler<Message> for crate::model::Roce<C> {}
+impl<C: tcp::CongestionControl> MessageHandler<Message> for crate::model::Tcp<C> {}
+impl<C: uet::CongestionControl> MessageHandler<Message> for crate::model::Uet<C> {}

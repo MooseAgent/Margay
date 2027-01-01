@@ -45,7 +45,7 @@ pub struct Progress {
 }
 
 /// of one flow. an algorithm with timers works out what they did when it is next asked
-pub trait RateControl: Clone + Send {
+pub trait CongestionControl: Clone + Send {
     /// what a data packet collects on its way and its ACK brings back
     type Telemetry: Clone + Hash + Default + Send + TelemetryHeader;
 
@@ -68,7 +68,7 @@ pub trait RateControl: Clone + Send {
 #[derive(Clone, Copy, Debug)]
 pub struct FixedRate(pub Rate);
 
-impl RateControl for FixedRate {
+impl CongestionControl for FixedRate {
     type Telemetry = ();
 
     fn on_ack(&mut self, _: &Feedback<()>) {}

@@ -4,7 +4,7 @@
 //! simplified: a host takes no time, so there is no window for the endpoint delay. a series of
 //! timeouts does not reset the window
 
-use super::control::{Feedback, RateControl};
+use super::congestion::{CongestionControl, Feedback};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use crate::model::program::telemetry::{HopMetadata, TelemetryHeader};
@@ -112,7 +112,7 @@ impl Swift {
     }
 }
 
-impl RateControl for Swift {
+impl CongestionControl for Swift {
     type Telemetry = Hops;
 
     fn on_ack(&mut self, ack: &Feedback<Hops>) {

@@ -24,8 +24,8 @@ use margay::model::presets::bfc_ns3_nsdi2022_2d3a229::{BFC, ROCE};
 use margay::model::presets::hpcc_2019;
 use margay::model::presets::ns3_datacenter_4dd55d8::{HEADER, TELEMETRY, TELEMETRY_ACK_SIZE};
 use margay::model::program::{Program, bfc::Bfc, telemetry::Telemetry};
-use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{self, Config, hpcc};
+use margay::model::roce::{CongestionControl, FixedRate};
 use margay::model::workload::{exponential, lognormal};
 use margay::model::{Buffer, Device, Flow, LeafSpine, Network, Queue, Random, Rate, Record, Roce};
 use options::Options;
@@ -141,7 +141,7 @@ impl Scenario {
         options: &Options,
     ) -> Result<Seen, Fail>
     where
-        C: RateControl<Telemetry: Send> + Send,
+        C: CongestionControl<Telemetry: Send> + Send,
         S: Program<roce::Header<C::Telemetry>, Shim = ()>,
         S: Program<roce::Header<C::Telemetry>, Message = Infallible, Timer = Infallible>,
         S: Program<roce::Header<C::Telemetry>, Input = Infallible, Record = Infallible>,

@@ -9,8 +9,8 @@ use margay::model::presets::ns3_datacenter_4dd55d8::{
 };
 use margay::model::presets::{ue_1_1, uet_htsim_65ea315 as uet_preset};
 use margay::model::program::telemetry::Telemetry;
-use margay::model::roce::control::{FixedRate, RateControl};
 use margay::model::roce::{Config, dcqcn, dctcp, hpcc, timely};
+use margay::model::roce::{CongestionControl, FixedRate};
 use margay::model::uet::Nscc;
 use margay::model::{
     Cable, HostId, Input, Link, Marking, Network, NodeMap, Queue, Random, Rate, Roce, Speed,
@@ -181,7 +181,7 @@ fn link(cable: &Cable) -> Link {
     Link::new(Speed::gbps(cable.gbps), cable.delay)
 }
 
-fn roce<C: RateControl + Send + 'static>(
+fn roce<C: CongestionControl + Send + 'static>(
     topology: &Topology,
     nic: u64,
     (config, control): (Config, C),

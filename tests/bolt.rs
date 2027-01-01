@@ -8,7 +8,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::program::bolt as switch;
 use margay::model::roce::Config;
 use margay::model::roce::bolt::{self, Bolt, Header};
-use margay::model::roce::control::{Feedback, Progress, RateControl};
+use margay::model::roce::{CongestionControl, Feedback, Progress};
 use margay::model::{Device, Flow, HostId, Link, Network, Queue, Rate, Roce, Speed};
 
 /// no preamble and no gap
@@ -49,7 +49,7 @@ struct Probe {
     notifications: Vec<(Time, Time, Header)>,
 }
 
-impl RateControl for Probe {
+impl CongestionControl for Probe {
     type Telemetry = Header;
 
     fn stamp(&mut self, progress: Progress) -> Header {

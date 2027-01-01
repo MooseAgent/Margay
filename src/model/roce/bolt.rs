@@ -4,7 +4,7 @@
 //! the paper does not say whether senders pace. these do, their window over the base RTT:
 //! switches take the flag back from most packets of a train
 
-use super::control::{Feedback, Progress, RateControl};
+use super::congestion::{CongestionControl, Feedback, Progress};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use crate::model::port::Speed;
@@ -69,7 +69,7 @@ impl Bolt {
     }
 }
 
-impl RateControl for Bolt {
+impl CongestionControl for Bolt {
     type Telemetry = Header;
 
     fn stamp(&mut self, Progress { at, size }: Progress) -> Header {

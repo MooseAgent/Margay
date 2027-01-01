@@ -1,7 +1,7 @@
 //! DCTCP's reaction to marks as a rate, as the HPCC authors' simulator has it: once a round
 //! trip the rate grows by a step, or falls by the share of packets marked
 
-use super::control::{Feedback, RateControl, window};
+use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 
@@ -44,7 +44,7 @@ impl Dctcp {
     }
 }
 
-impl RateControl for Dctcp {
+impl CongestionControl for Dctcp {
     type Telemetry = ();
 
     fn on_ack(&mut self, ack: &Feedback<()>) {

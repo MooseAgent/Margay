@@ -182,6 +182,7 @@ fn a_host_is_reached_at_the_port_it_has_in_a_network() {
         mss: 1_000,
         header: 64,
         control_size: 64,
+        unscheduled: 100_000,
         rtt_bytes: 100_000,
         cutoffs: Arc::from([]),
         by_bytes_left: false,

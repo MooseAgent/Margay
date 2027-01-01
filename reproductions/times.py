@@ -95,9 +95,9 @@ CASES = {
         "expresspass_2017 fat-tree expresspass.txt",
     ),
     "sird-2025": (
-        [SIRD_SIZES, f"sird_2025 {SIRD} load=70 us=2000 write=sird.txt"],
-        f"{R}/sird-2025/ns-2.sh sird.txt 0.002",
-        f"sird_2025 {SIRD} load=70 us=2000 warm=0 flows=sird.txt",
+        [SIRD_SIZES, f"sird_2025 {SIRD} load=70 us=10000 write=sird.txt"],
+        f"{R}/sird-2025/ns-2.sh sird.txt 0.01",
+        f"sird_2025 {SIRD} load=70 us=10000 warm=0 flows=sird.txt",
     ),
     # YAPS
     "phost-2015": (
@@ -168,8 +168,8 @@ CASES = {
     ),
     "bbr-2016": (
         [],
-        f"{R}/ns-3.sh {R}/bbr-2016/ns-3.cc --loss=10000 --queue=5000",
-        "bbr_2016 loss=10000 queue=5000",
+        f"{R}/ns-3.sh {R}/bbr-2016/ns-3.cc --loss=100 --queue=5000",
+        "bbr_2016 loss=100 queue=5000",
     ),
     # OMNeT++
     "homa-2018": (

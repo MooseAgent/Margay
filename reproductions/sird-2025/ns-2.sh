@@ -40,10 +40,11 @@ ns=$tree/ns2.34/ns-2.34/ns
 if [ ! -x "$ns" ]; then
     DEB_HOST_MULTIARCH=$(cc -print-multiarch)
     export DEB_HOST_MULTIARCH
-    # its configure tests are C of before 1999
+    # its configure tests are C of before 1999, and it does not know the name aarch64
     (
         cd "$(dirname "$ns")" && mkdir -p gen &&
-            sh ./configure --disable-stl --with-tcl-ver=8.6 --with-tk-ver=8.6 \
+            sh ./configure --build="$(uname -m | sed s/aarch64/arm/)-linux-gnu" \
+                --disable-stl --with-tcl-ver=8.6 --with-tk-ver=8.6 \
                 --x-includes=/usr/include --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
                 CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive" &&
             make -j"$(nproc)" ns CCOPT="-O2 -w -fpermissive -DUSE_INTERP_RESULT"

@@ -120,10 +120,10 @@ A 88292 median 1.062 p99 4.237
 B 13200 median 1.241 p99 4.151
 all 101492 median 1.072 p99 4.229
 goodput 52.25 Gb/s, a leaf holds 244.9 kB, at most 624.0
-A 88552 median 1.042 p99 1.187
-B 13217 median 1.107 p99 3.778
-all 101769 median 1.047 p99 1.889
-goodput 51.68 Gb/s, a leaf holds 728.2 kB, at most 3361.3
+A 88549 median 1.042 p99 1.189
+B 13222 median 1.107 p99 3.651
+all 101771 median 1.047 p99 1.885
+goodput 51.68 Gb/s, a leaf holds 756.4 kB, at most 3557.5
 A 88311 median 1.059 p99 4.692
 B 13172 median 1.211 p99 4.258
 all 101483 median 1.070 p99 4.651

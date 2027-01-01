@@ -19,7 +19,7 @@ if [ ! -e "$tree" ]; then
     git -C "$tree" fetch -q --depth 1 "$repository" "$commit"
     git -C "$tree" checkout -q FETCH_HEAD
     # some of the files end their lines with CR LF
-    [ -z "$patch" ] || git -C "$tree" apply --ignore-whitespace "$patch"
+    [ -z "$patch" ] || git -C "$tree" apply --whitespace=nowarn --ignore-whitespace "$patch"
     trap - EXIT
 fi
 
@@ -32,7 +32,7 @@ trap 'rm -rf "$work"' EXIT
     [ -e "$tree/.git" ] && [ "$(git -C "$tree" rev-parse HEAD)" = "$commit" ] &&
         cp "$(git -C "$tree" rev-parse --absolute-git-dir)/index" "$work/index" &&
         git -C "$tree" read-tree --reset HEAD &&
-        { [ -z "$patch" ] || git -C "$tree" apply --cached --ignore-whitespace "$patch"; } &&
+        { [ -z "$patch" ] || git -C "$tree" apply --cached --whitespace=nowarn --ignore-whitespace "$patch"; } &&
         git -C "$tree" diff --numstat --ignore-submodules=untracked >"$work/changes" &&
         ! grep -v '^-' "$work/changes" >&2
 ) || {

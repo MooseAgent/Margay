@@ -1,6 +1,6 @@
 //! message slowdown, goodput and queues under SIRD (Prasopoulos et al., NSDI 2025), and under what
 //! its paper compares it with, on the paper's 144 hosts:
-//!   cargo run --release --features mimalloc --example sird_2025 -- SIZES [scheme=sird] [workload=b] [load=50] [fabric=balanced] [incast=0] [independent=0] [us=10000] [warm=5000] [seed=1] [threads=1] [write=FILE] [flows=FILE] [each=0]
+//!   cargo run --release --features mimalloc --example sird_2025 -- SIZES [scheme=sird] [workload=b] [load=50] [fabric=balanced] [incast=0] [independent=0] [us=10000] [warm=us/2] [seed=1] [threads=1] [write=FILE] [flows=FILE] [each=0]
 //! SIZES is the directory `homa-size-distributions` of github.com/epfl-dcsl/SIRD-Simulator, whose
 //! files have the sizes of workloads a, b and c. `scheme` is sird, homa, dcpim or expresspass.
 //! messages start for `us` microseconds as a Poisson process at every host, each to another host,
@@ -351,12 +351,14 @@ fn main() -> Result<(), Fail> {
     let letter = options.word("workload").unwrap_or("b");
     let (_, name, unit, mean) =
         (WORKLOADS.iter().find(|(known, ..)| *known == letter)).ok_or("workload=a, b or c")?;
-    let time = |name, default| -> Result<Time, Fail> {
-        Ok(Time::ZERO + Duration::from_us(options.number(name, default)?))
-    };
+    let us = options.number("us", 10_000)?;
+    let warm = options.number("warm", us / 2)?;
+    if warm >= us {
+        return Err(format!("warm={warm}: less than us={us}").into());
+    }
     let window = Window {
-        warm: time("warm", 5_000)?,
-        end: time("us", 10_000)?,
+        warm: Time::ZERO + Duration::from_us(warm),
+        end: Time::ZERO + Duration::from_us(us),
         each: options.number("each", 0)? > 0,
         threads: options.number("threads", 1)? as usize,
         seed: options.number("seed", 1)?,
@@ -425,7 +427,9 @@ fn main() -> Result<(), Fail> {
                 .collect();
             let scheduled = if letter == "a" { 5 } else { 7 };
             let mut config = homa::Config {
-                // the payload of a BDP, which that simulator counts on the wire
+                // that simulator counts the payload of what goes without a grant, and the bytes on
+                // the wire of what it grants
+                unscheduled: BDP,
                 rtt_bytes: BDP * 1_442 / 1_538,
                 resend: None,
                 ..homa_2018::homa(scheduled)

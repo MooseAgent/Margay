@@ -55,10 +55,11 @@ tree=$(cd "$tree" && pwd)
 if [ ! -x "$tree/ns" ]; then
     DEB_HOST_MULTIARCH=$(cc -print-multiarch)
     export DEB_HOST_MULTIARCH
-    # its configure tests are C of before 1999
+    # its configure tests are C of before 1999, and it does not know the name aarch64
     (
         cd "$tree" &&
-            sh ./configure --x-includes=/usr/include --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
+            sh ./configure --build="$(uname -m | sed s/aarch64/arm/)-linux-gnu" \
+                --x-includes=/usr/include --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
                 CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive" &&
             make ns
     ) >"$tree/build.log" 2>&1 || { echo "build failed: $tree/build.log" >&2; exit 1; }

@@ -25,6 +25,7 @@ The table shows the largest scenario of each reproduction. Both simulators run t
 | [pHost](../reproductions/phost-2015/README.md) | 144 hosts at 60% load for 100 ms | YAPS | 21.8 s | 5.3 s | 4.1x | 3.9x to 4.1x |
 | [dcPIM](../reproductions/dcpim-2022/README.md) | 144 hosts at 60% load for 10 ms | the authors' own, from YAPS | 36.2 s | 3.2 s | 11x | 11x |
 | [ExpressPass](../reproductions/expresspass-2017/README.md) | 192 hosts at 60% load for 100 ms | ns-2.35 | 26.1 s | 2.3 s | 11x | 11x |
+| [SIRD](../reproductions/sird-2025/README.md) | 144 hosts at 70% load for 10 ms | ns-2.34 | 539 s | 4.9 s | 110x | 110x |
 | [Router buffers](../reproductions/appenzeller-2004/README.md) | 400 TCP flows for 400 s at 155 Mb/s | ns-2.35 | 11.7 s | 1.4 s | 8.6x | 7.3x to 8.6x |
 | [HPCC](../reproductions/hpcc-2019/README.md) | 320 hosts at 50% load for 2 ms | ns-3 | 88.8 s | 2.0 s | 45x | 45x to 63x |
 | [IRN](../reproductions/irn-2018/README.md) | 128 hosts at 40% load for 2 ms | ns-3 | 18.0 s | 0.33 s | 55x | 52x to 55x |

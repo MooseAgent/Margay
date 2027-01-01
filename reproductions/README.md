@@ -40,6 +40,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | the paper, 1,024 hosts | TCP gets 39% of the capacity in a permutation, and 40% in the paper. EQDS gets as much as NDP in both |
 | [Homa](homa-2018/README.md), SIGCOMM 2018 | the authors' simulator on OMNeT++, 144 hosts | mean completion time within 0.5% for 3 workloads and 1.2% for 2 |
 | | the paper | 13 of 15 mean queue lengths identical |
+| [SIRD](sird-2025/README.md), NSDI 2025 | the authors' ns-2, 144 hosts | mean completion time within 0.2% for 2 workloads and 1.5% for the third, 99th percentile slowdown within 1.2% |
+| | the paper, 9 scenarios | 99th percentile slowdown within 3% in 8 of them. The largest queue of a ToR switch is 5x to 15x below that of Homa, and 7x to 15x in the paper |
 | [ExpressPass](expresspass-2017/README.md), SIGCOMM 2017 | the authors' ns-2, 192 hosts | mean FCT within 0.9%. Data rate of a link shared by 4 to 1,024 flows within 0.1 points |
 | [pFabric](pfabric-2013/README.md), SIGCOMM 2013 | the authors' ns-2, 144 hosts | mean FCT within 0.6% for pFabric and 0.3% for DCTCP |
 | | the paper, 10% to 80% load | mean FCT 1.1% to 17.4% above the ideal, and 0.7% to 17.8% in the paper |

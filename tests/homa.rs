@@ -19,6 +19,7 @@ fn config(cutoffs: &[u64], scheduled: u8) -> Config {
         mss: MSS,
         header: HEADER,
         control_size: 64,
+        unscheduled: 10 * u64::from(MSS),
         rtt_bytes: 10 * u64::from(MSS),
         cutoffs: Arc::from(cutoffs),
         by_bytes_left: false,
@@ -90,10 +91,26 @@ fn a_message_alone_goes_at_the_rate_of_its_link() {
     }
 }
 
+/// a sender stops after what goes without a grant, and goes on at the rate of its link once the
+/// first one is there
+#[test]
+fn the_first_grant_comes_after_a_round_trip() {
+    let packet = u64::from(MSS);
+    let config = Config {
+        unscheduled: packet,
+        ..config(&[], 1)
+    };
+    let done = run((&config, LINK, 2), &[(Time::ZERO, 0, 1, 200 * packet)]);
+    let grant = (LINK.speed.time(u64::from(config.control_size) + 8) + LINK.delay) * 2;
+    let end = in_a_row(packet) + grant + in_a_row(199 * packet);
+    assert_eq!(done, [Some(Time::ZERO + end)]);
+}
+
 /// RTTbytes end within a packet, which is short then. of all that follow none is
 #[test]
 fn grants_are_for_whole_packets() {
     let config = Config {
+        unscheduled: 10 * u64::from(MSS) + 700,
         rtt_bytes: 10 * u64::from(MSS) + 700,
         ..config(&[], 1)
     };

@@ -62,7 +62,9 @@ source "$scripts/coord/config/common.sh"
 source "$scripts/coord/config/nsdi25/large-scale-common.default"
 source "$scripts/coord/util.sh"
 transp_prots=x simulation_name_l=x
-homa_workload_type=$(($(printf '%d' "'$workload") - 94)) # a is W3 of Homa's paper
+# a is W3 of Homa's paper. their runs of it set the scheduled classes, and the others do not
+homa_workload_type=$(($(printf '%d' "'$workload") - 94))
+[ "$workload" != a ] || homa_adaptive_sched_prio_levels_l=5
 req_interval_distr=manual req_target_distr=manual req_size_distr=manual
 manual_req_interval_file_l=x mean_req_size_B_l=1000 client_injection_rate_gbps=50
 duration_modifier_l=$seconds trace_last_ratio=1.0

@@ -115,6 +115,23 @@ queues, KiB       mean     max
 rack to spine       1.4    17.2
 spine to rack       1.4    20.7
 rack to host       11.3    50.6
+$ for scheme in sird homa dcpim expresspass; do sird_2025 . scheme=$scheme workload=a load=60 incast=7 us=600 warm=300; done
+A 88291 median 1.063 p99 4.248
+B 13203 median 1.245 p99 4.161
+all 101494 median 1.073 p99 4.240
+goodput 52.29 Gb/s, a leaf holds 248.2 kB, at most 626.1
+A 88548 median 1.042 p99 1.192
+B 13220 median 1.108 p99 3.700
+all 101768 median 1.047 p99 1.893
+goodput 51.74 Gb/s, a leaf holds 758.8 kB, at most 3522.0
+A 88239 median 1.068 p99 5.098
+B 13155 median 1.259 p99 4.672
+all 101394 median 1.081 p99 5.055
+goodput 51.44 Gb/s, a leaf holds 268.7 kB, at most 671.0
+A 61578 median 3.565 p99 71.504
+B 6333 median 16.379 p99 59.792
+all 67911 median 3.596 p99 71.073
+goodput 29.39 Gb/s, a leaf holds 12.6 kB, at most 26.4
 $ for flows in 4 16; do expresspass_2017 dumbbell $flows ms=4; done
 4 flows: data take 95.1% of the link, queue 1.54 KB at most, sampled every us, Jain's index 0.969
 16 flows: data take 91.7% of the link, queue 3.08 KB at most, sampled every us, Jain's index 0.831

@@ -769,7 +769,7 @@ fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "a packet of a class the port has no queue for")]
+#[should_panic(expected = "a packet of class 1 at port 0, which has 1 queues")]
 fn a_class_needs_a_queue() {
     // the open-loop sender of these tests sends in class 1
     let (mut network, hosts) = star(2, &[CONTROL]);
@@ -820,27 +820,29 @@ fn queues_that_cannot_be_are_refused() {
     ] {
         assert_eq!(refused(&right), None, "{right:?}");
     }
-    let in_order = "marking begins no later than it is certain, with a probability of 1 at most";
     for (wrong, why) in [
         (vec![], "a port has a queue at least"),
         (vec![plain; 33], "a port has 32 classes at most"),
         (
             vec![plain, trimming(64, 2)],
-            "trimmed packets need a queue of their class",
+            "trimming.class is that of a queue",
+        ),
+        (vec![plain, trimming(0, 0)], "trimming.size is 1 at least"),
+        (
+            vec![marking(2, 1, always)],
+            "marking.kmin is marking.kmax at most",
         ),
         (
-            vec![plain, trimming(0, 0)],
-            "a trimmed packet has a byte at least",
+            vec![marking(1, 2, always + 1)],
+            "marking.pmax is Marking::ALWAYS at most",
         ),
-        (vec![marking(2, 1, always)], in_order),
-        (vec![marking(1, 2, always + 1)], in_order),
         (
             vec![takes_turns(0)],
-            "a class with a quantum of 0 never sends",
+            "round_robin has a quantum of 1 at least",
         ),
         (
             vec![takes_turns(9), plain, takes_turns(9)],
-            "classes that take turns are next to each other",
+            "classes with round_robin are next to each other",
         ),
     ] {
         assert_eq!(refused(&wrong), Some(why));

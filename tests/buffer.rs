@@ -9,9 +9,9 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, Link, Managed, Network, NodeMap, OpenLoop,
-    Pfc, PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin, Speed,
-    Trimming, WhileDown, Xoff, open_loop,
+    Alpha, Buffer, Classes, CreditLimit, Device, Flow, HostId, Link, Managed, Network, NodeMap,
+    OpenLoop, Pfc, PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin,
+    Speed, Trimming, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -111,7 +111,11 @@ impl Ran {
 #[test]
 fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
     let size = 1_000_000;
-    for (alpha, share) in [(Alpha::new(1, 1), 1.0), (Alpha::new(1, 4), 0.25), (Alpha::new(8, 1), 8.0)] {
+    for (alpha, share) in [
+        (Alpha::new(1, 1), 1.0),
+        (Alpha::new(1, 4), 0.25),
+        (Alpha::new(8, 1), 8.0),
+    ] {
         for k in [1u32, 2, 4] {
             let buffer = Buffer {
                 alpha: Some(alpha),
@@ -199,7 +203,7 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
     let (xoff, each) = (100 * PACKET, 2_000);
     let buffer = Buffer {
         pfc: Some(Pfc {
-            classes: 1 << 1,
+            classes: Classes::of(&[1]),
             xoff: Xoff::Bytes(xoff),
             xon_offset: 10 * PACKET,
         }),
@@ -223,9 +227,9 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
 
 /// a switch whose class `data` is lossless, with these queues
 fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
-    let cbfc = ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000));
+    let cbfc = ue_1_1::cbfc(Classes::of(&[1]), 64, CreditLimit::PerClass(1_000));
     let pfc = Pfc {
-        classes: 1 << 1,
+        classes: Classes::of(&[1]),
         xoff: Xoff::Bytes(0),
         xon_offset: 0,
     };
@@ -294,7 +298,7 @@ fn a_pause_stops_flows_that_meet_no_congestion() {
         ..Buffer::new(200 * PACKET)
     };
     let pfc = Pfc {
-        classes: 1 << 1,
+        classes: Classes::of(&[1]),
         xoff: Xoff::Free(Alpha::new(1, 8)),
         xon_offset: 2 * PACKET,
     };
@@ -318,7 +322,7 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
     for senders in [2u32, 4, 8] {
         let buffer = Buffer {
             pfc: Some(Pfc {
-                classes: 1 << 1,
+                classes: Classes::of(&[1]),
                 xoff: Xoff::Free(Alpha::new(1, 8)),
                 xon_offset: 0,
             }),
@@ -354,7 +358,7 @@ fn a_buffer_fares_the_same_in_both_orders() {
     let buffer = Buffer {
         alpha: Some(Alpha::new(1, 2)),
         pfc: Some(Pfc {
-            classes: 1 << 1,
+            classes: Classes::of(&[1]),
             xoff: Xoff::Free(Alpha::new(1, 4)),
             xon_offset: 20_000,
         }),

@@ -190,7 +190,7 @@ impl<F> Flows<F> {
 impl ConWeave {
     #[track_caller]
     pub fn new(config: Config) -> ConWeave {
-        check_range("paths", config.paths, 1..=u32::MAX);
+        check_range("paths", config.paths, 1..);
         check_span("reply", config.reply);
         check_span("inactive", config.inactive);
         check_span("path_busy", config.path_busy);

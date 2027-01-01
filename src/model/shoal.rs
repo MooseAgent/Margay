@@ -45,7 +45,7 @@ impl Config {
 
     #[track_caller]
     fn check(&self) {
-        check_range("nodes", self.nodes, 2..=u32::MAX);
+        check_range("nodes", self.nodes, 2..);
         check_cycle(("nodes", self.nodes), ("slot", self.slot));
         check_less(("guard", self.guard), ("slot", self.slot));
         check_control("cell_size", self.cell_size);

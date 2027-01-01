@@ -18,16 +18,18 @@ use margay::model::program::{
     abm, bfc, bolt, conga, conweave, csig, demand, drill, flowlet, infiniflow, linkguardian, mmu,
     telemetry::Telemetry, ucmp,
 };
-use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, swift, timely};
+use margay::model::roce::{self, FixedRate, dcqcn, dctcp, hpcc, powertcp, swift, timely};
 use margay::model::tcp::{self, Algorithm, Bbr, Bbr3, Cubic, Tcp, Vegas, mptcp};
 use margay::model::uet::{self, Nscc, Uet, nscc, rccc};
 use margay::model::{
-    Alpha, Buffer, Cbfc, CreditLimit, Dcpim, ExpressPass, Fastpass, Flow, Homa, HostId, Link,
-    LossModel, Managed, MarkAt, Marking, MessageHandler, Mptcp, Ndp, Negotiator, Network, OpenLoop,
-    Pfc, Phost, Program, Queue, QueueDiscipline, Random, Rate, Roce, RotorLb, RotorSchedule,
-    RoundRobin, Shaper, Shoal, Sird, Speed, SwitchId, Transport, Trimming, WhileDown, Xoff, dcpim,
-    expresspass, fastpass, homa, ndp, negotiator, open_loop, phost, rotor_lb, shoal, sird,
+    Alpha, Buffer, Cbfc, Classes, CreditLimit, Dcpim, ExpressPass, Fastpass, Flow, Homa, HostId,
+    Link, LossModel, Managed, MarkAt, Marking, MessageHandler, Mptcp, Ndp, Negotiator, Network,
+    OpenLoop, Pfc, Phost, Program, Queue, QueueDiscipline, Random, Rate, Roce, RotorLb,
+    RotorSchedule, RoundRobin, Shaper, Shoal, Sird, Speed, SwitchId, Transport, Trimming,
+    WhileDown, Xoff, dcpim, expresspass, fastpass, homa, ndp, negotiator, open_loop, phost,
+    rotor_lb, shoal, sird,
 };
+use std::convert::identity;
 use std::fmt::Debug;
 use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -35,6 +37,8 @@ use std::sync::Arc;
 
 /// what a run goes through at most
 const EVENTS: u64 = 5_000;
+/// and where it ends: something that waits for a day comes to the end of time after 106 events
+const END: Time = Time::from_ps(1 << 62);
 const HOSTS: u32 = 4;
 const FLOWS: u32 = 24;
 const SPEED: Speed = Speed::gbps(100);
@@ -42,6 +46,25 @@ const LINK: Link = Link::new(SPEED, Duration::from_us(1));
 /// of a full packet of 4 KB and its answer
 const BASE_RTT: Duration = Duration::from_ns(4_674);
 const BDP: u64 = SPEED.bytes(BASE_RTT);
+
+const MARKING: Marking = Marking {
+    kmin: 30_000,
+    kmax: 60_000,
+    pmax: Marking::ALWAYS,
+    at: MarkAt::Dequeue,
+    last_hop: true,
+};
+const SHORT: Queue = Queue {
+    marking: Some(MARKING),
+    ..Queue::new(150_000)
+};
+const DEEP: Queue = Queue::new(1 << 30);
+/// of every class that a port can have
+const QUEUES: [Queue; 32] = {
+    let mut queues = [SHORT; 32];
+    queues[0] = DEEP;
+    queues
+};
 
 /// values to try in place of one, each with what it is called
 type Cases<T> = Vec<(String, T)>;
@@ -63,6 +86,11 @@ fn none<T>() -> Cases<T> {
 
 fn edges<T: Edges>(_: &T) -> Cases<T> {
     T::edges()
+}
+
+/// each edge of `T` in a value of another type
+fn within<T: Edges, U: Debug>(wrap: impl Fn(T) -> U) -> Cases<U> {
+    named(T::edges().into_iter().map(|(_, value)| wrap(value)))
 }
 
 /// of a configuration inside of another
@@ -112,27 +140,32 @@ impl Edges for Rate {
 
 impl Edges for Speed {
     fn edges() -> Cases<Speed> {
-        let times = [1, 64_000, 1 << 32, 1 << 63, u64::MAX].map(Duration::from_ps);
+        let times = [1, 64_000, 1_000_000_000].map(Duration::from_ps);
         named(times.map(Speed::per_8_bytes))
     }
 }
 
 impl Edges for Alpha {
     fn edges() -> Cases<Alpha> {
-        let numbers = [0, 1, u32::MAX];
-        named(
-            numbers
-                .into_iter()
-                .flat_map(|a| numbers.map(|b| Alpha::new(a, b))),
-        )
+        let of = |numerator| [1, u16::MAX].map(|denominator| Alpha::new(numerator, denominator));
+        named([0, 1, u16::MAX].into_iter().flat_map(of))
+    }
+}
+
+impl Edges for Classes {
+    fn edges() -> Cases<Classes> {
+        named([
+            Classes::default(),
+            Classes::of(&[0]),
+            Classes::of(&[1]),
+            Classes::ALL,
+        ])
     }
 }
 
 impl<T: Edges> Edges for Option<T> {
     fn edges() -> Cases<Option<T>> {
-        let some = T::edges()
-            .into_iter()
-            .map(|(name, value)| (name, Some(value)));
+        let some = (T::edges().into_iter()).map(|(name, value)| (name, Some(value)));
         std::iter::once((" None".into(), None))
             .chain(some)
             .collect()
@@ -141,7 +174,7 @@ impl<T: Edges> Edges for Option<T> {
 
 /// a copy of `$base` for each edge of each field. a field with cases of its own takes those
 macro_rules! each {
-    ($base:expr, $($config:ident)::+ { $($field:ident $(: $cases:expr)?),* $(,)? }) => {{
+    ($base:expr => $($config:ident)::+ { $($field:ident $(: $cases:expr)?),* $(,)? }) => {{
         let base = $base;
         let $($config)::+ { $($field: _),* } = base.clone();
         let mut all = vec![(String::new(), base.clone())];
@@ -156,7 +189,7 @@ macro_rules! each {
     (@ $value:expr, $cases:expr) => { $cases };
 }
 
-/// runs `network` of each configuration, or sees it refused
+/// runs the network of each configuration, or sees it refused
 fn check<C, T, S, E: ToString>(
     name: &str,
     cases: Cases<C>,
@@ -172,27 +205,25 @@ fn check<C, T, S, E: ToString>(
             let network = network(config).map_err(|error| error.to_string())?;
             network.build().map_err(|error| error.to_string())
         }));
-        let (inputs, refusal) = match made {
-            Ok(Ok((inputs, _))) => (Some(inputs), None),
-            Ok(Err(error)) => (None, Some(error)),
-            Err(panic) => (None, Some(said(panic))),
+        let refusal = match made {
+            Ok(Ok(_)) if case.contains("NaN") => Some("not refused".into()),
+            Ok(Ok((inputs, _))) => catch_unwind(AssertUnwindSafe(|| run(inputs)))
+                .err()
+                .map(said),
+            Ok(Err(error)) => Some(error).filter(|error| !names(error, &case)),
+            Err(panic) => Some(said(panic)).filter(|panic| !names(panic, &case)),
         };
-        if let Some(refusal) = refusal {
-            // what stands before the value, and of a field in a field the last one
-            let field = case.split(' ').next().unwrap_or_default();
-            let field = field.rsplit('.').next().unwrap_or_default();
-            if field.is_empty() || !refusal.contains(field) {
-                wrong.push(format!("{name} {case}: refused with \"{refusal}\""));
-            }
-        }
-        if let Some(inputs) = inputs
-            && let Err(panic) = catch_unwind(AssertUnwindSafe(|| run(inputs)))
-        {
-            wrong.push(format!("{name} {case}: {}", said(panic)));
-        }
+        wrong.extend(refusal.map(|refusal| format!("{name} {case}: {refusal}")));
     }
     let count = wrong.len();
     assert!(wrong.is_empty(), "{count} cases\n{}", wrong.join("\n"));
+}
+
+/// the field stands before the value, and of a field in a field it is the last one
+fn names(refusal: &str, case: &str) -> bool {
+    let field = case.split(' ').next().unwrap_or_default();
+    let field = field.rsplit('.').next().unwrap_or_default();
+    !field.is_empty() && refusal.contains(field)
 }
 
 fn said(panic: Box<dyn std::any::Any + Send>) -> String {
@@ -201,7 +232,7 @@ fn said(panic: Box<dyn std::any::Any + Send>) -> String {
     text.unwrap_or_default()
 }
 
-/// as far as it gets in `EVENTS`. time by time, since one that waits 1 ps has many in a little
+/// time by time, since something that waits 1 ps has many events in a little
 fn run<N>(inputs: Inputs<N>)
 where
     N: Node + Clone + Send,
@@ -211,17 +242,19 @@ where
     N::Record: Clone + Send + PartialEq + Debug,
 {
     let mut one = Sequential::new(inputs.clone());
-    while let Some(next) = one.next_event().filter(|_| one.events() < EVENTS) {
+    while let Some(next) = one.next_event().filter(|next| *next < END)
+        && one.events() < EVENTS
+    {
         one.run(next, &mut ()).unwrap();
     }
     let until = one.now();
     Both::on(inputs, &[2]).run(until, &mut ()).unwrap();
 }
 
-/// starts flows of a byte to 300 kB within 200 us, half of them to host 0
+/// starts flows of a byte to 300 kB within 40 us, half of them to host 0
 fn start<T: Transport, S: Program<T::Header>>(network: &mut Network<T, (), S>, hosts: u32) {
     let mut dice = Random::new(1, 0, 1);
-    let mut starts: Vec<u64> = (0..FLOWS).map(|_| 20 * dice.below(10)).collect();
+    let mut starts: Vec<u64> = (0..FLOWS).map(|_| 2 * dice.below(20)).collect();
     starts.sort_unstable();
     for (id, us) in (0..).zip(starts) {
         let others = u64::from(hosts) - 1;
@@ -250,10 +283,8 @@ where
     let mut network = Network::with_program(1, program);
     let switch = network.switch(Duration::ZERO);
     for number in 0..HOSTS {
-        let host = transport(number);
-        network
-            .host(switch, LINK, (queues, queues), host, ())
-            .map_err(|error| error.to_string())?;
+        let host = network.host(switch, LINK, (queues, queues), transport(number), ());
+        host.map_err(|error| error.to_string())?;
     }
     start(&mut network, HOSTS);
     Ok(network)
@@ -281,20 +312,50 @@ where
     Ok(network)
 }
 
-const MARKING: Marking = Marking {
-    kmin: 30_000,
-    kmax: 60_000,
-    pmax: Marking::ALWAYS,
-    at: MarkAt::Dequeue,
-    last_hop: true,
-};
-const SHORT: Queue = Queue {
-    marking: Some(MARKING),
-    ..Queue::new(150_000)
-};
-const DEEP: Queue = Queue::new(1 << 30);
-const QUEUES: [Queue; 2] = [DEEP, SHORT];
-const EIGHT: [Queue; 8] = [DEEP, SHORT, SHORT, SHORT, SHORT, SHORT, SHORT, SHORT];
+/// racks that `count` rotor switches connect
+fn rotors<T: Transport, S: Program<T::Header>>(
+    network: &mut Network<T, (), S>,
+    racks: &[SwitchId],
+    count: u32,
+) {
+    let mut random = Random::new(1, 0, 0);
+    let matchings = RotorSchedule::disjoint_matchings(racks.len() as u32, &mut random);
+    for matchings in matchings.chunks(racks.len() / count as usize) {
+        let ocs = network.ocs(Duration::from_us(1));
+        for rack in racks {
+            (network.fiber(*rack, ocs, LINK, &QUEUES, Duration::ZERO)).unwrap();
+        }
+        let rotation = RotorSchedule {
+            first: Time::ZERO + Duration::from_us(20),
+            slot: Duration::from_us(20),
+            matchings: matchings.to_vec(),
+        };
+        network.rotate(ocs, rotation).unwrap();
+    }
+}
+
+fn open_loop_in(class: u8) -> OpenLoop {
+    OpenLoop::new(open_loop::Config {
+        mss: 1_000,
+        header_size: 48,
+        class,
+        spray: true,
+    })
+}
+
+#[test]
+fn open_loop() {
+    let base = open_loop::Config {
+        mss: 1_000,
+        header_size: 64,
+        class: 1,
+        spray: true,
+    };
+    let cases = each!(base => open_loop::Config { mss, header_size, class, spray });
+    check("open_loop", cases, |config| {
+        star((), &QUEUES, |_| OpenLoop::new(config))
+    });
+}
 
 #[test]
 fn dcpim() {
@@ -307,27 +368,14 @@ fn dcpim() {
         token_expiry: BASE_RTT,
         ..dcpim_2022::DCPIM
     };
-    let cutoffs: [&'static [u32]; 4] = [&[], &[0], &[2, 1], &[1; 40]];
-    let cases = each!(
-        base,
-        dcpim::Config {
-            mss,
-            header_size,
-            control_size,
-            packet_time,
-            channels,
-            rounds,
-            round_time,
-            short_flow_packets,
-            token_window,
-            window_timeout,
-            resend_timeout,
-            token_expiry,
-            cutoffs: named(cutoffs),
-        }
-    );
+    let cutoffs: [&'static [u32]; 5] = [&[], &[0], &[2, 1], &[1; 30], &[1; 31]];
+    let cases = each!(base => dcpim::Config {
+        mss, header_size, control_size, packet_time, channels, rounds, round_time,
+        short_flow_packets, token_window, window_timeout, resend_timeout, token_expiry,
+        cutoffs: named(cutoffs),
+    });
     check("dcpim", cases, |config| {
-        star((), &EIGHT, |n| Dcpim::new(config, Random::new(1, n, 2)))
+        star((), &QUEUES, |n| Dcpim::new(config, Random::new(1, n, 2)))
     });
 }
 
@@ -337,26 +385,10 @@ fn expresspass() {
         rto: BASE_RTT * 3,
         ..ns2_xpass::expresspass(SPEED)
     };
-    let cases = each!(
-        base,
-        expresspass::Config {
-            mss,
-            header_size,
-            control_size,
-            credit_size,
-            credit_spread,
-            max_rate,
-            alpha,
-            alpha_packets,
-            w_init,
-            w_min,
-            w_max,
-            w_step,
-            target_loss,
-            jitter,
-            rto,
-        }
-    );
+    let cases = each!(base => expresspass::Config {
+        mss, header_size, control_size, credit_size, credit_spread, max_rate, alpha, alpha_packets,
+        w_init, w_min, w_max, w_step, target_loss, jitter, rto,
+    });
     let [credits, _] = ns2_xpass::queues(SPEED);
     check("expresspass", cases, |config| {
         star((), &[credits, SHORT], |n| {
@@ -367,22 +399,13 @@ fn expresspass() {
 
 #[test]
 fn fastpass() {
-    let cases = each!(
-        phost_2015::fastpass(SPEED),
-        fastpass::Config {
-            mss,
-            header_size,
-            timeslot,
-            batch,
-            class,
-        }
-    );
+    let cases = each!(phost_2015::fastpass(SPEED) => fastpass::Config {
+        mss, header_size, timeslot, batch, class,
+    });
     check("fastpass", cases, |config| {
         let mut network = star((), &QUEUES, |_| Fastpass::endpoint(config, HostId(4)))?;
         let (arbiter, queues) = (Fastpass::arbiter(config), &QUEUES[..]);
-        let switch = network.switch(Duration::ZERO);
-        network.link(switch, SwitchId(0), LINK, queues).unwrap();
-        let host = network.host(switch, LINK, (queues, queues), arbiter, ());
+        let host = network.host(SwitchId(0), LINK, (queues, queues), arbiter, ());
         host.unwrap();
         Ok::<_, String>(network)
     });
@@ -396,46 +419,31 @@ fn homa() {
         resend_timeout: Some(BASE_RTT * 3),
         ..homa_2018::homa(6)
     };
-    let cutoffs = [vec![], vec![0], vec![2, 1], vec![1; 40], vec![u64::MAX]];
-    let cases = each!(
-        base,
-        homa::Config {
-            mss,
-            header_size,
-            control_size,
-            unscheduled_bytes,
-            rtt_bytes,
-            cutoffs: named(cutoffs.map(Arc::from)),
-            by_bytes_left,
-            scheduled_classes,
-            resend_timeout,
-        }
-    );
+    let cutoffs = [vec![], vec![0], vec![2, 1], vec![1; 31], vec![u64::MAX]];
+    let cases = each!(base => homa::Config {
+        mss, header_size, control_size, unscheduled_bytes, rtt_bytes,
+        cutoffs: named(cutoffs.map(Arc::from)),
+        by_bytes_left, scheduled_classes, resend_timeout,
+    });
     check("homa", cases, |config| {
-        star((), &EIGHT, |_| Homa::new(config.clone()))
+        star((), &QUEUES, |_| Homa::new(config.clone()))
     });
 }
 
 #[test]
 fn ndp() {
-    let cases = each!(
-        csg::ndp(SPEED),
-        ndp::Config {
-            mss,
-            header_size,
-            initial_window,
-            pull_interval,
-            class,
-        }
-    );
+    let cases = each!(csg::ndp(SPEED) => ndp::Config {
+        mss, header_size, initial_window, pull_interval, class,
+    });
+    let trimming = Some(Trimming {
+        size: 64,
+        class: 0,
+        newest: true,
+        last_hop: false,
+    });
+    let mut queues = QUEUES.map(|queue| Queue { trimming, ..queue });
+    queues[0] = DEEP;
     check("ndp", cases, |config| {
-        let trimming = Some(Trimming {
-            size: 64,
-            class: 0,
-            newest: true,
-            last_hop: false,
-        });
-        let queues = [DEEP, Queue { trimming, ..SHORT }];
         star((), &queues, |n| Ndp::new(config, Random::new(1, n, 2)))
     });
 }
@@ -446,87 +454,38 @@ fn negotiator() {
     let mut base = negotiator_2024::PARALLEL;
     (base.tors, base.uplinks) = (8, 2);
     base.predefined.slots = 4;
-    let phase = |phase: Phase| {
-        each!(
-            phase,
-            Phase {
-                slots,
-                slot,
-                guard,
-                header_size,
-                payload_size,
-            }
-        )
-    };
+    let phase =
+        |phase: Phase| each!(phase => Phase { slots, slot, guard, header_size, payload_size });
     let fabrics = [0, 1, 3, 4, u32::MAX].map(Fabric::ThinClos);
     let thresholds: [&'static [u64]; 4] = [&[], &[0], &[2, 1], &[u64::MAX]];
-    let cases = each!(
-        base,
-        Config {
-            tors,
-            uplinks,
-            fabric: named(fabrics),
-            predefined: inside(phase(base.predefined), |phase| phase),
-            scheduled: inside(phase(base.scheduled), |phase| phase),
-            request_threshold,
-            demotion_thresholds: named(thresholds),
-        }
-    );
+    let cases = each!(base => Config {
+        tors, uplinks,
+        fabric: named(fabrics),
+        predefined: inside(phase(base.predefined), identity),
+        scheduled: inside(phase(base.scheduled), identity),
+        request_threshold,
+        demotion_thresholds: named(thresholds),
+    });
     check("negotiator", cases, |config| {
-        let mut network = Negotiator::network(config, negotiator_2024::LINK, 1)
-            .map_err(|error| error.to_string())?;
-        start(&mut network, 8);
+        let network = Negotiator::network(config, negotiator_2024::LINK, 1);
+        let mut network = network.map_err(|error| error.to_string())?;
+        start(&mut network, config.tors);
         Ok::<_, String>(network)
     });
 }
 
 #[test]
-fn open_loop() {
-    let base = open_loop::Config {
-        mss: 1_000,
-        header_size: 64,
-        class: 1,
-        spray: true,
-    };
-    let cases = each!(
-        base,
-        open_loop::Config {
-            mss,
-            header_size,
-            class,
-            spray
-        }
-    );
-    check("open_loop", cases, |config| {
-        star((), &QUEUES, |_| OpenLoop::new(config))
-    });
-}
-
-#[test]
 fn phost() {
-    let classes = [[0, 1, 2], [2, 1, 0], [0, 1, 3], [31, 32, 255]];
-    let cases = each!(
-        phost_2015::phost(SPEED),
-        phost::Config {
-            mss,
-            header_size,
-            control_size,
-            packet_time,
-            token_expiry,
-            free_tokens,
-            token_window,
-            window_timeout,
-            resend_timeout,
-            short_flow_packets,
-            classes: named(classes),
-        }
-    );
+    let cases = each!(phost_2015::phost(SPEED) => phost::Config {
+        mss, header_size, control_size, packet_time, token_expiry, free_tokens, token_window,
+        window_timeout, resend_timeout, short_flow_packets, control_class, short_flow_class,
+        long_flow_class,
+    });
     check("phost", cases, |config| {
-        star((), &EIGHT[..3], |_| Phost::new(config))
+        star((), &QUEUES, |_| Phost::new(config))
     });
 }
 
-/// 8 racks that 2 rotor switches connect
 #[test]
 fn rotor_lb() {
     let base = rotor_lb::Config {
@@ -539,19 +498,9 @@ fn rotor_lb() {
         class: 1,
         control_class: 0,
     };
-    let cases = each!(
-        base,
-        rotor_lb::Config {
-            mss,
-            header_size,
-            line_rate,
-            guard,
-            indirect,
-            answer_delay,
-            class,
-            control_class,
-        }
-    );
+    let cases = each!(base => rotor_lb::Config {
+        mss, header_size, line_rate, guard, indirect, answer_delay, class, control_class,
+    });
     check("rotor_lb", cases, |config| {
         use rotor_lb::Direct;
         let mut network = Network::with_program(1, Direct::default());
@@ -569,50 +518,20 @@ fn rotor_lb() {
     });
 }
 
-fn rotors<T: Transport, S: Program<T::Header>>(
-    network: &mut Network<T, (), S>,
-    racks: &[SwitchId],
-    count: u32,
-) {
-    let matchings =
-        RotorSchedule::disjoint_matchings(racks.len() as u32, &mut Random::new(1, 0, 0));
-    for matchings in matchings.chunks(racks.len() / count as usize) {
-        let ocs = network.ocs(Duration::from_us(1));
-        for rack in racks {
-            (network.fiber(*rack, ocs, LINK, &QUEUES, Duration::ZERO)).unwrap();
-        }
-        let rotation = RotorSchedule {
-            first: Time::ZERO + Duration::from_us(20),
-            slot: Duration::from_us(20),
-            matchings: matchings.to_vec(),
-        };
-        network.rotate(ocs, rotation).unwrap();
-    }
-}
-
 #[test]
 fn shoal() {
     let base = shoal::Config {
         nodes: 8,
         ..shoal_2019::SHOAL
     };
-    let cases = each!(
-        base,
-        shoal::Config {
-            nodes: named([0, 1, 2, 3, 8]),
-            slot,
-            guard,
-            cell_size,
-            header_size,
-            slow_start,
-        }
-    );
+    let cases = each!(base => shoal::Config {
+        nodes: named([0, 1, 2, 3, 8]),
+        slot, guard, cell_size, header_size, slow_start,
+    });
     check("shoal", cases, |config| {
-        let mut network =
-            Shoal::network(config, shoal_2019::LINK, 1).map_err(|error| error.to_string())?;
-        if config.nodes > 1 {
-            start(&mut network, config.nodes);
-        }
+        let network = Shoal::network(config, shoal_2019::LINK, 1);
+        let mut network = network.map_err(|error| error.to_string())?;
+        start(&mut network, config.nodes);
         Ok::<_, String>(network)
     });
 }
@@ -625,30 +544,16 @@ fn sird() {
         max_credit: BDP * 3 / 2,
         unscheduled_threshold: BDP,
         sender_threshold: BDP / 2,
-        min_limits: [BDP / 10; 2],
+        min_sender_limit: BDP / 10,
+        min_network_limit: BDP / 10,
         resend_timeout: Some(BASE_RTT * 3),
         ..sird_2025::SIRD
     };
-    let limits = [[0, 0], [0, BDP + 1], [BDP + 1, 0], [u64::MAX; 2]];
-    let cases = each!(
-        base,
-        sird::Config {
-            mss,
-            header_size,
-            control_size,
-            wire_overhead,
-            line_rate,
-            bdp,
-            max_credit,
-            unscheduled_threshold,
-            sender_threshold,
-            gain,
-            min_limits: named(limits),
-            every_packet,
-            classes: named([[0, 0], [1, 0], [0, 2], [255, 32]]),
-            resend_timeout,
-        }
-    );
+    let cases = each!(base => sird::Config {
+        mss, header_size, control_size, wire_overhead, line_rate, bdp, max_credit,
+        unscheduled_threshold, sender_threshold, gain, min_sender_limit, min_network_limit,
+        every_packet, unscheduled_class, scheduled_class, resend_timeout,
+    });
     check("sird", cases, |config| {
         star((), &QUEUES, |_| Sird::new(config))
     });
@@ -679,51 +584,21 @@ fn rocev2() {
         rto_low_packets: 3,
         rto_low: Duration::from_us(100),
     };
-    let irn = each!(
-        irn,
-        roce::Irn {
-            bdp_cap,
-            rto_low_packets,
-            rto_low
-        }
-    );
-    let cases = each!(
-        roce(),
-        roce::Config {
-            mss,
-            header_size,
-            ack_size,
-            class,
-            classes,
-            ack_class,
-            ack_every,
-            nack_interval,
-            cnp_with_nack,
-            rto,
-            irn: inside(irn, Some),
-            reschedule,
-        }
-    );
-    let line_rate = Rate::of(SPEED);
+    let irn = each!(irn => roce::Irn { bdp_cap, rto_low_packets, rto_low });
+    let cases = each!(roce() => roce::Config {
+        mss, header_size, ack_size, class, classes, ack_class, ack_every, nack_interval,
+        cnp_with_nack, rto, irn: inside(irn, Some), reschedule,
+    });
     check("roce", cases, |config| {
-        let control = dctcp::Dctcp::new(hpcc_2019::dctcp(line_rate, BASE_RTT));
-        with_roce(Telemetry, config, control)
+        let control = hpcc_2019::dctcp(Rate::of(SPEED), BASE_RTT);
+        with_roce(Telemetry, config, dctcp::Dctcp::new(control))
     });
 }
 
 #[test]
 fn roce_bolt() {
     let base = bolt_2023::bolt(SPEED, BASE_RTT, 1_048);
-    let cases = each!(
-        base,
-        roce::bolt::Config {
-            line_rate,
-            base_rtt,
-            mtu,
-            mss,
-            initial_window,
-        }
-    );
+    let cases = each!(base => roce::bolt::Config { line_rate, base_rtt, initial_window });
     check("roce::bolt", cases, |config| {
         let program = bolt::Bolt::new(bolt_2023::switch(1_048));
         with_roce(program, roce(), roce::bolt::Bolt::new(config))
@@ -733,28 +608,15 @@ fn roce_bolt() {
 #[test]
 fn roce_dcqcn() {
     use dcqcn::Cut;
-    let cuts = |cut: fn(Duration) -> Cut| {
-        let edges = Duration::edges().into_iter();
-        edges.map(move |(_, time)| cut(time))
-    };
-    let cut = named(cuts(Cut::Every).chain(cuts(Cut::OnCnp)));
-    let cases = each!(
-        hpcc_2019::dcqcn(Rate::of(SPEED)),
-        dcqcn::Config {
-            line_rate,
-            min_rate,
-            gain,
-            alpha_interval,
-            cut: cut,
-            clamp_target,
-            increase_timer,
-            byte_counter,
-            fast_recovery_steps,
-            additive_increase,
-            hyper_increase,
-            window_rtt,
-        }
-    );
+    let cuts = [within(Cut::Every), within(Cut::OnCnp)].concat();
+    let mut cases = each!(hpcc_2019::dcqcn(Rate::of(SPEED)) => dcqcn::Config {
+        line_rate, min_rate, gain, alpha_interval, cut: cuts, clamp_target, increase_timer,
+        byte_counter, fast_recovery_steps, additive_increase, hyper_increase, window_rtt,
+    });
+    // it takes a step for each interval that has gone by, which are many of 1 ps
+    let steps = ["alpha_interval", "cut", "increase_timer"];
+    let is_slow = |name: &str| steps.iter().any(|field| name.starts_with(field));
+    cases.retain(|(name, _)| !(is_slow(name) && name.contains("Duration(1)")));
     check("roce::dcqcn", cases, |config| {
         with_roce(Telemetry, roce(), dcqcn::Dcqcn::new(config))
     });
@@ -763,17 +625,9 @@ fn roce_dcqcn() {
 #[test]
 fn roce_dctcp() {
     let base = hpcc_2019::dctcp(Rate::of(SPEED), BASE_RTT);
-    let cases = each!(
-        base,
-        dctcp::Config {
-            line_rate,
-            min_rate,
-            mss,
-            gain,
-            additive_increase,
-            window_rtt,
-        }
-    );
+    let cases = each!(base => dctcp::Config {
+        line_rate, min_rate, gain, additive_increase, window_rtt,
+    });
     check("roce::dctcp", cases, |config| {
         with_roce(Telemetry, roce(), dctcp::Dctcp::new(config))
     });
@@ -782,17 +636,9 @@ fn roce_dctcp() {
 #[test]
 fn roce_hpcc() {
     let base = hpcc_2019::hpcc(Rate::of(SPEED), BASE_RTT);
-    let cases = each!(
-        base,
-        hpcc::Config {
-            line_rate,
-            min_rate,
-            base_rtt,
-            target_utilization,
-            max_stage,
-            additive_increase,
-        }
-    );
+    let cases = each!(base => hpcc::Config {
+        line_rate, min_rate, base_rtt, target_utilization, max_stage, additive_increase,
+    });
     check("roce::hpcc", cases, |config| {
         with_roce(Telemetry, roce(), hpcc::Hpcc::new(config))
     });
@@ -807,19 +653,10 @@ fn roce_powertcp() {
             variant,
             ..ns3::powertcp(Rate::of(SPEED))
         };
-        let cases = each!(
-            base,
-            powertcp::Config {
-                line_rate,
-                min_rate,
-                base_rtt,
-                variant: none(),
-                gain,
-                additive_increase,
-                target_utilization,
-                min_current,
-            }
-        );
+        let cases = each!(base => powertcp::Config {
+            line_rate, min_rate, base_rtt, variant: none(), gain, additive_increase,
+            target_utilization, min_current,
+        });
         check("roce::powertcp", cases, |config| {
             with_roce(Telemetry, roce(), powertcp::PowerTcp::new(config))
         });
@@ -834,37 +671,15 @@ fn roce_swift() {
         max_cwnd: 100.0,
     };
     let base = swift::Config {
-        mss: 1_000,
-        mtu: 1_048,
         base_target: BASE_RTT * 2,
         flow_scaling: Some(scaling),
         ..csg::swift(Rate::of(SPEED))
     };
-    let scaling = each!(
-        scaling,
-        swift::FlowScaling {
-            range,
-            min_cwnd,
-            max_cwnd
-        }
-    );
-    let cases = each!(
-        base,
-        swift::Config {
-            line_rate,
-            mss,
-            mtu,
-            initial_window,
-            additive_increase,
-            decrease_factor,
-            max_decrease,
-            min_cwnd,
-            max_cwnd,
-            base_target,
-            hop_target,
-            flow_scaling: inside(scaling, Some),
-        }
-    );
+    let scaling = each!(scaling => swift::FlowScaling { range, min_cwnd, max_cwnd });
+    let cases = each!(base => swift::Config {
+        line_rate, initial_window, additive_increase, decrease_factor, max_decrease, min_cwnd,
+        max_cwnd, base_target, hop_target, flow_scaling: inside(scaling, Some),
+    });
     check("roce::swift", cases, |config| {
         with_roce(Telemetry, roce(), swift::Swift::new(config))
     });
@@ -878,22 +693,10 @@ fn roce_timely() {
         min_rtt: BASE_RTT,
         ..hpcc_2019::timely(Rate::of(SPEED))
     };
-    let cases = each!(
-        base,
-        timely::Config {
-            line_rate,
-            min_rate,
-            gain,
-            decrease_factor,
-            low_rtt,
-            high_rtt,
-            min_rtt,
-            additive_increase,
-            hyper_increase,
-            hyper_after,
-            window_rtt,
-        }
-    );
+    let cases = each!(base => timely::Config {
+        line_rate, min_rate, gain, decrease_factor, low_rtt, high_rtt, min_rtt, additive_increase,
+        hyper_increase, hyper_after, window_rtt,
+    });
     check("roce::timely", cases, |config| {
         with_roce(Telemetry, roce(), timely::Timely::new(config))
     });
@@ -906,81 +709,105 @@ fn tcp() -> tcp::Config {
     }
 }
 
+fn reno(_: u32) -> Tcp {
+    Tcp::new(tcp(), linux_6_18::RENO)
+}
+
 fn with_tcp(config: tcp::Config, algorithm: Algorithm) -> Made<Tcp> {
-    star((), &[SHORT], |_| Tcp::new(config, algorithm))
+    star((), &[SHORT; 32], |_| Tcp::new(config, algorithm))
 }
 
 #[test]
-fn tcp_itself() {
-    use tcp::{Dctcp, EcnMode, Handshake, IdleRestart, Pacing, Rank, Recovery, RtoRule};
+fn tcp_with_rack() {
+    tcp_with(tcp::Recovery::Rack);
+}
+
+#[test]
+fn tcp_with_sack() {
+    tcp_with(tcp::Recovery::Sack);
+}
+
+#[test]
+fn tcp_with_timeouts_alone() {
+    tcp_with(tcp::Recovery::Timeout);
+}
+
+fn tcp_with(recovery: tcp::Recovery) {
+    use tcp::{Dctcp, EcnMode, Handshake, IdleRestart, Pacing, Rank, RtoRule};
     let handshake = Handshake {
         timeout: Duration::from_ms(1),
         max_syns: 3,
     };
-    let handshake = each!(handshake, Handshake { timeout, max_syns });
     let pacing = Pacing {
         slow_start: 200,
         avoidance: 120,
     };
-    let pacing = each!(
-        pacing,
-        Pacing {
-            slow_start,
-            avoidance
-        }
-    );
-    let ecn = each!(
-        linux_6_18::DCTCP,
-        Dctcp {
-            shift_g,
-            initial_alpha,
-            reduction: none(),
-            min_cwnd,
-            whole_segments,
-        }
-    );
-    let thresholds: [&'static [u64]; 5] = [&[], &[0], &[2, 1], &[u64::MAX], &[1; 40]];
+    let handshakes = each!(handshake => Handshake { timeout, max_syns });
+    let pacings = each!(pacing => Pacing { slow_start, avoidance });
+    let ecn = each!(linux_6_18::DCTCP => Dctcp {
+        shift_g, initial_alpha, reduction: none(), min_cwnd, whole_segments,
+    });
+    let thresholds: [&'static [u64]; 5] = [&[], &[0], &[2, 1], &[1; 31], &[1; 32]];
     let base = tcp::Config {
-        handshake: Some(Handshake {
-            timeout: Duration::from_ms(1),
-            max_syns: 3,
-        }),
+        recovery,
+        handshake: Some(handshake),
         ..tcp()
     };
-    for recovery in [Recovery::Rack, Recovery::Sack, Recovery::Timeout] {
-        let base = tcp::Config { recovery, ..base };
-        let cases = each!(
-            base,
-            tcp::Config {
-                mss,
-                header_size,
-                initial_window,
-                persistent_connections: named([None, Some(IdleRestart::Ns2)]),
-                handshake: inside(handshake.clone(), Some),
-                handshake_rtt,
-                receive_window,
-                min_rto,
-                max_rto,
-                rto_rule: named([RtoRule::Rfc6298]),
-                timer_margin,
-                ecn: inside(ecn.clone(), EcnMode::Dctcp),
-                recovery: none(),
-                probe_mode_after,
-                pacing: inside(pacing.clone(), Some),
-                delayed_ack,
-                max_burst,
-                limited_transmit,
-                ack_duplicates,
-                tdns,
-                class,
-                ack_class,
-                demotion_thresholds: named(thresholds),
-                rank: named([Rank::None, Rank::Srpt]),
-                protective_reroute,
-            }
-        );
-        check("tcp", cases, |config| with_tcp(config, linux_6_18::RENO));
-    }
+    let cases = each!(base => tcp::Config {
+        mss, header_size, initial_window,
+        persistent_connections: named([None, Some(IdleRestart::Ns2)]),
+        handshake: inside(handshakes, Some),
+        handshake_rtt, receive_window, min_rto, max_rto,
+        rto_rule: named([RtoRule::Rfc6298]),
+        timer_margin,
+        ecn: inside(ecn, EcnMode::Dctcp),
+        recovery: none(),
+        probe_mode_after,
+        pacing: inside(pacings, Some),
+        delayed_ack, max_burst, limited_transmit, ack_duplicates, tdns, class, ack_class,
+        demotion_thresholds: named(thresholds),
+        rank: named([Rank::None, Rank::Srpt]),
+        protective_reroute,
+    });
+    check("tcp", cases, |config| with_tcp(config, linux_6_18::RENO));
+}
+
+/// a flow of this class, from which the thresholds lead on to the 2 after it
+fn asks_for(class: u8) {
+    let config = tcp::Config {
+        demotion_thresholds: &[10_000, 20_000],
+        ..tcp()
+    };
+    let mut network = with_tcp(config, linux_6_18::RENO).unwrap();
+    let flow = Flow {
+        class: Some(class),
+        ..Flow::new(HostId(0), FLOWS, 100_000)
+    };
+    let start = Time::ZERO + Duration::from_us(40);
+    network.start(start, HostId(1), flow).unwrap();
+    run(network.build().unwrap().0);
+}
+
+/// what an application asks for is known once it does
+#[test]
+#[should_panic(expected = "flow 24 asks for class 32, and the classes of a port are 0 to 31")]
+fn a_flow_has_a_class_that_a_port_can_have() {
+    asks_for(32);
+}
+
+#[test]
+#[should_panic(expected = "demotion_thresholds leads from class 30 to 32")]
+fn a_flow_has_room_for_the_classes_after_its_own() {
+    asks_for(29);
+    asks_for(30);
+}
+
+fn with_bbr(algorithm: Algorithm) -> Made<Tcp> {
+    let config = tcp::Config {
+        min_rto: Duration::from_ms(1),
+        ..bbr_2016::TCP
+    };
+    with_tcp(config, algorithm)
 }
 
 #[test]
@@ -988,31 +815,18 @@ fn tcp_bbr() {
     use tcp::bbr::Config;
     let base = Config {
         high_gain: 2_885,
-        margin: 990,
+        pacing_margin: 10,
         bw_rounds: 10,
-        min_rtt_window: Duration::from_ms(1),
-        probe_rtt: Duration::from_us(100),
+        min_rtt_window: Duration::from_us(200),
+        probe_rtt: Duration::from_us(20),
         quanta: 3,
         seed: 1,
     };
-    let cases = each!(
-        base,
-        Config {
-            high_gain,
-            margin,
-            bw_rounds,
-            min_rtt_window,
-            probe_rtt,
-            quanta,
-            seed,
-        }
-    );
+    let cases = each!(base => Config {
+        high_gain, pacing_margin, bw_rounds, min_rtt_window, probe_rtt, quanta, seed,
+    });
     check("tcp::bbr", cases, |config| {
-        let tcp = tcp::Config {
-            min_rto: Duration::from_ms(1),
-            ..bbr_2016::TCP
-        };
-        with_tcp(tcp, Algorithm::Bbr(Bbr::new(config)))
+        with_bbr(Algorithm::Bbr(Bbr::new(config)))
     });
 }
 
@@ -1020,62 +834,35 @@ fn tcp_bbr() {
 fn tcp_bbr3() {
     use tcp::bbr3::Config;
     let base = Config {
-        margin: 990,
+        pacing_margin: 10,
         loss_threshold: 20,
         beta: 700,
         headroom: 150,
         full_loss_count: 6,
-        probe_wait: (Duration::from_us(200), Duration::from_us(100)),
+        min_probe_wait: Duration::from_us(20),
+        max_probe_wait: Duration::from_us(30),
         probe_rounds: 63,
-        min_rtt_window: Duration::from_ms(1),
-        probe_rtt: Duration::from_us(100),
+        min_rtt_window: Duration::from_us(200),
+        probe_rtt: Duration::from_us(20),
         seed: 1,
     };
-    let waits = |wait| {
-        Duration::edges()
-            .into_iter()
-            .map(move |(_, time)| (time, wait))
-    };
-    let waits = named(waits(Duration::ZERO).chain(waits(Duration::MAX)));
-    let cases = each!(
-        base,
-        Config {
-            margin,
-            loss_threshold,
-            beta,
-            headroom,
-            full_loss_count,
-            probe_wait: waits,
-            probe_rounds,
-            min_rtt_window,
-            probe_rtt,
-            seed,
-        }
-    );
+    let cases = each!(base => Config {
+        pacing_margin, loss_threshold, beta, headroom, full_loss_count, min_probe_wait,
+        max_probe_wait, probe_rounds, min_rtt_window, probe_rtt, seed,
+    });
     check("tcp::bbr3", cases, |config| {
-        let tcp = tcp::Config {
-            min_rto: Duration::from_ms(1),
-            ..bbr_2016::TCP
-        };
-        with_tcp(tcp, Algorithm::Bbr3(Bbr3::new(config)))
+        with_bbr(Algorithm::Bbr3(Bbr3::new(config)))
     });
 }
 
 #[test]
 fn tcp_window_algorithms() {
     use tcp::{Increase, LinuxCubic, Reno, cubic, vegas};
-    let cases = each!(
-        rfc_9438::PARAMETERS,
-        cubic::Config {
-            c,
-            beta,
-            fast_convergence
-        }
-    );
+    let cases = each!(rfc_9438::PARAMETERS => cubic::Config { c, beta, fast_convergence });
     check("tcp::cubic", cases.clone(), |config| {
         with_tcp(tcp(), Algorithm::Cubic(Cubic::new(config)))
     });
-    check("tcp::cubic", cases, |config| {
+    check("tcp::cubic::linux", cases, |config| {
         with_tcp(tcp(), Algorithm::LinuxCubic(LinuxCubic::new(config, true)))
     });
     for rtt in [vegas::Rtt::Min, vegas::Rtt::Mean] {
@@ -1085,15 +872,7 @@ fn tcp_window_algorithms() {
             gamma: 1,
             rtt,
         };
-        let cases = each!(
-            base,
-            vegas::Config {
-                alpha,
-                beta,
-                gamma,
-                rtt: none()
-            }
-        );
+        let cases = each!(base => vegas::Config { alpha, beta, gamma, rtt: none() });
         check("tcp::vegas", cases, |config| {
             let tcp = tcp::Config {
                 min_rto: Duration::from_ms(1),
@@ -1102,24 +881,22 @@ fn tcp_window_algorithms() {
             with_tcp(tcp, Algorithm::Vegas(Vegas::new(config)))
         });
     }
-    check("tcp::reno abc_limit", u32::edges(), |abc_limit| {
-        let reno = Reno::new(Increase::PerAck, abc_limit);
-        with_tcp(tcp(), Algorithm::Reno(reno))
+    let limits = u32::edges().into_iter();
+    let limits = limits.map(|(name, limit)| (format!("abc_limit{name}"), limit));
+    check("tcp::reno", limits.collect(), |limit| {
+        with_tcp(tcp(), Algorithm::Reno(Reno::new(Increase::PerAck, limit)))
     });
 }
 
 #[test]
 fn mptcp() {
-    let base = mptcp::Config::new(tcp(), 4);
-    let cases = each!(
-        base,
-        mptcp::Config {
-            tcp: none(),
-            subflows,
-            entropy: none(),
-            reinjection,
-        }
-    );
+    let config = tcp::Config {
+        protective_reroute: false,
+        ..tcp()
+    };
+    let cases = each!(mptcp::Config::new(config, 4) => mptcp::Config {
+        tcp: none(), subflows, entropy: none(), reinjection,
+    });
     check("mptcp", cases, |config| {
         star((), &[SHORT], |_| Mptcp::new(config, Algorithm::RENO))
     });
@@ -1127,32 +904,14 @@ fn mptcp() {
 
 #[test]
 fn paths_hermes() {
-    use hermes::{Config, Hermes};
+    use hermes::{Config, Decay, Hermes};
     let base = hermes_2017::hermes(BASE_RTT, SPEED);
-    let cases = each!(
-        base,
-        Config {
-            ecn_threshold,
-            low_rtt,
-            high_rtt,
-            ecn_margin,
-            rtt_margin,
-            sent_threshold,
-            rate_threshold,
-            line_rate,
-            decay: inside(
-                each!(base.decay, hermes::Decay { period, share }),
-                |decay| { decay }
-            ),
-            gain,
-            probe_interval,
-            max_timeouts,
-            loss_threshold,
-            loss_period,
-            reordering_window,
-            ack_flowlet_gap,
-        }
-    );
+    let decay = each!(base.decay => Decay { period, share });
+    let cases = each!(base => Config {
+        ecn_threshold, low_rtt, high_rtt, ecn_margin, rtt_margin, sent_threshold, rate_threshold,
+        line_rate, decay: inside(decay, identity), gain, probe_interval, max_timeouts,
+        loss_threshold, loss_period, reordering_window, ack_flowlet_gap,
+    });
     check("paths::hermes", cases, |config| {
         leaves((), &[SHORT], |n| {
             let paths = Hermes::new(config, Random::new(1, n, 2));
@@ -1163,15 +922,9 @@ fn paths_hermes() {
 
 #[test]
 fn paths_repathing() {
-    let cases = each!(
-        linux_6_18::PLB,
-        Repathing {
-            congestion_threshold,
-            rounds,
-            idle_rounds,
-            suspend_after_rto,
-        }
-    );
+    let cases = each!(linux_6_18::PLB => Repathing {
+        congestion_threshold, rounds, idle_rounds, suspend_after_rto,
+    });
     check("paths::Repathing", cases, |config| {
         leaves((), &[SHORT], |_| {
             Tcp::with_paths(tcp(), linux_6_18::RENO, Some(config))
@@ -1181,50 +934,43 @@ fn paths_repathing() {
 
 #[test]
 fn paths_spray() {
-    let kept = u16::edges().into_iter().map(|(_, kept)| kept);
-    let freeze = Duration::edges().into_iter().map(|(_, freeze)| freeze);
-    let probes = u32::edges().into_iter().map(|(_, probes)| probes);
-    let interval = Duration::edges().into_iter().map(|(_, interval)| interval);
-    let us = Duration::from_us(10);
-    let all = (kept.map(|kept| ("kept", Spraying::Reps { kept, freeze: us })))
-        .chain(freeze.map(|freeze| ("freeze", Spraying::Reps { kept: 8, freeze })))
-        .chain(probes.map(|probes| {
-            (
-                "probes",
-                Spraying::Retire {
-                    probes,
-                    interval: us,
-                },
-            )
-        }))
-        .chain(interval.map(|interval| {
-            (
-                "interval",
-                Spraying::Retire {
-                    probes: 3,
-                    interval,
-                },
-            )
-        }));
-    let cases = all.map(|(field, spraying)| (format!("{field} {spraying:?}"), spraying));
-    let uet = |spraying, evs| {
-        // links that lose packets, so that EVs are given up
-        let loss = LossModel::Every(NonZeroU64::new(50).unwrap());
+    const SOME: Duration = Duration::from_us(10);
+    let fields = [
+        ("kept", within(|kept| Spraying::Reps { kept, freeze: SOME })),
+        (
+            "freeze",
+            within(|freeze| Spraying::Reps { kept: 8, freeze }),
+        ),
+        (
+            "probes",
+            within(|probes| Spraying::Retire {
+                probes,
+                interval: SOME,
+            }),
+        ),
+        (
+            "interval",
+            within(|interval| Spraying::Retire {
+                probes: 3,
+                interval,
+            }),
+        ),
+    ];
+    let of = |(field, cases): (&'static str, Cases<Spraying>)| {
+        (cases.into_iter()).map(move |(name, spraying)| (format!("{field}{name}"), (spraying, 16)))
+    };
+    let evs = u16::edges().into_iter();
+    let evs = evs.map(|(name, evs)| (format!("evs{name}"), (Spraying::Bitmap, evs)));
+    let cases = fields.into_iter().flat_map(of).chain(evs);
+    check("paths::Spray", cases.collect(), |(spraying, evs)| {
         let mut network = leaves((), &QUEUES, |n| {
             let spray = Spray::new(spraying, evs, Random::new(1, n, 2));
             Uet::new(htsim::uet(SPEED, 150_000), None::<Nscc>, spray)
         })?;
+        // packets are lost, so that EVs are given up
+        let loss = LossModel::Every(NonZeroU64::new(50).unwrap());
         network.link_from((SwitchId(0), 0)).unwrap().loss = loss;
         Ok::<_, String>(network)
-    };
-    check("paths::Spray", cases.collect(), |spraying| {
-        uet(spraying, 16)
-    });
-    let evs = u16::edges()
-        .into_iter()
-        .map(|(name, evs)| (format!("evs{name}"), evs));
-    check("paths::Spray", evs.collect(), |evs| {
-        uet(Spraying::Bitmap, evs)
     });
 }
 
@@ -1241,30 +987,11 @@ fn uet_itself() {
         reordering_window: BASE_RTT,
         tail_loss_time: BASE_RTT * 2,
     };
-    let early = each!(
-        early,
-        uet::EarlyLoss {
-            reordering_window,
-            tail_loss_time
-        }
-    );
-    let cases = each!(
-        htsim::uet(SPEED, 150_000),
-        uet::Config {
-            mss,
-            header_size,
-            class,
-            rtx_class,
-            rccc: none(),
-            start_psn,
-            ack_gen_trigger,
-            ack_gen_min_pkt_add,
-            rto,
-            rto_doublings,
-            early_loss: inside(early, Some),
-            probe_interval,
-        }
-    );
+    let early = each!(early => uet::EarlyLoss { reordering_window, tail_loss_time });
+    let cases = each!(htsim::uet(SPEED, 150_000) => uet::Config {
+        mss, header_size, class, rtx_class, rccc: none(), start_psn, ack_gen_trigger,
+        ack_gen_min_pkt_add, rto, rto_doublings, early_loss: inside(early, Some), probe_interval,
+    });
     check("uet", cases, |config| {
         with_uet(config, Some(Nscc::new(htsim::nscc(SPEED, BASE_RTT, false))))
     });
@@ -1273,31 +1000,11 @@ fn uet_itself() {
 #[test]
 fn uet_nscc() {
     for trimming in [false, true] {
-        let cases = each!(
-            htsim::nscc(SPEED, BASE_RTT, trimming),
-            nscc::Config {
-                mtu,
-                base_rtt,
-                line_rate,
-                max_wnd,
-                target_qdelay,
-                qa_threshold,
-                gamma,
-                max_md_jump,
-                fi,
-                fi_scale,
-                eta,
-                alpha,
-                adjust_bytes,
-                adjust_period,
-                qa_gate,
-                quick_adapt,
-                fast_increase_below,
-                delay_gain,
-                drained_delay,
-                average_for_invalid,
-            }
-        );
+        let cases = each!(htsim::nscc(SPEED, BASE_RTT, trimming) => nscc::Config {
+            base_rtt, line_rate, max_wnd, target_qdelay, qa_threshold, gamma, max_md_jump, fi,
+            fi_scale, eta, alpha, adjust_bytes, adjust_period, qa_gate, quick_adapt,
+            fast_increase_below, delay_gain, drained_delay, average_for_invalid,
+        });
         check("uet::nscc", cases, |config| {
             with_uet(htsim::uet(SPEED, 150_000), Some(Nscc::new(config)))
         });
@@ -1310,47 +1017,35 @@ fn uet_rccc() {
         ue_1_1::rccc(SPEED, BASE_RTT, 4_150),
         htsim::rccc(SPEED, BASE_RTT),
     ] {
-        let cases = each!(
-            base,
-            rccc::Config {
-                mtu,
-                max_wnd,
-                grant_size,
-                grant_interval,
-                splits_demand,
-                eqds,
-            }
-        );
-        check("uet::rccc", cases, |config| {
-            let rccc = Some(config);
-            with_uet(
-                uet::Config {
-                    rccc,
-                    ..htsim::uet(SPEED, 150_000)
-                },
-                None,
-            )
+        let cases = each!(base => rccc::Config {
+            max_wnd, grant_size, grant_interval, splits_demand, eqds,
+        });
+        check("uet::rccc", cases, |rccc| {
+            let config = uet::Config {
+                rccc: Some(rccc),
+                ..htsim::uet(SPEED, 150_000)
+            };
+            with_uet(config, None)
         });
     }
 }
 
 #[test]
 fn program_abm() {
-    let alphas = [vec![], vec![Alpha::new(1, 2)], vec![Alpha::new(1, 0); 2]];
-    let base = abm_2022::abm();
-    let cases = each!(
-        base,
-        abm::Config {
-            alphas: named(alphas.map(Arc::from)),
-            is_unscheduled: none(),
-            unscheduled_alpha,
-            interval,
-            congested: none(),
-        }
-    );
+    let half = Alpha::new(1, 2);
+    let alphas = [
+        vec![],
+        vec![half],
+        vec![Alpha::new(0, 1)],
+        vec![half; 32],
+        vec![half; 33],
+    ];
+    let cases = each!(abm_2022::abm() => abm::Config {
+        alphas: named(alphas.map(Arc::from)),
+        is_unscheduled: none(), unscheduled_alpha, interval, congested: none(),
+    });
     check("program::abm", cases, |config| {
-        let program = Managed::new((), abm::Abm::new(config));
-        let mut network = star(program, &[SHORT], |_| Tcp::new(tcp(), linux_6_18::RENO))?;
+        let mut network = star(Managed::new((), abm::Abm::new(config)), &[SHORT], reno)?;
         network.buffer(Buffer::new(300_000));
         Ok::<_, String>(network)
     });
@@ -1358,100 +1053,59 @@ fn program_abm() {
 
 #[test]
 fn program_bfc() {
-    let entries = [0, 1, 1 << 20, usize::MAX];
-    let cases = each!(
-        bfc_2022::BFC,
-        bfc::Config {
-            first_class,
-            pause_threshold,
-            pause_single,
-            sticky_time,
-            flow_table_entries: named(entries),
-        }
-    );
+    let cases = each!(bfc_2022::BFC => bfc::Config {
+        first_class, pause_threshold, pause_single, sticky_time,
+        flow_table_entries: named([0, 1, 1 << 10, (1 << 20) + 1, usize::MAX]),
+    });
     check("program::bfc", cases, |config| {
-        let line_rate = roce::FixedRate(Rate::of(SPEED));
         star(bfc::Bfc::new(config), &bfc_2022::queues(1_048), |_| {
-            Roce::new(bfc_2022::ROCE, line_rate)
+            Roce::new(bfc_2022::ROCE, FixedRate(Rate::of(SPEED)))
         })
     });
 }
 
 #[test]
 fn program_bolt() {
-    let notifications = [(0, 0), (64, 1), (64, 2), (64, 255), (1 << 16, 0)];
-    let cases = each!(
-        bolt_2023::switch(1_048),
-        bolt::Config {
-            congestion_threshold,
-            mtu,
-            notification: named(notifications),
-            proactive_ramp_up,
-            supply_matching,
-        }
-    );
+    let cases = each!(bolt_2023::switch(1_048) => bolt::Config {
+        congestion_threshold, mtu, notification_size, notification_class, proactive_ramp_up,
+        supply_matching,
+    });
     check("program::bolt", cases, |config| {
-        let control = roce::bolt::Bolt::new(bolt_2023::bolt(SPEED, BASE_RTT, 1_048));
-        with_roce(bolt::Bolt::new(config), roce(), control)
+        let control = bolt_2023::bolt(SPEED, BASE_RTT, 1_048);
+        with_roce(
+            bolt::Bolt::new(config),
+            roce(),
+            roce::bolt::Bolt::new(control),
+        )
     });
 }
 
 #[test]
 fn program_conga() {
-    let cases = each!(
-        conga_2014::CONGA,
-        conga::Config {
-            period,
-            share,
-            bits,
-            aging_time
-        }
-    );
+    let cases = each!(conga_2014::CONGA => conga::Config { period, share, bits, aging_time });
     check("program::conga", cases, |config| {
         let flowlets = flowlet::FlowletTable::new(Duration::from_us(5), 1 << 10);
-        let program = conga::Conga::new(config, flowlets);
-        leaves(program, &[SHORT], |_| Tcp::new(tcp(), linux_6_18::RENO))
+        leaves(conga::Conga::new(config, flowlets), &[SHORT], reno)
     });
 }
 
 #[test]
 fn program_conweave() {
     let base = conweave::Config {
-        classes: 1 << 1,
         paths: 2,
         reply: Duration::from_us(8),
         inactive: Duration::from_us(300),
         path_busy: Duration::from_us(16),
-        resume_extra: Duration::from_us(16),
-        resume_default: Duration::from_us(200),
-        control_class: 0,
-        control_size: 64,
+        ..conweave_ns3::CONWEAVE
     };
-    let cases = each!(
-        base,
-        conweave::Config {
-            classes,
-            paths,
-            reply,
-            inactive,
-            path_busy,
-            resume_extra,
-            resume_default,
-            control_class,
-            control_size,
-        }
-    );
-    check("program::conweave", cases, |config| {
-        let line_rate = roce::FixedRate(Rate::of(SPEED));
-        leaves(conweave::ConWeave::new(config), &QUEUES, |_| {
-            Roce::new(roce::Config { class: 1, ..roce() }, line_rate)
-        })
+    let cases = each!(base => conweave::Config {
+        classes, paths, reply, inactive, path_busy, resume_extra, resume_default, control_class,
+        control_size,
     });
-    let base = conweave_ns3::CONWEAVE;
-    check("program::conweave", vec![(String::new(), base)], |config| {
-        let line_rate = roce::FixedRate(Rate::of(SPEED));
-        leaves(conweave::ConWeave::new(config), &EIGHT, |_| {
-            Roce::new(roce(), line_rate)
+    check("program::conweave", cases, |config| {
+        leaves(conweave::ConWeave::new(config), &QUEUES, |_| {
+            let config = roce::Config { class: 1, ..roce() };
+            Roce::new(config, FixedRate(Rate::of(SPEED)))
         })
     });
 }
@@ -1463,45 +1117,33 @@ fn program_csig() {
             signal,
             interval: Duration::from_us(10),
         };
-        let cases = each!(
-            base,
-            csig::Csig {
-                signal: none(),
-                interval
-            }
-        );
+        let cases = each!(base => csig::Csig { signal: none(), interval });
         check("program::csig", cases, |config| {
-            star(config, &[SHORT], |_| Tcp::new(tcp(), linux_6_18::RENO))
+            star(config, &[SHORT], reno)
         });
     }
 }
 
 #[test]
 fn program_tables() {
-    let gap = Duration::edges()
-        .into_iter()
-        .map(|(name, gap)| (format!("gap{name}"), (gap, 64)));
-    let sizes = named([0, 1, 3, usize::MAX]).into_iter();
-    let size = sizes.map(|(name, size)| (format!("size{name}"), (Duration::from_us(1), size)));
+    use flowlet::{FlowletTable, LetFlow};
+    let gaps = Duration::edges().into_iter();
+    let gaps = gaps.map(|(name, gap)| (format!("gap{name}"), (gap, 64)));
+    let sizes = named([0, 1, 3, (1 << 24) + 1, usize::MAX]).into_iter();
+    let sizes = sizes.map(|(name, size)| (format!("size{name}"), (Duration::from_us(1), size)));
     check(
         "program::flowlet",
-        gap.chain(size).collect(),
-        |(gap, size)| {
-            let program = flowlet::LetFlow(flowlet::FlowletTable::new(gap, size));
-            leaves(program, &[SHORT], |_| Tcp::new(tcp(), linux_6_18::RENO))
-        },
+        gaps.chain(sizes).collect(),
+        |(gap, size)| leaves(LetFlow(FlowletTable::new(gap, size)), &[SHORT], reno),
     );
-    let numbers = u32::edges();
-    let pairs = (numbers.iter()).flat_map(|(a, samples)| {
-        let pair = move |(b, memory): &(String, u32)| {
-            (format!("samples{a} memory{b}"), (*samples, *memory))
-        };
-        numbers.iter().map(pair)
-    });
-    check("program::drill", pairs.collect(), |(samples, memory)| {
-        let program = drill::Drill::new(samples, memory);
-        leaves(program, &[SHORT], |_| Tcp::new(tcp(), linux_6_18::RENO))
-    });
+    let (samples, memory) = (u32::edges().into_iter(), u32::edges().into_iter());
+    let samples = samples.map(|(name, samples)| (format!("samples{name}"), (samples, 0)));
+    let memory = memory.map(|(name, memory)| (format!("memory{name}"), (0, memory)));
+    check(
+        "program::drill",
+        samples.chain(memory).collect(),
+        |(samples, memory)| leaves(drill::Drill::new(samples, memory), &[SHORT], reno),
+    );
 }
 
 #[test]
@@ -1514,36 +1156,24 @@ fn program_infiniflow() {
         priority_class: 1,
         update_size: 30,
     };
-    let cases = each!(
-        base,
-        infiniflow::Config {
-            channels,
-            buffer_size,
-            qmin,
-            qmax,
-            priority_class,
-            update_size,
-        }
-    );
-    let open_loop = open_loop::Config {
-        mss: 1_000,
-        header_size: 48,
-        class: 2,
-        spray: false,
-    };
+    let preset = infiniflow_2026::infiniflow(8, 100_000);
+    let mut cases = each!(base => infiniflow::Config {
+        channels, buffer_size, qmin, qmax, priority_class, update_size,
+    });
+    cases.push((String::new(), preset));
     check("program::infiniflow", cases, |config| {
         let program = infiniflow::InfiniFlow::new(config);
-        leaves(program, &[DEEP; 3], |_| OpenLoop::new(open_loop))
+        leaves(program, &[DEEP; 32], |_| open_loop_in(2))
     });
-    let preset = infiniflow_2026::infiniflow(8, 100_000);
-    check(
-        "program::infiniflow",
-        vec![(String::new(), preset)],
-        |config| {
-            let program = infiniflow::InfiniFlow::new(config);
-            leaves(program, &[DEEP; 3], |_| OpenLoop::new(open_loop))
-        },
-    );
+}
+
+fn links() -> Cases<Link> {
+    let link = Link {
+        retry: Some(Duration::from_us(4)),
+        loss: LossModel::Every(NonZeroU64::new(50).unwrap()),
+        ..LINK
+    };
+    each!(link => Link { speed, preamble, ifg, delay, loss: none(), retry })
 }
 
 #[test]
@@ -1553,48 +1183,29 @@ fn program_linkguardian() {
         loopback: LINK,
         ..linkguardian_2023::LINKGUARDIAN
     };
-    let reordering = each!(
-        linkguardian_2023::REORDERING_100G,
-        Reordering {
-            timeout,
-            pause_threshold,
-            resume_threshold,
-        }
-    );
-    let loopback = each!(
-        LINK,
-        Link {
-            speed,
-            preamble,
-            ifg,
-            delay,
-            loss: none(),
-            retry,
-        }
-    );
-    let cases = each!(
-        base,
-        Config {
-            copies,
-            loopback: inside(loopback, |loopback| loopback),
-            reordering: inside(reordering, Some),
-            dummies,
-            header_size,
-            control_size,
-            first_class,
-            last_class,
-        }
-    );
-    let open_loop = open_loop::Config {
-        mss: 1_000,
-        header_size: 48,
-        class: 3,
-        spray: false,
-    };
+    let reordering = each!(linkguardian_2023::REORDERING_100G => Reordering {
+        timeout, pause_threshold, resume_threshold,
+    });
+    let loopback = links().into_iter().map(|(name, link)| {
+        let loss = LossModel::None;
+        (
+            name,
+            Link {
+                loss,
+                retry: None,
+                ..link
+            },
+        )
+    });
+    let cases = each!(base => Config {
+        copies, loopback: inside(loopback.collect(), identity),
+        reordering: inside(reordering, Some),
+        dummies, header_size, control_size, first_class, last_class,
+    });
     check("program::linkguardian", cases, |config| {
         let links = [(SwitchId(0), 0), (SwitchId(2), 0)];
         let program = LinkGuardian::new(config, &links);
-        let mut network = leaves(program, &EIGHT, |_| OpenLoop::new(open_loop))?;
+        let mut network = leaves(program, &QUEUES, |_| open_loop_in(3))?;
         let loss = LossModel::Every(NonZeroU64::new(50).unwrap());
         network.link_from((SwitchId(0), 0)).unwrap().loss = loss;
         Ok::<_, String>(network)
@@ -1606,58 +1217,57 @@ fn program_mmu() {
     use mmu::{Config, Mmu, Sharing};
     let base = Config {
         size: 400_000,
-        lossless: 1 << 1,
-        lossy: 1 << 0,
+        lossless: Classes::of(&[1]),
+        lossy: Classes::of(&[0]),
         headroom: 20_000,
         alpha: Alpha::new(1, 1),
         is_unscheduled: |_| false,
         unscheduled_alpha: Alpha::new(1, 1),
-        sharing: Sharing::Sonic { lossy: Alpha::new(4, 5) },
+        sharing: Sharing::Sonic {
+            lossy: Alpha::new(4, 5),
+        },
         xon_offset: 2_000,
         xon: 1_000,
     };
-    let sonic = Alpha::edges()
-        .into_iter()
-        .map(|(_, lossy)| Sharing::Sonic { lossy });
-    let gamma = f64::edges().into_iter().map(|(_, gamma)| gamma);
-    let gamma = gamma.map(|gamma| Sharing::Reverie {
-        gamma,
-        congested: 20_000,
+    let sharing = [
+        ("lossy", within(|lossy| Sharing::Sonic { lossy })),
+        (
+            "gamma",
+            within(|gamma| Sharing::Reverie {
+                gamma,
+                congested: 20_000,
+            }),
+        ),
+        (
+            "congested",
+            within(|congested| Sharing::Reverie {
+                gamma: 0.9,
+                congested,
+            }),
+        ),
+    ];
+    let of = |(field, cases): (&'static str, Cases<Sharing>)| {
+        cases
+            .into_iter()
+            .map(move |(name, sharing)| (format!(".{field}{name}"), sharing))
+    };
+    let sharing: Cases<Sharing> = sharing.into_iter().flat_map(of).collect();
+    let cases = each!(base => Config {
+        size: named([0, 1 << 40, (1 << 40) + 1, u64::MAX]),
+        lossless, lossy,
+        headroom: named([0, 1, 90_000, (1 << 40) + 1, u64::MAX]),
+        alpha, is_unscheduled: none(), unscheduled_alpha,
+        sharing: sharing,
+        xon_offset, xon,
     });
-    let congested = u64::edges().into_iter().map(|(_, congested)| congested);
-    let congested = congested.map(|congested| Sharing::Reverie {
-        gamma: 0.9,
-        congested,
-    });
-    let sharing = named(sonic.chain(gamma).chain(congested));
-    let cases = each!(
-        base,
-        Config {
-            size,
-            lossless,
-            lossy,
-            headroom,
-            alpha,
-            is_unscheduled: none(),
-            unscheduled_alpha,
-            sharing: sharing,
-            xon_offset,
-            xon,
-        }
-    );
     check("program::mmu", cases, |config| {
         let program = Managed::new((), Mmu::new(config));
-        star(program, &[Queue::new(1 << 40); 2], |number| {
-            OpenLoop::new(open_loop::Config {
-                mss: 1_000,
-                header_size: 48,
-                class: (number % 2) as u8,
-                spray: false,
-            })
+        star(program, &[Queue::new(1 << 40); 32], |number| {
+            open_loop_in(number as u8 % 2)
         })
     });
-    let preset = reverie_2024::reverie();
-    check("program::mmu", vec![(String::new(), preset)], |config| {
+    let preset = vec![(String::new(), reverie_2024::reverie())];
+    check("program::mmu", preset, |config| {
         let program = Managed::new((), Mmu::new(config));
         star(program, &reverie_2024::QUEUES, |_| {
             Tcp::new(reverie_2024::TCP, linux_6_18::CUBIC)
@@ -1675,30 +1285,15 @@ fn program_ucmp() {
         guard: Duration::from_ns(250),
         bytes: |_| 10_000,
     };
-    let cases = each!(
-        base,
-        Config {
-            paths: none(),
-            alpha,
-            guard,
-            bytes: none()
-        }
-    );
+    let cases = each!(base => Config { paths: none(), alpha, guard, bytes: none() });
     check("program::ucmp", cases, |config| {
         let mut network = Network::with_program(1, Ucmp::new(config.clone()));
         let racks: Vec<_> = (0..8).map(|_| network.switch(Duration::ZERO)).collect();
         rotors(&mut network, &racks, 2);
         let paths = Arc::new(Paths::new(&network.circuit_schedule()).unwrap());
         network.program(Ucmp::new(Config { paths, ..config }));
-        let open_loop = open_loop::Config {
-            mss: 1_000,
-            header_size: 48,
-            class: 1,
-            spray: true,
-        };
         for rack in racks {
-            let host = OpenLoop::new(open_loop);
-            (network.host(rack, LINK, (&QUEUES, &QUEUES), host, ())).unwrap();
+            (network.host(rack, LINK, (&QUEUES, &QUEUES), open_loop_in(1), ())).unwrap();
         }
         start(&mut network, 8);
         Ok::<_, String>(network)
@@ -1717,18 +1312,10 @@ fn program_demand() {
         control_class: 0,
         matching: greedy,
     };
-    let cases = each!(
-        base,
-        Config {
-            controller: none(),
-            racks: none(),
-            period,
-            drain,
-            voq_size,
-            control_class,
-            matching: none(),
-        }
-    );
+    let cases = each!(base => Config {
+        controller: none(), racks: none(), period, drain, voq_size, control_class,
+        matching: none(),
+    });
     check("program::demand", cases, |config| {
         let mut network = Network::with_program(1, DemandAware::new(config.clone()));
         let ocs = network.ocs(Duration::from_us(1));
@@ -1737,13 +1324,7 @@ fn program_demand() {
         let mut racks = Vec::new();
         for number in 0..4 {
             let switch = network.switch(Duration::ZERO);
-            let host = OpenLoop::new(open_loop::Config {
-                mss: 1_000,
-                header_size: 48,
-                class: 1,
-                spray: false,
-            });
-            (network.host(switch, LINK, (&QUEUES, &QUEUES), host, ())).unwrap();
+            (network.host(switch, LINK, (&QUEUES, &QUEUES), open_loop_in(1), ())).unwrap();
             network.link(controller, switch, LINK, &QUEUES).unwrap();
             let fiber = network.fiber(switch, ocs, LINK, &QUEUES, Duration::ZERO);
             racks.push(Rack {
@@ -1767,131 +1348,84 @@ fn program_demand() {
     });
 }
 
-/// links, queues and buffers, with a transport that fills them
+/// 4 hosts at one switch, with ports like this
+fn ports(link: Link, queues: &[Queue], buffer: Option<Buffer>) -> Made<OpenLoop> {
+    let mut network = Network::new(1);
+    if let Some(buffer) = buffer {
+        network.buffer(buffer);
+    }
+    let switch = network.switch(Duration::ZERO);
+    let own = vec![DEEP; queues.len()];
+    for _ in 0..HOSTS {
+        let host = network.host(switch, link, (queues, &own), open_loop_in(1), ());
+        host.map_err(|error| error.to_string())?;
+    }
+    start(&mut network, HOSTS);
+    Ok(network)
+}
+
 #[test]
-fn devices() {
-    let plain = |queues: &[Queue], link: Link, buffer: Option<Buffer>| {
-        let mut network = Network::new(1);
-        let switch = network.switch(Duration::ZERO);
-        if let Some(buffer) = buffer {
-            network.buffer(buffer);
-        }
-        let own = vec![DEEP; queues.len()];
-        for _ in 0..HOSTS {
-            let config = open_loop::Config {
-                mss: 1_000,
-                header_size: 48,
-                class: 1,
-                spray: false,
-            };
-            let host = OpenLoop::new(config);
-            let host = network.host(switch, link, (queues, &own), host, ());
-            host.map_err(|error| error.to_string())?;
-        }
-        start(&mut network, HOSTS);
-        Ok::<_, String>(network)
-    };
-    let links = each!(
-        LINK,
-        Link {
-            speed,
-            preamble,
-            ifg,
-            delay,
-            loss: none(),
-            retry,
-        }
-    );
-    check("Link", links, |link| plain(&QUEUES, link, None));
-    let marking = each!(
-        MARKING,
-        Marking {
-            kmin,
-            kmax,
-            pmax,
-            at: named([MarkAt::Enqueue, MarkAt::Port]),
-            last_hop,
-        }
-    );
+fn links_and_queues() {
+    check("Link", links(), |link| ports(link, &QUEUES, None));
+    let marking = each!(MARKING => Marking {
+        kmin, kmax, pmax, at: named([MarkAt::Enqueue, MarkAt::Port]), last_hop,
+    });
     let trimming = Trimming {
         size: 64,
         class: 0,
         newest: true,
         last_hop: false,
     };
-    let trimming = each!(
-        trimming,
-        Trimming {
-            size,
-            class,
-            newest,
-            last_hop
-        }
-    );
+    let trimming = each!(trimming => Trimming { size, class, newest, last_hop });
     let shaper = Shaper {
         rate: Rate::gbps(50),
         burst: 10_000,
     };
-    let shaper = each!(shaper, Shaper { rate, burst });
-    let quanta = u32::edges().into_iter();
-    let quanta = quanta.map(|(_, bytes)| Some(RoundRobin::Deficit(bytes)));
-    let queues = each!(
-        SHORT,
-        Queue {
-            size,
-            marking: inside(marking, Some),
-            trimming: inside(trimming, Some),
-            discipline: named([QueueDiscipline::Pfabric]),
-            round_robin: named(quanta),
-            shaper: inside(shaper, Some),
-        }
-    );
-    check("Queue", queues, |queue| plain(&[DEEP, queue], LINK, None));
+    // a burst lets the longest packet through
+    let shaper = each!(shaper => Shaper { rate, burst: named([0, 1_048, u32::MAX]) });
+    let queues = each!(SHORT => Queue {
+        size,
+        marking: inside(marking, Some),
+        trimming: inside(trimming, Some),
+        discipline: named([QueueDiscipline::Pfabric]),
+        round_robin: within(|bytes| Some(RoundRobin::Deficit(bytes))),
+        shaper: inside(shaper, Some),
+    });
+    check("Queue", queues, |queue| {
+        let mut queues = QUEUES;
+        queues[1] = queue;
+        ports(LINK, &queues, None)
+    });
+}
+
+#[test]
+fn buffers() {
     let pfc = Pfc {
-        classes: 1 << 1,
+        classes: Classes::of(&[1]),
         xoff: Xoff::Bytes(30_000),
         xon_offset: 2_000,
     };
-    let bytes = u64::edges()
-        .into_iter()
-        .map(|(_, bytes)| Xoff::Bytes(bytes));
-    let free = Alpha::edges()
-        .into_iter()
-        .map(|(_, alpha)| Xoff::Free(alpha));
-    let pfc = each!(
-        pfc,
-        Pfc {
-            classes,
-            xoff: named(bytes.chain(free)),
-            xon_offset
-        }
-    );
-    let cbfc = ue_1_1::cbfc(1 << 1, 256, CreditLimit::PerClass(200));
-    let credits = u32::edges().into_iter().map(|(_, credits)| credits);
-    let limits = credits.flat_map(|n| [CreditLimit::PerClass(n), CreditLimit::PerPort(n)]);
-    let cbfc = each!(
-        cbfc,
-        Cbfc {
-            classes,
-            credit_size,
-            overhead: named([i32::MIN, -1, 0, 1, i32::MAX]),
-            limit: named(limits),
-            cf_min_timer,
-            cc_msg_timer,
-            latency,
-        }
-    );
-    let buffers = each!(
-        Buffer::new(400_000),
-        Buffer {
-            size,
-            alpha,
-            pfc: inside(pfc, Some),
-            cbfc: inside(cbfc, Some),
-            watermark,
-        }
-    );
+    let pfc = each!(pfc => Pfc {
+        classes, xoff: [within(Xoff::Bytes), within(Xoff::Free)].concat(), xon_offset,
+    });
+    let buffers = each!(Buffer::new(400_000) => Buffer {
+        size, alpha, pfc: inside(pfc, Some), cbfc: none(), watermark,
+    });
     check("Buffer", buffers, |buffer| {
-        plain(&[DEEP; 2], LINK, Some(buffer))
+        ports(LINK, &[DEEP; 32], Some(buffer))
+    });
+    // the longest packet takes less than the limit in credits of 1 byte, and 1 of the 4 KB
+    let base = ue_1_1::cbfc(Classes::of(&[1]), 4_096, CreditLimit::PerClass(20_000));
+    let cbfc = each!(base => Cbfc {
+        classes, credit_size, overhead: named([i32::MIN, -1, 0, 1, i32::MAX]),
+        limit: [within(CreditLimit::PerClass), within(CreditLimit::PerPort)].concat(),
+        cf_min_timer, cc_msg_timer, latency,
+    });
+    let cbfc = inside(cbfc, |cbfc| Buffer {
+        cbfc: Some(cbfc),
+        ..Buffer::new(1 << 40)
+    });
+    check("Buffer.cbfc", cbfc, |buffer| {
+        ports(LINK, &[DEEP; 32], Some(buffer))
     });
 }

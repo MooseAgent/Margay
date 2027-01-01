@@ -23,8 +23,8 @@ use margay::model::program::csig::{Csig, SignalType};
 use margay::model::program::drill::Drill;
 use margay::model::program::{Asic, Events, Program};
 use margay::model::{
-    Alpha, Buffer, Cbfc, CreditLimit, Descriptor, Device, Flow, Network, OpenLoop, Pfc, Queue,
-    Xoff, open_loop,
+    Alpha, Buffer, Cbfc, Classes, CreditLimit, Descriptor, Device, Flow, Network, OpenLoop, Pfc,
+    Queue, Xoff, open_loop,
 };
 use std::convert::Infallible;
 
@@ -125,14 +125,14 @@ where
         network.buffer(Buffer {
             cbfc: Some(Cbfc {
                 latency: Duration::from_ns(options.get("latency", 50)),
-                ..cbfc(0b10, 64, credits)
+                ..cbfc(Classes::of(&[1]), 64, credits)
             }),
             ..Buffer::new(1 << 30)
         });
     }
     if let buffer @ 1.. = options.get("buffer", 0) {
         let pfc = Pfc {
-            classes: 0b10,
+            classes: Classes::of(&[1]),
             xoff: Xoff::Free(Alpha::new(1, 1)),
             xon_offset: 1 << 16,
         };

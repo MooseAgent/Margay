@@ -8,7 +8,8 @@ use super::congestion::{CongestionControl, Feedback, Start};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use crate::model::checks::{
-    NOT_NEGATIVE, POSITIVE, SHARE, check_less, check_order, check_range, check_rate, check_span,
+    NOT_NEGATIVE, SHARE, check_less, check_order, check_positive, check_range, check_rate,
+    check_span,
 };
 use crate::model::program::telemetry::{HopMetadata, TelemetryHeader};
 
@@ -77,23 +78,20 @@ impl Swift {
     #[track_caller]
     pub fn new(config: Config) -> Swift {
         check_rate("line_rate", config.line_rate);
-        check_range("initial_window", config.initial_window, POSITIVE);
+        check_positive("initial_window", config.initial_window);
         check_range("additive_increase", config.additive_increase, NOT_NEGATIVE);
         check_range("decrease_factor", config.decrease_factor, NOT_NEGATIVE);
         check_range("max_decrease", config.max_decrease, SHARE);
-        check_range("min_cwnd", config.min_cwnd, POSITIVE);
-        check_range("max_cwnd", config.max_cwnd, POSITIVE);
-        check_order(
-            ("min_cwnd", config.min_cwnd),
-            ("max_cwnd", config.max_cwnd),
-        );
+        check_positive("min_cwnd", config.min_cwnd);
+        check_positive("max_cwnd", config.max_cwnd);
+        check_order(("min_cwnd", config.min_cwnd), ("max_cwnd", config.max_cwnd));
         check_span("base_target", config.base_target);
         check_span("hop_target", config.hop_target);
         if let Some(scaling) = config.flow_scaling {
             let (min, max) = ("flow_scaling.min_cwnd", "flow_scaling.max_cwnd");
             check_span("flow_scaling.range", scaling.range);
-            check_range(min, scaling.min_cwnd, POSITIVE);
-            check_range(max, scaling.max_cwnd, POSITIVE);
+            check_positive(min, scaling.min_cwnd);
+            check_positive(max, scaling.max_cwnd);
             check_less((min, scaling.min_cwnd), (max, scaling.max_cwnd));
         }
         Swift {

@@ -70,10 +70,10 @@ impl Nscc {
     pub fn new(config: Config) -> Nscc {
         check_wait("base_rtt", config.base_rtt);
         check_span("target_qdelay", config.target_qdelay);
-        check_range("max_md_jump", config.max_md_jump, 0..=PPM);
-        check_range("qa_gate", config.qa_gate, 0..=u64::BITS - 1);
-        check_range("delay_gain", config.delay_gain, 0..=PPM);
-        check_range("drained_delay", config.drained_delay, 0..=PPM);
+        check_range("max_md_jump", config.max_md_jump, ..=PPM);
+        check_range("qa_gate", config.qa_gate, ..=u64::BITS - 1);
+        check_range("delay_gain", config.delay_gain, ..=PPM);
+        check_range("drained_delay", config.drained_delay, ..=PPM);
         // times the bytes of an ACK, 2^32 at most, it has to fit in 128 bits
         let (alpha, target) = (config.alpha, config.target_qdelay);
         assert!(

@@ -172,11 +172,15 @@ impl Homa {
     pub fn new(config: Config) -> Homa {
         check_sizes(config.mss, config.header_size);
         check_control("control_size", config.control_size);
-        check_range("unscheduled_bytes", config.unscheduled_bytes, 1..=u64::MAX);
-        check_range("rtt_bytes", config.rtt_bytes, 1..=u64::MAX);
+        check_range("unscheduled_bytes", config.unscheduled_bytes, 1..);
+        check_range("rtt_bytes", config.rtt_bytes, 1..);
         check_thresholds("cutoffs", &config.cutoffs, 0);
-        let left = (CLASSES - config.cutoffs.len() - 1) as u8;
-        check_range("scheduled_classes", config.scheduled_classes, 1..=left);
+        check_range("scheduled_classes", config.scheduled_classes, 1..);
+        let classes = config.cutoffs.len() + 1 + usize::from(config.scheduled_classes);
+        assert!(
+            classes <= CLASSES,
+            "cutoffs and scheduled_classes ask for {classes} classes, and a port has 32 at most"
+        );
         if let Some(timeout) = config.resend_timeout {
             check_wait("resend_timeout", timeout);
         }

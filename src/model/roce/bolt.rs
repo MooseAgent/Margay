@@ -56,7 +56,7 @@ impl Bolt {
     pub fn new(config: Config) -> Bolt {
         check_rate("line_rate", config.line_rate);
         check_wait("base_rtt", config.base_rtt);
-        check_range("initial_window", config.initial_window, 1..=u32::MAX);
+        check_range("initial_window", config.initial_window, 1..);
         Bolt {
             config,
             mss: 1,

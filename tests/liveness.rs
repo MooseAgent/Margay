@@ -18,9 +18,9 @@ use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Nscc, Uet};
 use margay::model::{
-    Application, Clock, Clocked, Dcpim, ExpressPass, Flow, Homa, Host, HostId, Link, LossModel,
-    Managed, MessageHandler, Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record,
-    Roce, Sird, Speed, Transport, Trimming,
+    Application, Classes, Clock, Clocked, Dcpim, ExpressPass, Flow, Homa, Host, HostId, Link,
+    LossModel, Managed, MessageHandler, Network, Phost, Program, Queue, Random, Rate, ReceivedFlow,
+    Record, Roce, Sird, Speed, Transport, Trimming,
 };
 use margay::model::{dcpim, expresspass, homa, sird};
 use std::collections::BTreeMap;
@@ -295,7 +295,6 @@ fn rocev2_ends_every_flow() {
     roce("Bolt", switch, |line_rate, base_rtt| {
         let config = roce::bolt::Config {
             line_rate,
-            mss: 1_000,
             ..bolt_2023::bolt(bolt_2023::SPEED, base_rtt, 1_048)
         };
         roce::bolt::Bolt::new(config)
@@ -346,8 +345,8 @@ fn both_end_every_flow_in_one_buffer() {
         for sharing in [reverie::<()>().sharing, sonic::<()>().sharing] {
             let switch = program::mmu::Config {
                 size: 4 * headroom + 100_000,
-                lossless: 1 << 2,
-                lossy: 1 << 1,
+                lossless: Classes::of(&[2]),
+                lossy: Classes::of(&[1]),
                 headroom,
                 sharing,
                 ..reverie()
@@ -542,7 +541,8 @@ fn homa_and_sird_end_every_flow() {
             max_credit: bdp * 3 / 2,
             unscheduled_threshold: bdp,
             sender_threshold: bdp / 2,
-            min_limits: [bdp / 10; 2],
+            min_sender_limit: bdp / 10,
+            min_network_limit: bdp / 10,
             resend_timeout,
             ..sird_2025::SIRD
         };

@@ -6,7 +6,7 @@
 use super::congestion::{CongestionControl, Feedback, Start, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::{POSITIVE, check_range, check_rates, check_wait};
+use crate::model::checks::{check_positive, check_rates, check_wait};
 use crate::model::program::telemetry::PathMetadata;
 
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +43,7 @@ impl Hpcc {
     pub fn new(config: Config) -> Hpcc {
         check_rates(config.min_rate, config.line_rate);
         check_wait("base_rtt", config.base_rtt);
-        check_range("target_utilization", config.target_utilization, POSITIVE);
+        check_positive("target_utilization", config.target_utilization);
         Hpcc {
             config,
             rate: config.line_rate,

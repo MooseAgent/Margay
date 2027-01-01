@@ -8,9 +8,7 @@
 //! happens then, and in its simulator nothing does
 
 use super::app::ReceivedFlow;
-use super::checks::{
-    check_class, check_control, check_range, check_sizes, check_span, check_wait,
-};
+use super::checks::{check_class, check_control, check_range, check_sizes, check_span, check_wait};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -163,7 +161,7 @@ impl Phost {
         check_control("control_size", config.control_size);
         check_wait("packet_time", config.packet_time);
         check_span("token_expiry", config.token_expiry);
-        check_range("token_window", config.token_window, 1..=u32::MAX);
+        check_range("token_window", config.token_window, 1..);
         check_span("window_timeout", config.window_timeout);
         check_span("resend_timeout", config.resend_timeout);
         check_class("control_class", config.control_class);

@@ -40,7 +40,7 @@ pub struct Config {
 impl Config {
     #[track_caller]
     pub(super) fn check(&self) {
-        check_range("rccc.max_wnd", self.max_wnd, 1..=u32::MAX);
+        check_range("rccc.max_wnd", self.max_wnd, 1..);
         let (size, interval) = (self.grant_size, self.grant_interval);
         assert!(
             size > 0 && size.is_multiple_of(UNIT),
@@ -48,7 +48,9 @@ impl Config {
         );
         check_wait("rccc.grant_interval", interval);
         assert!(
-            (interval.as_ps()).checked_mul(u64::from(size / UNIT)).is_some(),
+            (interval.as_ps())
+                .checked_mul(u64::from(size / UNIT))
+                .is_some(),
             "rccc.grant_interval is {interval} with a grant_size of {size}, and the time of a part \
              of it has to fit in 64 bits"
         );

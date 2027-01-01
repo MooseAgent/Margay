@@ -2,7 +2,7 @@
 
 use crate::bits::ones;
 use std::fmt;
-use std::ops::RangeInclusive;
+use std::ops::{BitAnd, BitOr, RangeInclusive};
 
 /// of a port at most, so that a word has a bit for each
 pub(super) const CLASSES: usize = u32::BITS as usize;
@@ -51,13 +51,9 @@ impl Classes {
         (class as usize) < CLASSES && self.0 >> class & 1 != 0
     }
 
-    pub(super) const fn is_within(self, others: Classes) -> bool {
-        self.0 & !others.0 == 0
-    }
-
-    /// one is in both
-    pub(super) const fn meets(self, others: Classes) -> bool {
-        self.0 & others.0 != 0
+    /// the least first
+    pub fn iter(self) -> impl Iterator<Item = u8> {
+        ones(self.0.into()).map(|class| class as u8)
     }
 
     pub(super) const fn from_bits(bits: u32) -> Classes {
@@ -70,9 +66,27 @@ impl Classes {
     }
 }
 
+/// those in one of both or in both
+impl BitOr for Classes {
+    type Output = Classes;
+
+    fn bitor(self, other: Classes) -> Classes {
+        Classes(self.0 | other.0)
+    }
+}
+
+/// those in both
+impl BitAnd for Classes {
+    type Output = Classes;
+
+    fn bitand(self, other: Classes) -> Classes {
+        Classes(self.0 & other.0)
+    }
+}
+
 impl fmt::Debug for Classes {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_set().entries(ones(self.0.into())).finish()
+        f.debug_set().entries(self.iter()).finish()
     }
 }
 
@@ -85,7 +99,11 @@ mod tests {
         const SOME: Classes = Classes::of(&[3, 31, 0, 3]);
         let has: Vec<u8> = (0..=u8::MAX).filter(|class| SOME.has(*class)).collect();
         assert_eq!(has, [0, 3, 31]);
+        assert_eq!(SOME.iter().collect::<Vec<_>>(), has);
         assert_eq!(format!("{SOME:?}"), "{0, 3, 31}");
+        let other = Classes::of(&[3, 4]);
+        assert_eq!(SOME | other, Classes::of(&[0, 3, 4, 31]));
+        assert_eq!(SOME & other, Classes::of(&[3]));
         assert_eq!(Classes::range(1..=3), Classes::of(&[1, 2, 3]));
         assert_eq!(Classes::range(0..=31), Classes::ALL);
         assert_eq!(Classes::range(4..=3), Classes::default());

@@ -100,11 +100,7 @@ impl<H: Clone> Abm<H> {
                     }
                     _ => LINK,
                 };
-                drained.push(Drained {
-                    share,
-                    sent,
-                    waits,
-                });
+                drained.push(Drained { share, sent, waits });
             }
         }
         self.congested = congested.iter().map(|count| 1_024.max(*count)).collect();

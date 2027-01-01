@@ -136,7 +136,7 @@ impl<H> Program<H> for Bfc {
         }
         if self.table.is_empty() {
             let first = self.config.first_class;
-            let flows = Classes::from_bits(u32::MAX << first);
+            let flows = Classes::range(first..=31);
             for number in 0..asic.ports() {
                 let port = asic.port(number);
                 assert!(

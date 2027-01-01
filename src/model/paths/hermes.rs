@@ -121,7 +121,7 @@ impl Config {
     fn check(&self) {
         check_wait("decay.period", self.decay.period);
         check_range("decay.share", self.decay.share, 1..=1_000_000);
-        check_range("gain", self.gain, 0..=1_000_000);
+        check_range("gain", self.gain, ..=1_000_000);
         if let Some(interval) = self.probe_interval {
             check_wait("probe_interval", interval);
         }

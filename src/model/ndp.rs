@@ -166,7 +166,7 @@ impl Ndp {
     pub fn new(config: Config, random: Random) -> Ndp {
         check_sizes(config.mss, config.header_size);
         check_control("header_size", config.header_size);
-        check_range("initial_window", config.initial_window, 1..=u32::MAX);
+        check_range("initial_window", config.initial_window, 1..);
         check_span("pull_interval", config.pull_interval);
         check_class("class", config.class);
         let pacer = Pacer {

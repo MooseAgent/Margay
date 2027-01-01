@@ -105,10 +105,10 @@ struct Receiving {
 impl InfiniFlow {
     #[track_caller]
     pub fn new(config: Config) -> InfiniFlow {
-        check_range("channels", config.channels, 1..=u32::MAX);
+        check_range("channels", config.channels, 1..);
         // counts wrap, and two are compared by a difference below 2^31
         check_range("buffer_size", config.buffer_size, 1..=1 << 30);
-        check_range("qmax", config.qmax, 0..=1 << 30);
+        check_range("qmax", config.qmax, ..=1 << 30);
         check_order(("qmin", config.qmin), ("qmax", config.qmax));
         check_class("priority_class", config.priority_class);
         check_control("update_size", config.update_size);

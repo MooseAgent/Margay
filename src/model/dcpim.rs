@@ -217,8 +217,8 @@ impl Dcpim {
     pub fn new(config: Config, random: Random) -> Dcpim {
         check_sizes(config.mss, config.header_size);
         check_control("control_size", config.control_size);
-        check_range("channels", config.channels, 1..=u32::MAX);
-        check_range("rounds", config.rounds, 1..=u32::MAX);
+        check_range("channels", config.channels, 1..);
+        check_range("rounds", config.rounds, 1..);
         check_wait("packet_time", config.packet_time);
         check_wait("round_time", config.round_time);
         let (packet, round) = (config.packet_time, config.round_time);

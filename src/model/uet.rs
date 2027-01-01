@@ -1154,7 +1154,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         }
         check_wait("rto", config.rto);
         let most = (DAY.as_ps() / config.rto.as_ps()).ilog2();
-        check_range("rto_doublings", config.rto_doublings, 0..=most);
+        check_range("rto_doublings", config.rto_doublings, ..=most);
         if let Some(early) = config.early_loss {
             let (window, tail) = (early.reordering_window, early.tail_loss_time);
             check_span("early_loss.reordering_window", window);

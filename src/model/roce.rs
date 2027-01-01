@@ -249,12 +249,12 @@ impl<C: CongestionControl> Roce<C> {
         check_class("class", config.class);
         check_range("classes", config.classes, 1..=CLASSES as u8 - config.class);
         check_class("ack_class", config.ack_class);
-        check_range("ack_every", config.ack_every, 1..=u64::MAX);
+        check_range("ack_every", config.ack_every, 1..);
         if let Some(rto) = config.rto {
             check_wait("rto", rto);
         }
         if let Some(irn) = config.irn {
-            check_range("irn.bdp_cap", irn.bdp_cap, 1..=u32::MAX);
+            check_range("irn.bdp_cap", irn.bdp_cap, 1..);
             check_wait("irn.rto_low", irn.rto_low);
         }
         Roce {

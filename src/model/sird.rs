@@ -285,10 +285,10 @@ impl Sird {
     pub fn new(config: Config) -> Sird {
         check_sizes(config.mss, config.header_size);
         check_control("control_size", config.control_size);
-        check_range("wire_overhead", config.wire_overhead, 0..=u16::MAX.into());
+        check_range("wire_overhead", config.wire_overhead, ..=65_535);
         let packet = config.cost(config.mss.into());
-        check_range("bdp", config.bdp, packet..=u64::MAX);
-        check_range("max_credit", config.max_credit, packet..=u64::MAX);
+        check_range("bdp", config.bdp, packet..);
+        check_range("max_credit", config.max_credit, packet..);
         check_range("gain", config.gain, SHARE);
         check_order(
             ("min_sender_limit", config.min_sender_limit),

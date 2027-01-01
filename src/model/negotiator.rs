@@ -77,9 +77,9 @@ impl Phase {
         let of = |field: &str| format!("{name}.{field}");
         check_cycle((&of("slots"), self.slots), (&of("slot"), self.slot));
         check_less((&of("guard"), self.guard), (&of("slot"), self.slot));
-        check_range(&of("header_size"), self.header_size, 0..=u16::MAX.into());
+        check_range(&of("header_size"), self.header_size, ..=65_535);
         let most = u32::from(u16::MAX) - self.header_size;
-        check_range(&of("payload_size"), self.payload_size, 0..=most);
+        check_range(&of("payload_size"), self.payload_size, ..=most);
     }
 }
 
@@ -92,7 +92,7 @@ impl Config {
     #[track_caller]
     fn check(&self) {
         let Config { tors, uplinks, .. } = *self;
-        check_range("tors", tors, 2..=u32::MAX);
+        check_range("tors", tors, 2..);
         // a grant has a bit for each
         check_range("uplinks", uplinks, 1..=u64::BITS);
         let pairs = match self.fabric {
@@ -114,7 +114,7 @@ impl Config {
             "predefined.slots is {slots}, and {tors} tors with {uplinks} uplinks need {pairs} to \
              reach each other"
         );
-        check_range("scheduled.slots", more, 0..=u32::MAX - slots);
+        check_range("scheduled.slots", more, ..=u32::MAX - slots);
         check_control("predefined.header_size", self.predefined.header_size);
         check_control("scheduled.payload_size", self.scheduled.payload_size);
         check_sorted("demotion_thresholds", self.demotion_thresholds);

@@ -121,13 +121,13 @@ impl Spray {
     /// each connection uses `evs` EVs at a time on each plane, and draws them from `random`
     #[track_caller]
     pub fn new(spraying: Spraying, evs: u16, random: Random) -> Spray {
-        check_range("evs", evs, 1..=u16::MAX);
+        check_range("evs", evs, 1..);
         match spraying {
-            Spraying::Reps { kept, .. } => check_range("kept", kept, 1..=u16::MAX),
+            Spraying::Reps { kept, .. } => check_range("kept", kept, 1..),
             Spraying::Retire { probes, interval } => {
                 // as many again are spares
                 check_range("evs", evs, 1..=u16::MAX / 2);
-                check_range("probes", probes, 1..=u32::MAX);
+                check_range("probes", probes, 1..);
                 check_wait("interval", interval);
             }
             _ => {}

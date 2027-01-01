@@ -97,9 +97,9 @@ impl<H: Clone> Mmu<H> {
     #[track_caller]
     pub fn new(config: Config<H>) -> Mmu<H> {
         check_range("size", config.size, 1..=MOST);
-        check_range("headroom", config.headroom, 0..=MOST);
-        check_range("xon_offset", config.xon_offset, 0..=MOST);
-        let both = Classes::from_bits(config.lossless.bits() & config.lossy.bits());
+        check_range("headroom", config.headroom, ..=MOST);
+        check_range("xon_offset", config.xon_offset, ..=MOST);
+        let both = config.lossless & config.lossy;
         assert!(
             both == Classes::default(),
             "lossless and lossy both have {both:?}, and a class is one of them"
@@ -111,7 +111,7 @@ impl<H: Clone> Mmu<H> {
             ),
             Sharing::Reverie { gamma, congested } => {
                 check_range("sharing.gamma", gamma, SHARE);
-                check_range("sharing.congested", congested, 1..=u64::MAX);
+                check_range("sharing.congested", congested, 1..);
             }
         }
         Mmu {
@@ -129,14 +129,14 @@ impl<H: Clone> Mmu<H> {
 
     /// lossless or lossy
     fn counted(&self) -> Classes {
-        Classes::from_bits(self.config.lossless.bits() | self.config.lossy.bits())
+        self.config.lossless | self.config.lossy
     }
 
     fn start(&mut self, ports: u32) {
         let slots = ports as usize * CLASSES;
         self.queues = vec![Queue::default(); slots];
         self.packets = vec![VecDeque::new(); slots];
-        let lossless = u64::from(self.config.lossless.bits().count_ones() * ports);
+        let lossless = self.config.lossless.iter().count() as u64 * u64::from(ports);
         self.reserved = lossless * self.config.headroom;
         let Config { headroom, size, .. } = self.config;
         assert!(

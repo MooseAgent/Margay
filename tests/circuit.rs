@@ -519,7 +519,8 @@ fn a_circuit_joins_fibers_of_one_speed() {
             .unwrap();
     };
     let error = Some(NetworkError::Circuit(OcsId(0), 0, 2));
-    assert_eq!([build(&connect), build(&rotate)], [error; 2]);
+    assert_eq!(build(&connect), error);
+    assert_eq!(build(&rotate), error);
 }
 
 /// a command means the same whether it is given before the run or in it. one that joins 2 speeds
@@ -590,7 +591,8 @@ fn a_rotation_leaves_out_the_management_port() {
     };
     assert_eq!(rotate([None; 3]), Ok(()));
     for matching in [[Some(2), None, Some(0)], [None, Some(2), Some(1)]] {
-        assert_eq!(rotate(matching), Err(NetworkError::RotorSchedule));
+        let refused = rotate(matching);
+        assert!(matches!(refused, Err(NetworkError::RotorSchedule(_))));
     }
 }
 

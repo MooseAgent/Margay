@@ -70,7 +70,9 @@ pub fn reverie<H>() -> Config<H> {
 /// what the paper compares with
 pub fn sonic<H>() -> Config<H> {
     Config {
-        sharing: Sharing::Sonic { lossy: Alpha::new(4, 5) },
+        sharing: Sharing::Sonic {
+            lossy: Alpha::new(4, 5),
+        },
         ..reverie()
     }
 }

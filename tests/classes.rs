@@ -7,8 +7,8 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::{
-    Asic, Buffer, Cbfc, CreditLimit, Descriptor, Device, Flow, Link, Network, OpenLoop, Pfc,
-    Program, Queue, Record, Speed, Xoff, open_loop,
+    Asic, Buffer, Cbfc, Classes, CreditLimit, Descriptor, Device, Flow, Link, Network, OpenLoop,
+    Pfc, Program, Queue, Record, Speed, Xoff, open_loop,
 };
 use std::convert::Infallible;
 
@@ -81,9 +81,9 @@ fn run(buffer: Buffer, classes: usize, class: u8, leaves: u8) -> Ran {
 }
 
 /// `limit` packets each, and room for all packets in classes without credits
-fn cbfc(classes: u32, limit: u32) -> Buffer {
+fn cbfc(classes: &[u8], limit: u32) -> Buffer {
     let cbfc = Cbfc {
-        classes,
+        classes: Classes::of(classes),
         credit_size: PACKET,
         overhead: 0,
         limit: CreditLimit::PerClass(limit),
@@ -91,7 +91,7 @@ fn cbfc(classes: u32, limit: u32) -> Buffer {
         cc_msg_timer: Duration::from_us(10),
         latency: Duration::ZERO,
     };
-    let all = 2 * u64::from(limit * classes.count_ones());
+    let all = 2 * u64::from(limit) * classes.len() as u64;
     Buffer {
         cbfc: Some(cbfc),
         watermark: true,
@@ -102,18 +102,18 @@ fn cbfc(classes: u32, limit: u32) -> Buffer {
 /// the credits of class 1 are what the sender waits for
 #[test]
 fn a_packet_frees_the_credits_that_it_came_with() {
-    let same = run(cbfc(0b110, 4), 3, 1, 1);
-    let other = run(cbfc(0b110, 4), 3, 1, 2);
+    let same = run(cbfc(&[1, 2], 4), 3, 1, 1);
+    let other = run(cbfc(&[1, 2], 4), 3, 1, 2);
     assert_eq!((same.done, same.peak), (other.done, other.peak));
     // into a class without credits they are free at once, and from one there are none to free
-    let done = [cbfc(0b010, 4), cbfc(0b100, 4)].map(|buffer| run(buffer, 3, 1, 2).done);
+    let done = [cbfc(&[1], 4), cbfc(&[2], 4)].map(|buffer| run(buffer, 3, 1, 2).done);
     assert_eq!(done, [same.done; 2]);
 }
 
 #[test]
 fn every_class_can_have_credits() {
-    let last = run(cbfc(1 << 31 | 1, 4), 32, 31, 31);
-    assert_eq!(last.done, run(cbfc(0b110, 4), 3, 1, 1).done);
+    let last = run(cbfc(&[0, 31], 4), 32, 31, 31);
+    assert_eq!(last.done, run(cbfc(&[1, 2], 4), 3, 1, 1).done);
 }
 
 /// it is class 1 that the sender has to stop
@@ -128,8 +128,8 @@ fn a_pause_names_the_class_that_a_packet_came_in_with() {
         watermark: true,
         ..Buffer::new(100_000)
     };
-    let same = run(pfc(0b110), 3, 1, 1);
-    let other = run(pfc(0b110), 3, 1, 2);
+    let same = run(pfc(Classes::of(&[1, 2])), 3, 1, 1);
+    let other = run(pfc(Classes::of(&[1, 2])), 3, 1, 2);
     assert!(same.pauses > 1);
     let all = |ran: Ran| (ran.done, ran.pauses, ran.peak);
     assert_eq!(all(same), all(other));

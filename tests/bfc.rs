@@ -10,8 +10,8 @@ use margay::model::program::bfc::{Bfc, Config};
 use margay::model::roce::FixedRate;
 use margay::model::roce::Record;
 use margay::model::{
-    self, Buffer, Device, Flow, HostId, Link, Multipath, Network, NetworkError, Pfc, Queue,
-    QueueDiscipline, Rate, Roce, Speed, Xoff,
+    self, Buffer, Classes, Device, Flow, HostId, Link, Multipath, Network, NetworkError, Pfc,
+    Queue, QueueDiscipline, Rate, Roce, Speed, Xoff,
 };
 
 /// 1,048 bytes take 83.84 ns at 100 Gb/s and 209.6 ns at 40. no preamble and no gap
@@ -204,7 +204,7 @@ fn a_sender_goes_on_once_neither_pauses_it() {
         (sent, ran.done())
     };
     let pfc = |packets: u64, offset: u64| Pfc {
-        classes: !1,
+        classes: Classes::range(1..=31),
         xoff: Xoff::Bytes(packets * u64::from(PACKET)),
         xon_offset: offset * u64::from(PACKET),
     };

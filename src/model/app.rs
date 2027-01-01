@@ -129,8 +129,8 @@ impl RingAllReduce {
         steps: u32,
         compute: Duration,
     ) -> RingAllReduce {
-        check_range("chunk", chunk, 1..=u64::MAX);
-        check_range("steps", steps, 1..=u32::MAX);
+        check_range("chunk", chunk, 1..);
+        check_range("steps", steps, 1..);
         check_span("compute", compute);
         RingAllReduce {
             prev,
@@ -153,7 +153,7 @@ impl RingAllReduce {
     /// all-reduce takes 4 of its 8 buffers (`NCCL_STEPS`)
     #[track_caller]
     pub fn window(mut self, chunks: u32) -> RingAllReduce {
-        check_range("chunks", chunks, 1..=u32::MAX);
+        check_range("chunks", chunks, 1..);
         self.window = chunks;
         self
     }

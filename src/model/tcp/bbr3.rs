@@ -154,7 +154,10 @@ impl Bbr3 {
             least.as_ps() <= most.as_ps(),
             "min_probe_wait has to be max_probe_wait at most"
         );
-        check_const_wait(config.min_rtt_window, "min_rtt_window has to be from 1 ps to 1 day");
+        check_const_wait(
+            config.min_rtt_window,
+            "min_rtt_window has to be from 1 ps to 1 day",
+        );
         check_const_wait(config.probe_rtt, "probe_rtt has to be from 1 ps to 1 day");
         Bbr3 {
             config,

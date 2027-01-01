@@ -77,7 +77,7 @@ impl Dcqcn {
         }
         check_wait("increase_timer", config.increase_timer);
         if let Some(bytes) = config.byte_counter {
-            check_range("byte_counter", bytes, 1..=u64::MAX);
+            check_range("byte_counter", bytes, 1..);
         }
         Dcqcn {
             config,

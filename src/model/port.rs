@@ -66,8 +66,8 @@ impl Speed {
     #[track_caller]
     pub const fn per_8_bytes(time: Duration) -> Speed {
         assert!(
-            time.as_ps() > 0 && time.as_ps() <= Duration::from_s(1).as_ps(),
-            "8 bytes have to take from 1 ps to 1 s"
+            time.as_ps() > 0 && time.as_ps() <= Duration::from_ms(1).as_ps(),
+            "8 bytes have to take from 1 ps to 1 ms"
         );
         Speed(time)
     }
@@ -82,7 +82,10 @@ impl Speed {
     #[inline(always)]
     pub const fn time(self, bytes: u64) -> Duration {
         let ps = self.0.as_ps() as u128 * bytes as u128 / 8;
-        assert!(ps <= u64::MAX as u128, "a time below 2^64 ps");
+        assert!(
+            ps <= u64::MAX as u128,
+            "so many bytes take 2^64 ps or longer"
+        );
         Duration::from_ps(ps as u64)
     }
 
@@ -428,10 +431,7 @@ fn first_broken(rules: &[(bool, &'static str)]) -> Result<(), &'static str> {
 }
 
 /// packets of `classes` leave their queues at the head alone and enter as they came
-pub(super) fn are_fifo<'a>(
-    queues: impl IntoIterator<Item = &'a Queue>,
-    classes: Classes,
-) -> bool {
+pub(super) fn are_fifo<'a>(queues: impl IntoIterator<Item = &'a Queue>, classes: Classes) -> bool {
     (0..).zip(queues).all(|(class, queue)| {
         let among = |class: u8| classes.has(class);
         let trims = (queue.trimming).is_some_and(|to| among(class) || among(to.class));
@@ -441,50 +441,52 @@ pub(super) fn are_fifo<'a>(
 
 /// why a port cannot have these queues
 pub(super) fn check_queues(queues: &[Queue]) -> Result<(), &'static str> {
-    let is_plain = |queue: &Queue| queue.round_robin.is_none() && queue.shaper.is_none();
     let runs = queues.chunk_by(|a, b| a.round_robin.is_some() == b.round_robin.is_some());
     let in_turn = runs.filter(|run| run[0].round_robin.is_some()).count();
-    let is_right =
-        |marking: Marking| marking.kmin <= marking.kmax && marking.pmax <= Marking::ALWAYS;
-    let sends = |shaper: Shaper| shaper.rate > Rate::default() && shaper.burst > 0;
+    let all = |rule: &dyn Fn(&Queue) -> bool| queues.iter().all(rule);
+    let marks = |rule: fn(Marking) -> bool| all(&|queue| queue.marking.is_none_or(rule));
+    let trims = |rule: &dyn Fn(Trimming) -> bool| all(&|queue| queue.trimming.is_none_or(rule));
+    let shapes = |rule: fn(Shaper) -> bool| all(&|queue| queue.shaper.is_none_or(rule));
+    let is_fifo = |queue: &Queue| queue.discipline == QueueDiscipline::Fifo;
     first_broken(&[
         (!queues.is_empty(), "a port has a queue at least"),
         (queues.len() <= CLASSES, "a port has 32 classes at most"),
         (
-            (queues.iter().filter_map(|queue| queue.trimming))
-                .all(|trimming| usize::from(trimming.class) < queues.len()),
-            "trimmed packets need a queue of their class",
+            marks(|marking| marking.kmin <= marking.kmax),
+            "marking.kmin is marking.kmax at most",
         ),
         (
-            (queues.iter().filter_map(|queue| queue.trimming)).all(|trimming| trimming.size > 0),
-            "a trimmed packet has a byte at least",
+            marks(|marking| marking.pmax <= Marking::ALWAYS),
+            "marking.pmax is Marking::ALWAYS at most",
         ),
         (
-            (queues.iter())
-                .all(|queue| is_plain(queue) || queue.discipline == QueueDiscipline::Fifo),
-            "a class that takes turns or has a shaper is first in, first out",
+            trims(&|trimming| usize::from(trimming.class) < queues.len()),
+            "trimming.class is that of a queue",
         ),
         (
-            (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),
-            "a class with a shaper does not trim",
+            trims(&|trimming| trimming.size > 0),
+            "trimming.size is 1 at least",
         ),
         (
             in_turn <= 1,
-            "classes that take turns are next to each other",
+            "classes with round_robin are next to each other",
         ),
         (
-            (queues.iter()).all(|queue| queue.round_robin != Some(RoundRobin::Deficit(0))),
-            "a class with a quantum of 0 never sends",
+            all(&|queue| queue.round_robin != Some(RoundRobin::Deficit(0))),
+            "round_robin has a quantum of 1 at least",
         ),
         (
-            (queues.iter()).all(|queue| queue.shaper.is_none_or(sends)),
-            "the rate and the burst of a shaper are above 0",
+            shapes(|shaper| shaper.rate > Rate::default()),
+            "shaper.rate is above 0",
+        ),
+        (shapes(|shaper| shaper.burst > 0), "shaper.burst is above 0"),
+        (
+            all(&|queue| queue.round_robin.is_none() || is_fifo(queue)),
+            "a class with round_robin is first in, first out",
         ),
         (
-            queues
-                .iter()
-                .all(|queue| queue.marking.is_none_or(is_right)),
-            "marking begins no later than it is certain, with a probability of 1 at most",
+            all(&|queue| queue.shaper.is_none() || is_fifo(queue) && queue.trimming.is_none()),
+            "a class with a shaper is first in, first out, and does not trim",
         ),
     ])
 }
@@ -1694,7 +1696,10 @@ impl<G: Copy> Port<G> {
 
     /// a packet of these classes leaves its queue at the head alone and enters as it came
     pub fn is_fifo(&self, classes: Classes) -> bool {
-        are_fifo(self.tx.profile.classes.iter().map(|class| &class.config), classes)
+        are_fifo(
+            self.tx.profile.classes.iter().map(|class| &class.config),
+            classes,
+        )
     }
 
     #[cold]

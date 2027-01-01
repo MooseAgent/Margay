@@ -144,7 +144,7 @@ impl OperationGraph {
     /// a flow
     #[track_caller]
     pub fn send(&mut self, to: HostId, bytes: u64, tag: u32) -> OperationId {
-        check_range("bytes", bytes, 1..=u64::MAX);
+        check_range("bytes", bytes, 1..);
         let message = self.message((Way::To, to, tag));
         self.add(What::Send { to, bytes, message })
     }
@@ -170,7 +170,7 @@ impl OperationGraph {
     #[track_caller]
     pub fn requires_any(&mut self, operation: OperationId, count: u32) {
         let operation = self.operation(operation);
-        check_range("count", count, 0..=operation.requires);
+        check_range("count", count, ..=operation.requires);
         operation.requires = count;
     }
 

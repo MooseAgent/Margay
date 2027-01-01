@@ -90,7 +90,10 @@ impl Bbr {
             "pacing_margin has to be less than 1,000"
         );
         assert!(config.bw_rounds > 0, "bw_rounds has to be 1 at least");
-        check_const_wait(config.min_rtt_window, "min_rtt_window has to be from 1 ps to 1 day");
+        check_const_wait(
+            config.min_rtt_window,
+            "min_rtt_window has to be from 1 ps to 1 day",
+        );
         check_const_wait(config.probe_rtt, "probe_rtt has to be from 1 ps to 1 day");
         Bbr {
             config,

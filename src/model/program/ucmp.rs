@@ -621,7 +621,9 @@ impl<H, F: Fn(&H) -> u64 + Clone + Send> Program<H> for Ucmp<F> {
 
     fn check(&self, _: &Directory) -> Result<(), String> {
         match self.config.paths.slots {
-            0 => Err("has no paths, which Paths::new makes from the circuits of the network".into()),
+            0 => {
+                Err("has no paths, which Paths::new makes from the circuits of the network".into())
+            }
             _ => Ok(()),
         }
     }

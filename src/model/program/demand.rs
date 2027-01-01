@@ -125,7 +125,7 @@ struct Tor {
 impl DemandAware {
     #[track_caller]
     pub fn new(config: Config) -> DemandAware {
-        check_range("racks.len()", config.racks.len(), 0..=8_183);
+        check_range("racks.len()", config.racks.len(), ..=8_183);
         check_wait("period", config.period);
         check_span("drain", config.drain);
         check_class("control_class", config.control_class);

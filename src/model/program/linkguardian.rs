@@ -220,8 +220,8 @@ impl LinkGuardian {
                 ("reordering.pause_threshold", reordering.pause_threshold),
             );
         }
-        check_range("dummies", config.dummies, 0..=1_000);
-        check_range("header_size", config.header_size, 0..=u16::MAX.into());
+        check_range("dummies", config.dummies, ..=1_000);
+        check_range("header_size", config.header_size, ..=65_535);
         check_control("control_size", config.control_size);
         check_class("last_class", config.last_class);
         assert!(

@@ -190,11 +190,11 @@ fn packets_take_a_port_that_leads_to_their_receiver() {
             let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
             let hosts = [from, to].map(|ports| {
                 let transport = OpenLoop::new(open_loop::Config { spray, ..OPEN_LOOP });
-                let host = network.host(planes[ports[0]], LINK, queues, transport, ());
+                let host = (network.host(planes[ports[0]], LINK, queues, transport, ())).unwrap();
                 for port in &ports[1..] {
-                    (network.attach(host.unwrap(), planes[*port], LINK, queues)).unwrap();
+                    network.attach(host, planes[*port], LINK, queues).unwrap();
                 }
-                host.unwrap()
+                host
             });
             for id in 0..2 {
                 let (dst, size) = (hosts[1], 10 * PAYLOAD);
@@ -323,11 +323,11 @@ fn pair<T: Transport>(
     let mut network = Network::new(1);
     let switch = network.switch(LATENCY);
     let queues: (&[Queue], &[Queue]) = (&ROOMY, &ROOMY);
-    let from = network.host(switch, LINK, queues, transport(0), Listener);
+    let from = (network.host(switch, LINK, queues, transport(0), Listener)).unwrap();
     let dst = (network.host(switch, [LINK, back], queues, transport(1), Listener)).unwrap();
     for (at, id, size) in flows.iter().copied() {
         let flow = Flow::new(dst, id, size);
-        (network.start(Time::ZERO + at, from.unwrap(), flow)).unwrap();
+        network.start(Time::ZERO + at, from, flow).unwrap();
     }
     network
 }
@@ -445,9 +445,9 @@ where
     let hosts: Vec<HostId> = (0..4)
         .map(|number| {
             let own = if number < 2 { one } else { two };
-            let host = network.host(own, LINK, queues, transport(number), Listener);
-            network.attach(host.unwrap(), all, LINK, queues).unwrap();
-            host.unwrap()
+            let host = (network.host(own, LINK, queues, transport(number), Listener)).unwrap();
+            network.attach(host, all, LINK, queues).unwrap();
+            host
         })
         .collect();
     for id in 0..6 {

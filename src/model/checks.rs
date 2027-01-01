@@ -5,7 +5,7 @@ use super::classes::CLASSES;
 use super::rate::Rate;
 use crate::kernel::Duration;
 use std::fmt::Debug;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeBounds, RangeInclusive};
 
 /// of a transport: a full packet has payload, and is no longer than a packet can be
 #[track_caller]
@@ -55,17 +55,27 @@ pub(super) fn check_thresholds<T: PartialOrd + Debug>(name: &str, thresholds: &[
 
 /// NaN is in no range
 #[track_caller]
-pub(super) fn check_range<T: PartialOrd + Debug>(name: &str, value: T, range: RangeInclusive<T>) {
-    let (from, to) = (range.start(), range.end());
+pub(super) fn check_range<T: PartialOrd + Debug>(
+    name: &str,
+    value: T,
+    range: impl RangeBounds<T> + Debug,
+) {
     assert!(
         range.contains(&value),
-        "{name} is {value:?}, and has to be from {from:?} to {to:?}"
+        "{name} is {value:?}, and has to be in {range:?}"
     );
 }
 
 pub(super) const SHARE: RangeInclusive<f64> = 0.0..=1.0;
-pub(super) const NOT_NEGATIVE: RangeInclusive<f64> = 0.0..=f64::MAX;
-pub(super) const POSITIVE: RangeInclusive<f64> = f64::MIN_POSITIVE..=f64::MAX;
+pub(super) const NOT_NEGATIVE: Range<f64> = 0.0..f64::INFINITY;
+
+#[track_caller]
+pub(super) fn check_positive(name: &str, value: f64) {
+    assert!(
+        value > 0.0 && value.is_finite(),
+        "{name} is {value:?}, and has to be above 0 and finite"
+    );
+}
 
 /// of 2 fields, each with its name
 #[track_caller]
@@ -113,7 +123,11 @@ pub(super) fn check_wait(name: &str, time: Duration) {
 /// the same in a constant, which cannot write numbers: `message` names the field and the range
 #[track_caller]
 pub(super) const fn check_const_wait(time: Duration, message: &str) {
-    assert!(time.as_ps() > 0 && time.as_ps() <= DAY.as_ps(), "{}", message);
+    assert!(
+        time.as_ps() > 0 && time.as_ps() <= DAY.as_ps(),
+        "{}",
+        message
+    );
 }
 
 /// of one that can also be 0

@@ -10,7 +10,6 @@ use super::checks::check_range;
 use super::classes::Classes;
 use super::packet::Frame;
 use super::port::Port;
-use crate::bits::ones;
 use crate::kernel::{Group, Time};
 use std::collections::VecDeque;
 
@@ -48,32 +47,29 @@ impl Buffer {
 
     #[track_caller]
     pub(super) fn check(&self) {
-        check_range("size", self.size, 0..=MOST);
+        check_range("size", self.size, ..=MOST);
         if let Some(pfc) = self.pfc {
-            check_range("pfc.xon_offset", pfc.xon_offset, 0..=MOST);
+            check_range("pfc.xon_offset", pfc.xon_offset, ..=MOST);
         }
         if let Some(cbfc) = &self.cbfc {
             cbfc.check();
         }
-        let both = Classes::from_bits(self.paused() & self.credited());
+        let both = self.paused() & self.credited();
         assert!(
             both == Classes::default(),
             "pfc.classes and cbfc.classes both have {both:?}, and a class is lossless by one of them"
         );
     }
 
-    /// the classes of PFC, a bit each
-    fn paused(&self) -> u32 {
-        self.pfc.map_or(0, |pfc| pfc.classes.bits())
+    /// the classes of PFC
+    pub(super) fn paused(&self) -> Classes {
+        self.pfc.map(|pfc| pfc.classes).unwrap_or_default()
     }
 
     /// and those with credits
-    fn credited(&self) -> u32 {
-        self.cbfc.map_or(0, |cbfc| cbfc.classes.bits())
-    }
-
-    pub(super) fn lossless(&self) -> Classes {
-        Classes::from_bits(self.paused() | self.credited())
+    #[inline(always)]
+    pub(super) fn credited(&self) -> Classes {
+        self.cbfc.map(|cbfc| cbfc.classes).unwrap_or_default()
     }
 
     /// bytes set aside at a switch of this many ports
@@ -229,7 +225,7 @@ impl Shared {
     /// the classes for which room is set aside, a bit each
     #[inline(always)]
     pub(super) fn credited(&self) -> u32 {
-        self.buffer.credited()
+        self.buffer.credited().bits()
     }
 
     /// room for `class` is set aside
@@ -314,7 +310,12 @@ impl Shared {
             return;
         };
         let classes = self.classes;
-        for class in ones(pfc.classes.bits().into()).filter(|class| *class < classes) {
+        for class in pfc
+            .classes
+            .iter()
+            .map(usize::from)
+            .take_while(|class| *class < classes)
+        {
             let came = match arrivals.kinds() >> class & 1 {
                 0 => &[][..],
                 _ => arrivals.keys(class),

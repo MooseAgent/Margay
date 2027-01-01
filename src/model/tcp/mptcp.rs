@@ -356,9 +356,12 @@ impl<C: CongestionControl> Mptcp<C> {
     pub fn new(config: Config, congestion: C) -> Mptcp<C> {
         let tcp = &config.tcp;
         tcp.check();
-        check_range("subflows", config.subflows, 1..=u8::MAX);
+        check_range("subflows", config.subflows, 1..);
         let alien = [
-            (tcp.persistent_connections.is_some(), "persistent_connections"),
+            (
+                tcp.persistent_connections.is_some(),
+                "persistent_connections",
+            ),
             (tcp.handshake.is_some(), "a handshake"),
             (tcp.tdns > 1, "more tdns than 1"),
             (tcp.rank != Rank::None, "a rank"),

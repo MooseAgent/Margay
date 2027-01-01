@@ -9,8 +9,8 @@ use margay::model::program::conweave::{ConWeave, Config, Counters};
 use margay::model::roce::FixedRate;
 use margay::model::roce::{self, Roce};
 use margay::model::{
-    Device, Flow, Link, LossModel, MarkAt, Marking, Network, OpenLoop, Queue, Rate, Record, Speed,
-    Transport, open_loop,
+    Classes, Device, Flow, Link, LossModel, MarkAt, Marking, Network, OpenLoop, Queue, Rate,
+    Record, Speed, Transport, open_loop,
 };
 use std::fmt::Debug;
 use std::num::NonZeroU64;
@@ -24,7 +24,7 @@ const LATE: Duration = Duration::from_ns(4_040);
 const SLOW: Link = Link::new(Speed::gbps(100), Duration::from_ns(5_040));
 
 const CONFIG: Config = Config {
-    classes: 1 << 1,
+    classes: Classes::of(&[1]),
     paths: 2,
     reply: Duration::from_us(8),
     inactive: Duration::from_us(300),

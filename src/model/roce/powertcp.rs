@@ -5,7 +5,9 @@
 use super::congestion::{CongestionControl, Feedback, Start, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::{NOT_NEGATIVE, POSITIVE, SHARE, check_range, check_rates, check_wait};
+use crate::model::checks::{
+    NOT_NEGATIVE, SHARE, check_positive, check_range, check_rates, check_wait,
+};
 use crate::model::program::telemetry::PathMetadata;
 
 #[derive(Clone, Copy, Debug)]
@@ -55,7 +57,7 @@ impl PowerTcp {
         check_rates(config.min_rate, config.line_rate);
         check_wait("base_rtt", config.base_rtt);
         check_range("gain", config.gain, SHARE);
-        check_range("target_utilization", config.target_utilization, POSITIVE);
+        check_positive("target_utilization", config.target_utilization);
         check_range("min_current", config.min_current, NOT_NEGATIVE);
         PowerTcp {
             config,

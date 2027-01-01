@@ -7,9 +7,9 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::{ieee_802_3dj_2026::ethernet, ue_1_1};
 use margay::model::{
-    Address, Application, Asic, Buffer, CreditLimit, Descriptor, DeviceId, Events, Flow, Hop, Host,
-    HostId, LeafSpine, Link, MessageHandler, Network, OpenLoop, Program, Queue, ReceivedFlow,
-    Record, Source, SwitchId, open_loop,
+    Address, Application, Asic, Buffer, Classes, CreditLimit, Descriptor, DeviceId, Events, Flow,
+    Hop, Host, HostId, LeafSpine, Link, MessageHandler, Network, OpenLoop, Program, Queue,
+    ReceivedFlow, Record, Source, SwitchId, open_loop,
 };
 use std::convert::Infallible;
 
@@ -565,7 +565,7 @@ fn a_queue_counts_a_packet_as_it_came() {
 fn a_packet_keeps_its_class_at_egress_where_it_needs_credits() {
     let limit = CreditLimit::PerClass(1_600);
     let buffer = Buffer {
-        cbfc: Some(ue_1_1::cbfc(1 << 1, 64, limit)),
+        cbfc: Some(ue_1_1::cbfc(Classes::of(&[1]), 64, limit)),
         ..Buffer::new(1 << 30)
     };
     of_eight(Rewrite { more: 0, class: 2 }, 1 << 20, Some(buffer));

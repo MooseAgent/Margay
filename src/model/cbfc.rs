@@ -70,7 +70,7 @@ impl Cbfc {
         check_range("cbfc.overhead", self.overhead, -packet..=packet);
         // both ends tell by a difference below 2^31 which count is ahead
         check_range("cbfc.limit", self.limit.credits(), 1..=1 << 30);
-        check_range("cbfc.cf_min_timer", self.cf_min_timer, 0..=1 << 24);
+        check_range("cbfc.cf_min_timer", self.cf_min_timer, ..=1 << 24);
         check_wait("cbfc.cc_msg_timer", self.cc_msg_timer);
         check_span("cbfc.latency", self.latency);
     }
@@ -88,7 +88,7 @@ impl Cbfc {
     pub(super) fn reserved(&self) -> u64 {
         let credits = match self.limit {
             CreditLimit::PerClass(credits) => {
-                u64::from(credits) * u64::from(self.classes.bits().count_ones())
+                u64::from(credits) * self.classes.iter().count() as u64
             }
             CreditLimit::PerPort(credits) => credits.into(),
         };

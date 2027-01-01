@@ -11,7 +11,8 @@
 
 use super::app::ReceivedFlow;
 use super::checks::{
-    SHARE, check_control, check_order, check_range, check_rate, check_sizes, check_wait,
+    SHARE, check_control, check_less, check_order, check_positive, check_range, check_rate,
+    check_sizes, check_wait,
 };
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
@@ -240,10 +241,12 @@ impl ExpressPass {
         check_sizes(config.mss, config.header_size);
         check_control("control_size", config.control_size);
         check_control("credit_size", config.credit_size);
-        let most = (config.credit_size - 1).min(u32::from(u16::MAX) - config.credit_size);
-        check_range("credit_spread", config.credit_spread, 0..=most);
+        let (size, spread) = (config.credit_size, config.credit_spread);
+        check_less(("credit_spread", spread), ("credit_size", size));
+        check_control("credit_size with credit_spread", size + spread);
         check_rate("max_rate", config.max_rate);
-        check_range("alpha", config.alpha, f64::MIN_POSITIVE..=1.0);
+        check_positive("alpha", config.alpha);
+        check_range("alpha", config.alpha, ..=1.0);
         check_range("w_min", config.w_min, SHARE);
         check_range("w_max", config.w_max, SHARE);
         check_order(("w_min", config.w_min), ("w_init", config.w_init));
@@ -445,10 +448,7 @@ impl ExpressPass {
         // from -1 to 1
         let jitter = self.random.below(1 << 32) as f64 / (1u64 << 31) as f64 - 1.0;
         let gap = (gap * (1.0 + config.jitter * jitter)) as u64;
-        nic.timer(
-            Duration::from_ps(gap.max(1)),
-            Timer::Credit(key, flow.next),
-        );
+        nic.timer(Duration::from_ps(gap.max(1)), Timer::Credit(key, flow.next));
     }
 
     /// data has come, by the credit `number` of the time `sent`

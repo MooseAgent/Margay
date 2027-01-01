@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::program::dimension_order::DimensionOrder;
 use margay::model::{
-    Buffer, Cbfc, CreditLimit, Flow, HostId, Link, Network, NetworkError, OpenLoop, Program, Queue,
-    Record, Speed, Torus, open_loop,
+    Buffer, Cbfc, Classes, CreditLimit, Flow, HostId, Link, Network, NetworkError, OpenLoop,
+    Program, Queue, Record, Speed, Torus, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -106,7 +106,7 @@ fn a_second_virtual_channel_keeps_a_ring_from_deadlock() {
         let mut network = Network::with_program(1, program);
         network.buffer(Buffer {
             cbfc: Some(Cbfc {
-                classes: 0b11,
+                classes: Classes::of(&[0, 1]),
                 credit_size: 100,
                 overhead: 0,
                 limit: CreditLimit::PerClass(2 * PACKET / 100),

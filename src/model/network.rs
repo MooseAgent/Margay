@@ -183,10 +183,8 @@ pub enum NetworkError {
     Cycle {
         slots: u64,
     },
-    /// this switch cannot keep a class lossless: its buffer has less room than its credits
-    /// stand for, none of its ports has a queue of such a class, or a fiber leads from it to one
-    /// switch now and to another later, which knows nothing of the first one's pauses and credits
-    Lossless(SwitchId),
+    /// this switch cannot keep a class lossless, and why
+    Lossless(SwitchId, &'static str),
     /// a circuit that a run begins with, or one of a schedule, between these ports, whose fibers
     /// differ in speed: routes are made from it, and it never comes up
     Circuit(OcsId, u32, u32),
@@ -251,12 +249,8 @@ impl std::fmt::Display for NetworkError {
             }
             NetworkError::Torus(size) => write!(f, "a torus with a ring of {size}, less than 2"),
             NetworkError::Cable(a, b) => write!(f, "a cable from host {a} to host {b}"),
-            NetworkError::Lossless(switch) => {
-                write!(
-                    f,
-                    "switch {} cannot be lossless: no room for its credits, no queue of a lossless class, or a fiber",
-                    switch.0
-                )
+            NetworkError::Lossless(switch, why) => {
+                write!(f, "switch {} cannot be lossless: {why}", switch.0)
             }
             NetworkError::RotorSchedule(why) => write!(f, "a rotor schedule: {why}"),
             NetworkError::Cycle { slots } => {
@@ -957,45 +951,54 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
 
     /// the link and the queues of each port
     fn check_cables(&self) -> Result<(), NetworkError> {
-        let (pfc, cbfc) = self.buffer.map_or((None, None), |buffer| (buffer.pfc, buffer.cbfc));
-        let [paused, credited] = [pfc.map(|pfc| pfc.classes), cbfc.map(|cbfc| cbfc.classes)];
-        let lossless = self.buffer.map(|buffer| buffer.lossless()).unwrap_or_default();
-        // switches and then hosts: ports so far, and the most queues of one
-        let hosts = self.switches.len();
-        let mut nodes = vec![(0, 0); hosts + self.hosts.len()];
+        let none = Classes::default();
+        let lossless = self
+            .buffer
+            .map(|buffer| (buffer.paused(), buffer.credited()));
+        let (paused, credited) = lossless.unwrap_or_default();
+        // of each node: ports so far, and the classes that one of them has a queue for
+        let mut switches = vec![(0, none); self.switches.len()];
+        let mut hosts = vec![(0, none); self.hosts.len()];
         for (near, _, link, queues) in self.cables.iter().flat_map(Cable::directions) {
-            let node = match near {
-                CableEnd::Switch(switch) => switch as usize,
-                CableEnd::Host(host) => hosts + host,
+            let (port, fifo, (ports, classes)) = match near {
+                CableEnd::Switch(switch) => {
+                    let node = &mut switches[switch as usize];
+                    // pauses and credits are told which packet left by its place in the queue
+                    ((SwitchId(switch), node.0).into(), paused | credited, node)
+                }
+                CableEnd::Host(host) => {
+                    let node = &mut hosts[host];
+                    ((HostId(host as u32), node.0).into(), none, node)
+                }
                 CableEnd::Ocs(..) => continue,
             };
-            let (next, most) = &mut nodes[node];
-            let port = match node.checked_sub(hosts) {
-                Some(host) => PortId::Host(HostId(host as u32), *next),
-                None => PortId::Switch(SwitchId(node as u32), *next),
-            };
-            (*next, *most) = (*next + 1, queues.len().max(*most));
             check_link(link).map_err(|why| NetworkError::Link(port, why))?;
             check_queues(queues).map_err(|why| NetworkError::Queues(port, why))?;
-            // pauses and credits are told which packet left by its place in the queue
-            if node < hosts && !are_fifo(queues, lossless) {
+            if !are_fifo(queues, fifo) {
                 let why = "a lossless class is first in, first out, and trimming leaves it alone";
                 return Err(NetworkError::Queues(port, why));
             }
+            *ports += 1;
+            *classes = *classes | Classes::range(0..=queues.len() as u8 - 1);
         }
-        for (node, (_, most)) in nodes.iter().enumerate().filter(|(_, (ports, _))| *ports > 0) {
-            let queues = Classes::range(0..=*most as u8 - 1);
-            let lacks = credited.is_some_and(|classes| !classes.is_within(queues));
-            match node.checked_sub(hosts) {
-                Some(host) if lacks => {
-                    let port = PortId::Host(HostId(host as u32), 0);
-                    let why = "a host has a queue for each class that has credits";
-                    return Err(NetworkError::Queues(port, why));
-                }
-                None if lacks || paused.is_some_and(|classes| !classes.meets(queues)) => {
-                    return Err(NetworkError::Lossless(SwitchId(node as u32)));
-                }
-                _ => {}
+        // what it has none of, if it has a port
+        let lacks = |ports: u32, classes: Classes| {
+            let credits = credited & classes == credited;
+            let pauses = paused == none || paused & classes != none;
+            match (ports, credits, pauses) {
+                (0, ..) | (_, true, true) => None,
+                (_, false, _) => Some("no port has a queue for one of cbfc.classes"),
+                _ => Some("no port has a queue for any of pfc.classes"),
+            }
+        };
+        for (switch, (ports, classes)) in (0..).zip(switches) {
+            if let Some(why) = lacks(ports, classes) {
+                return Err(NetworkError::Lossless(SwitchId(switch), why));
+            }
+        }
+        for (host, (ports, classes)) in (0..).zip(hosts) {
+            if let Some(why) = lacks(ports, classes | paused) {
+                return Err(NetworkError::Queues((HostId(host), 0).into(), why));
             }
         }
         Ok(())
@@ -1183,7 +1186,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let rules = [
             (!matchings.is_empty(), "it has no matching"),
             (*slot > Duration::ZERO, "slot is 0"),
-            (cycle <= DAY.as_ps().into(), "its slots take more than 1 day"),
+            (
+                cycle <= DAY.as_ps().into(),
+                "its slots take more than 1 day",
+            ),
             (first.as_ps() <= slot.as_ps(), "first is later than a slot"),
             (
                 matchings.iter().all(well_made),
@@ -1330,16 +1336,21 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let Some(buffer) = self.buffer.filter(lossless) else {
             return Ok(());
         };
-        let short = (0..).zip(&self.switches).find(|(_, (_, ports))| {
-            let fiber = ports.iter().any(|far| matches!(far, CableEnd::Ocs(..)));
-            fiber || buffer.reserved(ports.len()) > buffer.size
-        });
-        let endpoint = self.endpoints().next().filter(|_| buffer.cbfc.is_some());
-        match (short, endpoint) {
-            (Some((switch, _)), _) => Err(NetworkError::Lossless(SwitchId(switch))),
-            // who hands out the credits changes with the circuit
-            (_, Some((ocs, _))) => Err(NetworkError::Credits(OcsId(ocs))),
-            _ => Ok(()),
+        for (switch, (_, ports)) in (0..).zip(&self.switches) {
+            let refused = |why| Err(NetworkError::Lossless(SwitchId(switch), why));
+            if ports.iter().any(|far| matches!(far, CableEnd::Ocs(..))) {
+                let why = "a fiber leads from it to one switch now and to another later, which \
+                    knows nothing of the first one's pauses and credits";
+                return refused(why);
+            }
+            if buffer.reserved(ports.len()) > buffer.size {
+                return refused("its buffer has less room than the cbfc.limit of its ports");
+            }
+        }
+        // who hands out the credits changes with the circuit
+        match self.endpoints().next().filter(|_| buffer.cbfc.is_some()) {
+            Some((ocs, _)) => Err(NetworkError::Credits(OcsId(ocs))),
+            None => Ok(()),
         }
     }
 

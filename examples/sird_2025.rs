@@ -146,7 +146,9 @@ impl Source {
 
     fn wait<H: Host<Source>>(&mut self, host: &mut H) {
         if let Some(message) = self.next() {
-            host.timer(message.0 - host.now(), message);
+            // 2 at one time start 1 ps apart
+            let at = message.0.max(host.now() + Duration::from_ps(1));
+            host.timer(at - host.now(), message);
         }
     }
 }
@@ -401,6 +403,12 @@ fn main() -> Result<(), Fail> {
         std::fs::write(file, write(sources())?)?;
     }
     let none = [Queue::new(u64::MAX); 8];
+    // the sizes of their packets have all that these take of a link
+    if let Some("dcpim" | "expresspass") = options.word("scheme") {
+        for link in [&mut fabric.host_link, &mut fabric.fabric_link] {
+            (link.preamble, link.ifg) = (0, 0);
+        }
+    }
     match options.word("scheme") {
         // no scheme loses packets, and none has to look for losses
         None | Some("sird") => {
@@ -417,7 +425,8 @@ fn main() -> Result<(), Fail> {
                 .collect();
             let scheduled = if letter == "a" { 5 } else { 7 };
             let mut config = homa::Config {
-                rtt_bytes: BDP,
+                // the payload of a BDP, which that simulator counts on the wire
+                rtt_bytes: BDP * 1_442 / 1_538,
                 resend: None,
                 ..homa_2018::homa(scheduled)
             };

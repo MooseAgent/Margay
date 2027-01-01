@@ -632,3 +632,17 @@ fn a_node_refuses_what_it_cannot_do() {
     assert_eq!(run.event(at, node, reroute(routes[two].clone())), refused);
     assert_eq!(run.event(at, node, reroute(routes[one].clone())), Ok(()));
 }
+
+#[test]
+fn a_retry_needs_packets_that_get_through() {
+    let build = |loss| {
+        let mut network = Network::new(1);
+        let switch = network.switch(LATENCY);
+        let sender = host(&mut network, switch);
+        let link = network.link_from((sender, 0)).unwrap();
+        (link.loss, link.retry) = (loss, Some(CABLE));
+        network.build().err()
+    };
+    assert_eq!(build(LossModel::ALL), Some(NetworkError::Retry));
+    assert_eq!(build(LossModel::random(0.5)), None);
+}

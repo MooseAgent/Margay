@@ -9,6 +9,7 @@ use super::buffer::{Buffer, Shared};
 use super::cbfc::{Credits, SET};
 use super::directory::{DeviceId, Directory, HostId, OcsId, Wiring};
 use super::host::{HostNode, MessageHandler, Transport};
+use super::loss::LossModel;
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL, SwitchId};
 use super::port::{
@@ -207,6 +208,8 @@ pub enum NetworkError {
     /// `cable_speed` at this port asks for more than the cable was made with, or is for a fiber to an
     /// optical circuit switch
     CableSpeed(PortId),
+    /// link layer retry on a link that corrupts every packet: none would get through
+    Retry,
     Input(InputError),
 }
 
@@ -301,6 +304,9 @@ impl std::fmt::Display for NetworkError {
                 f,
                 "{port:?}: a cable cannot get faster than it was made, and a fiber keeps its speed"
             ),
+            NetworkError::Retry => {
+                write!(f, "link layer retry on a link that corrupts every packet")
+            }
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -944,6 +950,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
     }
 
+    fn check_retries(&self) -> Result<(), NetworkError> {
+        let mut links = self.cables.iter().flat_map(|cable| &cable.links);
+        match links.any(|link| link.retry.is_some() && link.loss == LossModel::ALL) {
+            true => Err(NetworkError::Retry),
+            false => Ok(()),
+        }
+    }
+
     fn graph(&self) -> Graph<'_> {
         let peers = |optical: &OcsConfig| optical.ports.iter().map(|port| port.peer).collect();
         Graph {
@@ -1280,6 +1294,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.check_lossless()?;
         self.check_circuits()?;
         self.check_pfabric()?;
+        self.check_retries()?;
         let planes = self.planes();
         if !T::USES_ALL_PORTS {
             self.check_ports(&planes)?;

@@ -12,8 +12,8 @@
 # all take [seed=1], [alpha=2], [w=16], [credits=8], [bytes=84] and [spread=8], and all but
 # fat-tree [delay=16]. fat-tree runs for `ms` milliseconds.
 # the first run fetches the simulator into target/ns2-xpass, with ns2-xpass.patch applied, and
-# builds it with the packages tcl-dev, tk-dev, libotcl1-dev and libtclcl1-dev of Debian or
-# Ubuntu. NS2_XPASS names another place.
+# builds it with the packages tcl-dev, tk-dev, libotcl1-dev, libtclcl1-dev, tclcl, libx11-dev and
+# libxext-dev of Debian or Ubuntu. NS2_XPASS names another place.
 set -eu
 
 commit=f4e38bcba7bd97f5c7dc80f8e2617008717d02c7
@@ -53,14 +53,14 @@ done
     "$here/ns2-xpass.patch"
 tree=$(cd "$tree" && pwd)
 if [ ! -x "$tree/ns" ]; then
+    DEB_HOST_MULTIARCH=$(cc -print-multiarch)
+    export DEB_HOST_MULTIARCH
+    # its configure tests are C of before 1999
     (
-        cd "$tree"
-        DEB_HOST_MULTIARCH=$(cc -print-multiarch)
-        export DEB_HOST_MULTIARCH
-        # its configure tests are C of before 1999
-        sh ./configure --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
-            CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive"
-        make ns
+        cd "$tree" &&
+            sh ./configure --x-includes=/usr/include --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
+                CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive" &&
+            make ns
     ) >"$tree/build.log" 2>&1 || { echo "build failed: $tree/build.log" >&2; exit 1; }
 fi
 

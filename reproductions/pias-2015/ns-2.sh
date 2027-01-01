@@ -14,8 +14,8 @@
 # on after 5 timeouts, but the code never reads that. PROBE=5 has it.
 # the first run fetches ns-2.35 into target/ns2-xpass, where expresspass-2017/ns-2.sh has it
 # too, and the code of PIAS into target/pias-ns2, and builds the two in target/ns2-pias. that
-# needs the packages tcl-dev, tk-dev, libotcl1-dev and libtclcl1-dev of Debian or Ubuntu.
-# NS2_XPASS, PIAS_NS2 and NS2_PIAS name other places.
+# needs the packages tcl-dev, tk-dev, libotcl1-dev, libtclcl1-dev, tclcl, libx11-dev and
+# libxext-dev of Debian or Ubuntu. NS2_XPASS, PIAS_NS2 and NS2_PIAS name other places.
 set -eu
 
 usage() {
@@ -72,22 +72,22 @@ if [ ! -x "$tree/ns" ]; then
     rm -rf "$tree"
     git -c advice.detachedHead=false clone -q "$xpass" "$tree"
     pias=$(cd "$pias" && pwd)
+    DEB_HOST_MULTIARCH=$(cc -print-multiarch)
+    export DEB_HOST_MULTIARCH
     (
-        cd "$tree"
-        git apply --ignore-whitespace "$here/../expresspass-2017/ns2-xpass.patch"
-        # it is for ns-2.34. tcp/ comes whole, and the rest is not needed
-        tr -d '\r' <"$pias/pFabric.patch" >pfabric.patch
-        git apply -p2 -C1 --ignore-whitespace --include='common/*' --include='queue/drop-tail.*' \
-            --include='tcl/lib/ns-default.tcl' pfabric.patch
-        cp "$pias"/tcp/* tcp/
-        cp "$pias"/queue/* queue/
-        git apply --ignore-whitespace "$here/ns2-pias.patch"
-        DEB_HOST_MULTIARCH=$(cc -print-multiarch)
-        export DEB_HOST_MULTIARCH
-        # its configure tests are C of before 1999
-        sh ./configure --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
-            CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive"
-        make ns
+        cd "$tree" &&
+            git apply --ignore-whitespace "$here/../expresspass-2017/ns2-xpass.patch" &&
+            # it is for ns-2.34. tcp/ comes whole, and the rest is not needed
+            tr -d '\r' <"$pias/pFabric.patch" >pfabric.patch &&
+            git apply -p2 -C1 --ignore-whitespace --include='common/*' \
+                --include='queue/drop-tail.*' --include='tcl/lib/ns-default.tcl' pfabric.patch &&
+            cp "$pias"/tcp/* tcp/ &&
+            cp "$pias"/queue/* queue/ &&
+            git apply --ignore-whitespace "$here/ns2-pias.patch" &&
+            # its configure tests are C of before 1999
+            sh ./configure --x-includes=/usr/include --x-libraries="/usr/lib/$DEB_HOST_MULTIARCH" \
+                CFLAGS="-w -O2 -std=gnu89" CXXFLAGS="-w -O2 -fpermissive" &&
+            make ns
     ) >"$tree.log" 2>&1 || { echo "build failed: $tree.log" >&2; exit 1; }
 fi
 

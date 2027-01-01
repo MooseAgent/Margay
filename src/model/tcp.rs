@@ -362,6 +362,9 @@ pub enum Cause {
     Timeout,
 }
 
+/// a connection that waits for its next flow
+type Idle<C, P> = (Kept<C>, Connection<P>);
+
 /// TCP at one host. without a path selection each flow keeps its path
 #[derive(Clone)]
 pub struct Tcp<C = Algorithm, P: PathSelection = Option<Repathing>> {
@@ -374,7 +377,7 @@ pub struct Tcp<C = Algorithm, P: PathSelection = Option<Repathing>> {
     /// by `Flow::id`
     senders: BTreeMap<u32, Box<Sender<C, P>>>,
     /// with `Config::persistent_connections`: what the last flow to a host has left
-    idle: BTreeMap<HostId, Box<(Kept<C>, Connection<P>)>>,
+    idle: BTreeMap<HostId, Box<Idle<C, P>>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
     /// the flows that have arrived: what is left to do for one is to acknowledge its late
@@ -637,6 +640,17 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
     (0, u32::try_from(before).unwrap_or(u32::MAX - 1) + 1)
 }
 
+/// `flow` if it still sends, as `HostEdge::new` takes it, and what the path selection keeps of it
+fn sending<C, P: PathSelection>(
+    senders: &mut BTreeMap<u32, Box<Sender<C, P>>>,
+    flow: Option<u32>,
+) -> (Option<(u32, bool)>, Option<&mut P::Connection>) {
+    let sender = flow.and_then(|flow| Some((flow, senders.get_mut(&flow)?)));
+    sender.map_or((None, None), |(flow, sender)| {
+        (Some((flow, true)), Some(&mut sender.connection.kept))
+    })
+}
+
 /// to host `src`
 fn send_ack<C: CongestionControl, P: PathSelection>(
     config: &Config,
@@ -865,22 +879,9 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
                     sent: probe.sent,
                     marked: probe.marked == Some(true),
                 };
-                let sender = probe
-                    .connection
-                    .map(|flow| (flow, self.senders.get_mut(&flow)));
-                match sender {
-                    // the flow has ended
-                    Some((_, None)) => {}
-                    Some((flow, Some(sender))) => {
-                        let mut edge = HostEdge::new(nic, config, Some((flow, true)));
-                        let connection = Some(&mut sender.connection.kept);
-                        self.paths.probed(connection, probed, &mut edge);
-                    }
-                    None => {
-                        let mut edge = HostEdge::new(nic, config, None);
-                        self.paths.probed(None, probed, &mut edge);
-                    }
-                }
+                let (flow, sender) = sending(&mut self.senders, probe.connection);
+                let mut edge = HostEdge::new(nic, config, flow);
+                self.paths.probed(sender, probed, &mut edge);
             }
             paths::Header::Message(message) => {
                 let mut edge = HostEdge::new(nic, config, None);
@@ -983,10 +984,8 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
                 }
             }
             Timer::Flow { flow, timer } => {
-                if let Some(sender) = self.senders.get_mut(&flow) {
-                    let mut edge = HostEdge::new(nic, config, Some((flow, true)));
-                    paths.timer(Some(&mut sender.connection.kept), timer, &mut edge);
-                }
+                let (flow, sender) = sending(&mut self.senders, Some(flow));
+                paths.timer(sender, timer, &mut HostEdge::new(nic, config, flow));
             }
             Timer::Paths(timer) => {
                 let mut edge = HostEdge::new(nic, config, None);

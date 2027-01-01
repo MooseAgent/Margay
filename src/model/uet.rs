@@ -1524,12 +1524,13 @@ impl<P: PathSelection> Uet<P> {
         nic: &mut N,
     ) {
         let (config, paths) = (&self.config, &mut self.paths);
+        let (mut of, mut connection) = (None, None);
         if let Some(sender) = self.senders.get_mut(peer) {
-            let of = Some(sender.at(port));
-            let connection = sender.planes[port as usize].connection.as_mut();
-            paths.timer(connection, timer, &mut HostEdge { nic, config, of });
-            self.wake(peer, nic);
+            of = Some(sender.at(port));
+            connection = sender.planes[port as usize].connection.as_mut();
         }
+        paths.timer(connection, timer, &mut HostEdge { nic, config, of });
+        self.wake(peer, nic);
     }
 
     /// `header` of a path selection came in `packet` at `port`

@@ -76,7 +76,7 @@ pub trait PathSelection: Clone + Send {
     }
 
     /// the answer to a probe has come. with the connection for which `Edge::probe` was called, if
-    /// it was for one
+    /// it was for one that still sends
     fn probed<E: Edge<Self>>(
         &mut self,
         _connection: Option<&mut Self::Connection>,
@@ -88,7 +88,7 @@ pub trait PathSelection: Clone + Send {
     /// from the one at host `from`
     fn message<E: Edge<Self>>(&mut self, _from: HostId, _message: Self::Message, _edge: &mut E) {}
 
-    /// with the connection for which `Edge::timer` was called, if it was for one
+    /// with the connection for which `Edge::timer` was called, if it was for one that still sends
     fn timer<E: Edge<Self>>(
         &mut self,
         _connection: Option<&mut Self::Connection>,

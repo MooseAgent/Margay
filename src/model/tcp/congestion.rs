@@ -132,6 +132,11 @@ pub trait CongestionControl: Clone + Send {
     /// a segment is lost
     fn on_loss(&mut self, _window: &Window, _lost: &LostSegment) {}
 
+    /// false: `on_delivery` returns none, and the sender need not call it
+    fn takes_deliveries(&self) -> bool {
+        true
+    }
+
     /// for an algorithm that sets cwnd and the pacing rate itself, whatever the state of
     /// the sender. if it does, there is no call of `on_ack`
     fn on_delivery(&mut self, _window: &Window, _delivery: &Delivery) -> Option<Control> {
@@ -187,6 +192,11 @@ impl CongestionControl for Algorithm {
         if let Algorithm::Bbr3(bbr) = self {
             bbr.on_loss(window, lost);
         }
+    }
+
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        matches!(self, Algorithm::Bbr(_) | Algorithm::Bbr3(_))
     }
 
     fn on_delivery(&mut self, window: &Window, delivery: &Delivery) -> Option<Control> {

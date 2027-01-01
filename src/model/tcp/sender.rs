@@ -1015,6 +1015,41 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         self.in_each_tdn(|sender| sender.hears(config, heard, host));
     }
 
+    /// whether the algorithm sets cwnd and the pacing rate itself. it does so here
+    fn is_controlled(
+        &mut self,
+        (acked, lost): (u64, u64),
+        heard: Heard,
+        (now, mss): (Time, u64),
+    ) -> bool {
+        let delivery = Delivery {
+            now,
+            mss,
+            acked,
+            lost,
+            delivered: self.rack.as_ref().map_or(0, |rack| rack.board.delivered()),
+            prior_in_flight: heard.prior_in_flight,
+            in_flight: self.flight(),
+            rtt: now - heard.ts_echo,
+            cwnd_limited: self.path.peak.0 + mss > self.path.cwnd,
+            sample: heard.sample,
+            ca_state: match self.path.state {
+                State::Fast(_) => CaState::Recovery,
+                State::Loss => CaState::Loss,
+                _ => CaState::Open,
+            },
+        };
+        let window = self.window();
+        let control = self.path.congestion.on_delivery(&window, &delivery);
+        if let Some(control) = control {
+            (self.path.cwnd, self.pacing_rate) = (control.cwnd, Some(control.pacing_rate));
+            if let (true, Some(rack)) = (control.app_limited, &mut self.rack) {
+                rack.board.mark_app_limited();
+            }
+        }
+        control.is_some()
+    }
+
     /// what an ACK means for the path in use
     fn hears(
         &mut self,
@@ -1042,29 +1077,9 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             _ => 0,
         };
         self.safe_ack = heard.advanced && lost == 0;
-        let delivery = Delivery {
-            now,
-            mss,
-            acked,
-            lost,
-            delivered: self.rack.as_ref().map_or(0, |rack| rack.board.delivered()),
-            prior_in_flight: heard.prior_in_flight,
-            in_flight: self.flight(),
-            rtt: now - ts_echo,
-            cwnd_limited: self.path.peak.0 + mss > self.path.cwnd,
-            sample: heard.sample,
-            ca_state: match self.path.state {
-                State::Fast(_) => CaState::Recovery,
-                State::Loss => CaState::Loss,
-                _ => CaState::Open,
-            },
-        };
-        let window = self.window();
-        if let Some(control) = self.path.congestion.on_delivery(&window, &delivery) {
-            (self.path.cwnd, self.pacing_rate) = (control.cwnd, Some(control.pacing_rate));
-            if let (true, Some(rack)) = (control.app_limited, &mut self.rack) {
-                rack.board.mark_app_limited();
-            }
+        if self.path.congestion.takes_deliveries()
+            && self.is_controlled((acked, lost), heard, (now, mss))
+        {
             return;
         }
         if was_fast && !undone && !matches!(self.path.state, State::Fast(_)) {

@@ -7,7 +7,8 @@
 set -euo pipefail
 root=$(pwd) work=/tmp/count
 mkdir -p "$work"
-sudo apt-get install -y -q valgrind >/dev/null 2>&1
+sudo apt-get update -q >"$work/apt" 2>&1 && sudo apt-get install -y -q valgrind >>"$work/apt" 2>&1 || { tail -5 "$work/apt"; exit 1; }
+valgrind --version
 "$root/try/inputs.sh" "$work"
 awk 'BEGIN { n = 128; print "Nodes " n; print "Connections " n; for (i = 0; i < n; i++) printf "%d->%d id %d start 0 size %d\n", i, (i + n / 2) % n, i + 1, 600000 }' >"$work/small.cm"
 cases=(

@@ -7,7 +7,7 @@ use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
 use crate::model::tcp::{self, mptcp};
 use crate::model::{
-    dcpim, expresspass, fastpass, homa, ndp, negotiator, open_loop, phost, rotor_lb,
+    dcpim, expresspass, fastpass, homa, ndp, negotiator, open_loop, phost, rotor_lb, sird,
 };
 use crate::rapid;
 use std::convert::Infallible;
@@ -29,7 +29,7 @@ macro_rules! no_room {
 
 no_room!((), open_loop::Header, tcp::Header, mptcp::Header);
 no_room!(homa::Header, ndp::Header, phost::Header, dcpim::Header);
-no_room!(expresspass::Header, fastpass::Header);
+no_room!(expresspass::Header, fastpass::Header, sird::Header);
 no_room!(negotiator::Header, rotor_lb::Header);
 
 /// a program for switches that only forward. behind any other it is a traffic manager:

@@ -1,0 +1,171 @@
+diff --git a/ns2.34/ns-2.34/Makefile.in b/ns2.34/ns-2.34/Makefile.in
+index 1277353..4b4b13f 100644
+--- a/ns2.34/ns-2.34/Makefile.in
++++ b/ns2.34/ns-2.34/Makefile.in
+@@ -59,7 +59,7 @@ STATIC	= @V_STATIC@
+ LDFLAGS	= @LDFLAGS@ 
+ LDOUT	= -o $(BLANK)
+ 
+-DEFINE	= -DTCP_DELAY_BIND_ALL -DNO_TK @V_DEFINE@ @V_DEFINES@ @DEFS@ -DNS_DIFFUSION -DSMAC_NO_SYNC -DCPP_NAMESPACE=@CPP_NAMESPACE@ -DUSE_SINGLE_ADDRESS_SPACE -Drng_test -DDEBUG #-DNDEBUG 
++DEFINE	= -DTCP_DELAY_BIND_ALL -DNO_TK @V_DEFINE@ @V_DEFINES@ @DEFS@ -DSMAC_NO_SYNC -DCPP_NAMESPACE=@CPP_NAMESPACE@ -DUSE_SINGLE_ADDRESS_SPACE -Drng_test #-DNDEBUG 
+ 
+ INCLUDES = \
+ 	-I. @V_INCLUDE_X11@ \
+@@ -90,10 +90,6 @@ LIB	= \
+ 
+ CFLAGS	+= $(CCOPT) $(DEFINE) -std=c++11
+ 
+-# ASAN
+-CFLAGS  += -fsanitize=address -g
+-LDFLAGS += -fsanitize=address -static-libasan
+-
+ # Explicitly define compilation rules since SunOS 4's make doesn't like gcc.
+ # Also, gcc does not remove the .o before forking 'as', which can be a
+ # problem if you don't own the file but can write to the directory.
+diff --git a/ns2.34/ns-2.34/bin/string2c.tcl b/ns2.34/ns-2.34/bin/string2c.tcl
+new file mode 100644
+index 0000000..a006017
+--- /dev/null
++++ b/ns2.34/ns-2.34/bin/string2c.tcl
+@@ -0,0 +1,2 @@
++# a line of text as a string in C of this name
++puts "char [lindex $argv 0]\[\] = \"[gets stdin]\";"
+diff --git a/ns2.34/ns-2.34/bin/tcl-expand.tcl b/ns2.34/ns-2.34/bin/tcl-expand.tcl
+new file mode 100644
+index 0000000..f45233b
+--- /dev/null
++++ b/ns2.34/ns-2.34/bin/tcl-expand.tcl
+@@ -0,0 +1,15 @@
++# prints a file. a line `source FILE` stands for that file, which is relative to the first one
++proc expand name {
++	set file [open $name]
++	while {[gets $file line] >= 0} {
++		set words [split $line]
++		if {[llength $words] == 2 && [lindex $words 0] eq "source"} {
++			expand [lindex $words 1]
++		} else {
++			puts $line
++		}
++	}
++	close $file
++}
++cd [file dirname [lindex $argv 0]]
++expand [file tail [lindex $argv 0]]
+diff --git a/ns2.34/ns-2.34/configure b/ns2.34/ns-2.34/configure
+index b08ff81..3303d80 100755
+--- a/ns2.34/ns-2.34/configure
++++ b/ns2.34/ns-2.34/configure
+@@ -3668,7 +3668,6 @@ _ACEOF
+ 
+ 
+ 
+-ac_config_headers="$ac_config_headers autoconf.h"
+ 
+ 
+ V_PROG="ns"
+@@ -6229,7 +6228,7 @@ TCL_TCL_PLACES_D="$d \
+ 		$d/lib \
+ 		$d/library \
+ 		"
+-TCL_TCL_PLACES="../lib/tcl$TCL_HI_VERS \
++TCL_TCL_PLACES="/usr/share/tcltk/tcl$TCL_HI_VERS ../lib/tcl$TCL_HI_VERS \
+ 		../lib/tcl$TCL_ALT_VERS \
+ 		../lib/tcl$TCL_VERS \
+ 		../lib/tcl \
+@@ -6347,7 +6346,7 @@ TCL_H_PLACES=" \
+ TCL_LIB_PLACES_D="$d \
+ 		$d/lib \
+ 		$d/unix"
+-TCL_LIB_PLACES=" \
++TCL_LIB_PLACES=" /usr/lib/$DEB_HOST_MULTIARCH \
+ 		../lib \
+ 		../tcl$TCL_VERS/unix \
+ 		../tcl$TCL_HI_VERS/unix \
+@@ -6847,7 +6846,7 @@ TK_TCL_PLACES_D="$d \
+                 $d/../lib/tk \
+                 $d/lib \
+                 $d/library"
+-TK_TCL_PLACES=" \
++TK_TCL_PLACES=" /usr/share/tcltk/tk$TK_HI_VERS \
+ 		../lib/tk$TK_HI_VERS \
+ 		../lib/tk$TK_VERS \
+ 		../lib/tk$TK_ALT_VERS \
+@@ -6943,7 +6942,7 @@ TK_H_PLACES=" \
+ TK_LIB_PLACES_D="$d \
+                 $d/lib \
+ 		$d/unix"
+-TK_LIB_PLACES=" \
++TK_LIB_PLACES=" /usr/lib/$DEB_HOST_MULTIARCH \
+ 		../lib \
+ 		../lib/tk$TK_HI_VERS \
+ 		../lib/tk$TK_VERS \
+@@ -7433,7 +7432,7 @@ fi
+ TCLCL_VERS=1.19
+ TCLCL_ALT_VERS=1.0
+ 
+-TCLCL_H_PLACES="\
++TCLCL_H_PLACES="/usr/include/tclcl \
+ 		../tclcl-$TCLCL_VERS \
+ 		../tclcl-$TCLCL_ALT_VERS \
+ 		../tclcl \
+@@ -12865,7 +12864,7 @@ test -z "$INSTALL_DATA" && INSTALL_DATA='${INSTALL} -m 644'
+ 
+ 
+ 
+-ac_config_files="$ac_config_files Makefile tcl/lib/ns-autoconf.tcl indep-utils/webtrace-conv/ucb/Makefile indep-utils/webtrace-conv/dec/Makefile indep-utils/webtrace-conv/nlanr/Makefile indep-utils/webtrace-conv/epa/Makefile indep-utils/cmu-scen-gen/setdest/Makefile"
++ac_config_files="$ac_config_files Makefile tcl/lib/ns-autoconf.tcl indep-utils/webtrace-conv/ucb/Makefile indep-utils/webtrace-conv/dec/Makefile indep-utils/webtrace-conv/nlanr/Makefile indep-utils/webtrace-conv/epa/Makefile"
+ 
+ cat >confcache <<\_ACEOF
+ # This file is a shell script that caches the results of configure
+diff --git a/ns2.34/ns-2.34/tcl/lib/ns-lib.tcl b/ns2.34/ns-2.34/tcl/lib/ns-lib.tcl
+index f3ffd0a..e5a958e 100644
+--- a/ns2.34/ns-2.34/tcl/lib/ns-lib.tcl
++++ b/ns2.34/ns-2.34/tcl/lib/ns-lib.tcl
+@@ -220,13 +220,6 @@ source ../mcast/ns-lms.tcl
+ # STL dependent modules get included
+ # ONLY when STL is found
+ 
+-if {[ns-hasSTL] == 1} {
+-source ns-nix.tcl
+-source ../pgm/ns-pgm.tcl
+-source ../rtglib/ns-rtProtoLS.tcl
+-source ../delaybox/delaybox.tcl
+-source ../packmime/packmime.tcl
+-}
+ 
+ source ns-qsnode.tcl
+ 
+diff --git a/ns2.34/ns-2.34/tools/queue-monitor.h b/ns2.34/ns-2.34/tools/queue-monitor.h
+index bd8fb1c..f33e82f 100644
+--- a/ns2.34/ns-2.34/tools/queue-monitor.h
++++ b/ns2.34/ns-2.34/tools/queue-monitor.h
+@@ -117,10 +117,10 @@ public:
+ 	int size() const { return (size_); }
+ 	int pkts() const { return (pkts_); }
+ #if defined(HAVE_INT64)
+-	int64_t parrivals() const { return (parrivals_); }	
+-	int64_t barrivals() const { return (barrivals_); }
+-	int64_t pdepartures() const { return (pdepartures_); }
+-	int64_t bdepartures() const { return (bdepartures_); }
++	double parrivals() const { return (parrivals_); }	
++	double barrivals() const { return (barrivals_); }
++	double pdepartures() const { return (pdepartures_); }
++	double bdepartures() const { return (bdepartures_); }
+ #else /* no 64-bit integer */
+ 	int parrivals() const { return (parrivals_); }
+ 	int barrivals() const { return (barrivals_); }
+@@ -153,10 +153,10 @@ protected:
+ 	int pkts_;			// current queue size (packets)
+ 	// aggregate counters bytes/packets
+ #if defined(HAVE_INT64)
+-	int64_t parrivals_;
+-	int64_t barrivals_;
+-	int64_t pdepartures_;
+-	int64_t bdepartures_;
++	double parrivals_;
++	double barrivals_;
++	double pdepartures_;
++	double bdepartures_;
+ #else /* no 64-bit integer */
+ 	int parrivals_;
+ 	int barrivals_;

@@ -6,7 +6,7 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [50 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [51 are done](../reproductions/README.md).
 
 ## Reproductions
 

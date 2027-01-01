@@ -9,7 +9,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - An application cannot cancel a flow.
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.
 - `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
-- Homa and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
+- Homa, SIRD and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
 - RotorLB and NegotiaToR count the bytes of a flow that arrive, and the open-loop transport forgets a flow that is complete. So if a program copies packets on the way, copies count as other packets with the first 2, and with the third a copy of every packet of a flow completes it again.
 
 ## Switches

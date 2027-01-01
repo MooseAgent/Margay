@@ -9,20 +9,20 @@ use margay::kernel::{Duration, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::{
     bbr_2016, bfc_2022, bolt_2023, conweave_ns3_236a801 as conweave, dcpim_2022,
-    draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000, ns2_xpass_f4e38bc as ns2_xpass,
-    ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015, rfc_9438, ue_1_1,
-    uet_htsim_65ea315 as htsim,
+    draft_ietf_ccwg_bbr_07, homa_2018, hpcc_2019, linux_6_18, low_2000,
+    ns2_xpass_f4e38bc as ns2_xpass, ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015,
+    rfc_9438, sird_2025, ue_1_1, uet_htsim_65ea315 as htsim,
 };
 use margay::model::program::{self, telemetry::Telemetry};
 use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Nscc, Uet};
 use margay::model::{
-    Application, Clock, Clocked, Dcpim, ExpressPass, Flow, Host, HostId, Link, LossModel, Managed,
-    MessageHandler, Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce,
-    Speed, Transport, Trimming,
+    Application, Clock, Clocked, Dcpim, ExpressPass, Flow, Homa, Host, HostId, Link, LossModel,
+    Managed, MessageHandler, Network, Phost, Program, Queue, Random, Rate, ReceivedFlow, Record,
+    Roce, Sird, Speed, Transport, Trimming,
 };
-use margay::model::{dcpim, expresspass};
+use margay::model::{dcpim, expresspass, homa, sird};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -511,6 +511,42 @@ fn phost_and_dcpim_end_every_flow() {
             let error = Duration::from_ps(case.base_rtt.as_ps() / 4);
             let clock = Clock::within(error, &mut Random::new(case.seed, number, 3));
             Clocked::new(clock, Dcpim::new(config, random))
+        });
+    }
+}
+
+/// nothing is lost but what a queue for data has no room for. of a message of which nothing arrives
+/// a receiver does not know
+#[test]
+fn homa_and_sird_end_every_flow() {
+    // cases with an odd seed cut cables
+    for case in (0..48).step_by(2).map(Case::draw) {
+        let mut case = case;
+        case.link.loss = LossModel::None;
+        let mut queues = [Queue::new(case.queue); 8];
+        queues[0].size = 1 << 30;
+        let bdp = case.link.speed.bytes(case.base_rtt);
+        let resend = Some(case.base_rtt * 3);
+        let config = homa::Config {
+            rtt_bytes: bdp,
+            resend,
+            ..homa_2018::homa(7)
+        };
+        case.check("Homa", (), &queues, |number| {
+            case.clocked(number, Homa::new(config.clone()))
+        });
+        let config = sird::Config {
+            speed: case.link.speed,
+            bdp,
+            credit: bdp * 3 / 2,
+            unscheduled: bdp,
+            sender_threshold: bdp / 2,
+            min_limits: [bdp / 10; 2],
+            resend,
+            ..sird_2025::SIRD
+        };
+        case.check("SIRD", (), &queues[..2], |number| {
+            case.clocked(number, Sird::new(config))
         });
     }
 }

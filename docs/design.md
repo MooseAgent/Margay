@@ -67,7 +67,7 @@ Each layer sees the one below it through one interface, so every application run
 | Layer | Interface | What it can do | What margay has |
 | --- | --- | --- | --- |
 | Application | `Host` | start a flow, send a message to any host or switch, command an optical circuit switch, hear when a link goes down or comes up, set a timer | ring all-reduce, any graph of operations, ASTRA-sim, or none: flows start at given times |
-| Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, NegotiaToR, open loop, or 2 of them together |
+| Transport | `Nic` | send a packet on a port, learn when one has left, set a timer, look up addresses and path counts | Ultra Ethernet, RoCEv2, TCP, MPTCP, NDP, Homa, SIRD, ExpressPass, pHost, Fastpass, dcPIM, RotorLB, NegotiaToR, open loop, or 2 of them together |
 | Switch program | `Asic` | forward, change, copy, hold or drop a packet, set the threshold of its queue, read queue lengths, pause a queue of its own or a class at the far end of a port, change its routes, send a message to any host or switch, command an optical circuit switch, send a host a packet, set a timer | CONGA, LetFlow, DRILL, ConWeave, CSIG, Bolt, BFC, InfiniFlow, LinkGuardian, dimension order on a torus, circuit schedules, demand-aware circuits |
 | Traffic manager | `Queues` | set the threshold of the queue that a packet goes into, change the packet, read queue lengths, pause a class at the far end of a port, set a timer | ABM, SONiC's buffer model, Reverie, INT |
 

@@ -36,6 +36,11 @@ HOMA_SIZES = (
     f"{R}/fetch.sh {ROOT}/target/homa-sizes https://github.com/PlatformLab/HomaSimulation "
     "ab09ecbf2c61b07271a1d797ff34ef3bacdbe723"
 )
+SIRD = f"{ROOT}/target/sird-simulator/scripts/r2p2/coord/config/homa-size-distributions"
+SIRD_SIZES = (
+    f"{R}/fetch.sh {ROOT}/target/sird-simulator https://github.com/epfl-dcsl/SIRD-Simulator "
+    f"c5f80e5c26d64ece607a036446336f570eae7908 {R}/sird-2025/sird-simulator.patch"
+)
 # has its generators of flows there. it does not know the argument
 CSG_HTSIM = f"{R}/csg-htsim.sh htsim_ndp -fetch || true"
 
@@ -88,6 +93,11 @@ CASES = {
         ["expresspass_2017 flows us=100000 >expresspass.txt"],
         f"{R}/expresspass-2017/ns-2.sh fat-tree expresspass.txt",
         "expresspass_2017 fat-tree expresspass.txt",
+    ),
+    "sird-2025": (
+        [SIRD_SIZES, f"sird_2025 {SIRD} load=70 us=2000 write=sird.txt"],
+        f"{R}/sird-2025/ns-2.sh sird.txt 0.002",
+        f"sird_2025 {SIRD} load=70 us=2000 warm=0 flows=sird.txt",
     ),
     # YAPS
     "phost-2015": (

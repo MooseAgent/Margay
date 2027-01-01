@@ -42,6 +42,8 @@ pub struct Config {
     pub gain: f64,
     /// the limit of a sender goes no lower than this by its own bit, and by the marks of switches
     pub min_limits: [u64; 2],
+    /// the limits change with each packet of a sender. the paper has DATA alone
+    pub every_packet: bool,
     /// traffic classes: of control packets and what goes without credit, and of all other data
     pub classes: [u8; 2],
     /// a receiver asks again for what it misses of a message after this long without a packet of
@@ -186,6 +188,8 @@ struct Receiver {
 struct Sender {
     /// credit that it has, or that is on its way back with data
     credit: u64,
+    /// messages of which bytes are missing
+    open: u32,
     /// by its own bit, and by the marks of switches
     limits: [Limit; 2],
     /// packets since DCTCP's alpha last changed, and after how many it does next
@@ -204,6 +208,7 @@ impl Sender {
         };
         Sender {
             credit: 0,
+            open: 0,
             limits: [limit.clone(), limit],
             seen: 0,
             window: 1,
@@ -473,6 +478,7 @@ impl Sird {
         let sender = (self.senders.entry(message.src)).or_insert_with(|| Sender::new(config));
         let unscheduled = config.cost_of_message(message.unscheduled);
         sender.credit += unscheduled;
+        sender.open += 1;
         self.out += unscheduled;
         if message.unscheduled < message.size {
             self.waiting
@@ -493,7 +499,22 @@ impl Sird {
         true
     }
 
-    fn arrive<N: Nic<Sird>>(&mut self, from: Address, data: Data, marked: bool, nic: &mut N) {
+    /// a message of this sender has arrived in full. if it was the last one, credit that is still
+    /// out or to be given has no use: a RESEND brought more
+    fn ended(&mut self, src: HostId) {
+        let sender = self.senders.get_mut(&src).expect("heard of");
+        sender.open -= 1;
+        if sender.open == 0 {
+            self.out -= std::mem::take(&mut sender.credit);
+            let of_it = self.waiting.range((0, src, 0)..=(0, src, u32::MAX));
+            for (left, src, id) in of_it.copied().collect::<Vec<_>>() {
+                self.waiting.remove(&(left, src, id));
+                self.receiving.remove(&(src, id));
+            }
+        }
+    }
+
+    fn arrive<N: Nic<Sird>>(&mut self, from: Address, data: Data, nic: &mut N) {
         let Message {
             src, flow, size, ..
         } = data.message;
@@ -507,15 +528,14 @@ impl Sird {
         let new = message.pieces.add(data.at, end);
         let left = before - new;
         let waits = message.allowed < size;
-        if new > 0 {
-            let sender = self.senders.get_mut(&src).expect("heard of");
-            let cost = self.config.cost(new);
-            sender.credit = sender.credit.saturating_sub(cost);
-            self.out = self.out.saturating_sub(cost);
-            sender.adjust(&self.config, [data.congested, marked]);
-        }
         if waits && self.waiting.remove(&(before, src, flow)) {
             self.waiting.insert((left, src, flow));
+        }
+        if new > 0 {
+            let sender = self.senders.get_mut(&src).expect("heard of");
+            let back = self.config.cost(new).min(sender.credit);
+            sender.credit -= back;
+            self.out -= back;
         }
         if new > 0 && left == 0 {
             if message.asked {
@@ -526,6 +546,7 @@ impl Sird {
             if !waits {
                 self.receiving.remove(&key);
             }
+            self.ended(src);
             nic.record(|| Completion {
                 flow,
                 src,
@@ -590,8 +611,19 @@ impl Transport for Sird {
     }
 
     fn receive<N: Nic<Sird>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
+        let config = &self.config;
+        let heard = match packet.header {
+            Header::Data(data) => Some((data.message.src, data.congested)),
+            Header::Request(message) if config.every_packet => Some((message.src, false)),
+            Header::Credit { receiver, .. } if config.every_packet => Some((receiver, false)),
+            _ => None,
+        };
+        if let Some((host, congested)) = heard {
+            let sender = (self.senders.entry(host)).or_insert_with(|| Sender::new(config));
+            sender.adjust(config, [congested, packet.ecn == Ecn::Ce]);
+        }
         match packet.header {
-            Header::Data(data) => self.arrive(packet.src, data, packet.ecn == Ecn::Ce, nic),
+            Header::Data(data) => self.arrive(packet.src, data, nic),
             Header::Request(message) => {
                 self.hear(packet.src, message, nic);
                 self.grant(nic);

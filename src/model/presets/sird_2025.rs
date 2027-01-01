@@ -61,6 +61,7 @@ pub const SIRD: Config = Config {
     sender_threshold: 33 * 1_458,
     gain: 0.08,
     min_limits: [BDP / 10, BDP * 3 / 100],
+    every_packet: true,
     classes: [0, 1],
     resend: Some(Duration::from_ms(2)),
 };

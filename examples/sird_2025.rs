@@ -2,11 +2,11 @@
 //! its paper compares it with, on the paper's 144 hosts:
 //!   cargo run --release --features mimalloc --example sird_2025 -- SIZES [scheme=sird] [workload=b] [load=50] [fabric=balanced] [incast=0] [us=10000] [warm=5000] [seed=1] [threads=1] [write=FILE] [flows=FILE] [each=0]
 //! SIZES is the directory `homa-size-distributions` of github.com/epfl-dcsl/SIRD-Simulator, whose
-//! files have the sizes of workloads a, b and c. `scheme` is sird, homa, dcpim or
-//! expresspass. messages start for `us` microseconds as a Poisson process at every host, each to another
-//! host, and carry `load` Gb/s of payload from every host. `fabric=core` has 200 Gb/s to each spine
-//! in place of 400. `incast` percent of the load are messages of 500 kB from 30 hosts at once to
-//! one. a receiver answers each message with 20 bytes.
+//! files have the sizes of workloads a, b and c. `scheme` is sird, homa, dcpim or expresspass.
+//! messages start for `us` microseconds as a Poisson process at every host, each to another host,
+//! and carry `load` Gb/s of payload from every host. `fabric=core` has 200 Gb/s to each spine in
+//! place of 400. `incast` percent of the load are messages of 500 kB from 30 hosts at once to one.
+//! a receiver answers each message with 20 bytes.
 //! prints for the messages that start after `warm` microseconds, without those of incasts and in
 //! the paper's 4 groups by size, the median and the 99th percentile of the slowdown: the time over
 //! that of propagation and of the payload on the link of a host. then the goodput of a host, and

@@ -666,12 +666,13 @@ mod tests {
             places::<Homa>(),
             places::<Phost>(),
             places::<Dcpim>(),
+            places::<Sird>(),
             places::<ExpressPass>(),
             places::<Fastpass>(),
             places::<RotorLb>(),
             places::<Negotiator>(),
         ];
-        assert_eq!(two, [2; 10]);
+        assert_eq!(two, [2; 11]);
     }
 
     #[test]

@@ -13,18 +13,6 @@ defaults:
     shell: bash
 
 jobs:
-  # every load of the paper under SIRD
-  sweep:
-    name: sweep ${{ matrix.copy }}
-    runs-on: ubuntu-26.04-arm
-    strategy:
-      fail-fast: false
-      matrix:
-        copy: [1, 2, 3, 4, 5, 6]
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-      - run: try/sird.sh arm ${{ matrix.copy }}
   # the same messages in the authors' simulator, for longer
   beside:
     name: beside ${{ matrix.case }}

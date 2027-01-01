@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 #
 # SIRD in the authors' ns-2, on the messages that examples/sird_2025.rs has written. prints what
-# that does with `each=1`: a line `from to bytes start ns` for each message that arrives.
+# that does with `each=1`: a line `from to bytes start ns` for each message that arrives, and then
+# what the leaves hold.
 #
 #   reproductions/sird-2025/ns-2.sh <messages> <seconds> [scheme=sird] [workload=b] [core=400]
 #
@@ -111,3 +112,12 @@ done
 awk '$2 == "rrq" {
     printf "%d %d %d %.0f %.3f\n", $4, $3, $9, ($1 - 10 - $8) * 1e9, $8 * 1e9
 }' out/applications_trace.str
+# sampled every 10 us: time, the switch, the other end, bytes
+awk '{ held[$2, FNR] += $4 }
+    END {
+        for (at in held) {
+            sum += held[at]
+            if (held[at] > most) most = held[at]
+        }
+        printf "a leaf holds %.1f kB, at most %.1f\n", sum / length(held) / 1e3, most / 1e3
+    }' out/queues/tor_host/*.q out/queues/tor_aggr/*.q

@@ -1,4 +1,4 @@
-# experiments, on this branch alone: instructions of several versions on Arm
+# experiments, on this branch alone: where the instructions of two versions differ, by function
 name: try
 
 on:
@@ -13,19 +13,16 @@ defaults:
     shell: bash
 
 jobs:
-  arm:
+  functions:
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        version: [before=b089850, control=198c73b]
+        machine: [ubuntu-26.04-arm]
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - run: git fetch -q origin main try
-      - env:
-          VERSION: ${{ matrix.version }}
-        run: try/arm.sh "${VERSION%%=*}" "${VERSION#*=}"
+      - run: try/functions.sh b089850 198c73b

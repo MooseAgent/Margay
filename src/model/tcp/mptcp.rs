@@ -14,7 +14,6 @@ use crate::model::app::ReceivedFlow;
 use crate::model::directory::{Directory, HostId};
 use crate::model::host::{Flow, Nic, Transport, ports_to, resolve};
 use crate::model::packet::{Address, Ecn, Packet};
-use crate::model::paths::Repathing;
 use crate::model::port::Admission;
 use crate::model::program::Signal;
 use std::collections::btree_map::Entry;
@@ -128,8 +127,7 @@ struct Lane<C> {
 }
 
 /// a subflow keeps its path
-type Subsender<C> = Sender<C, Option<Repathing>>;
-const KEEPS: Option<Repathing> = None;
+type Subsender<C> = Sender<C, ()>;
 
 /// payload of one segment
 #[derive(Clone, Copy)]
@@ -320,7 +318,7 @@ impl<C: CongestionControl> Outgoing<C> {
             lane.pieces.push_back(piece);
             lane.sender.extend(config.mss.into());
             let (sender, mut below) = lane.below(at, nic);
-            let (nic, paths) = (&mut below, &mut { KEEPS });
+            let (nic, paths) = (&mut below, &mut ());
             sender.fill(config, false, &mut Host { nic, paths });
         }
     }
@@ -444,7 +442,7 @@ impl<C: CongestionControl> Mptcp<C> {
         let at = incoming.subflows.entry(subflow).or_insert(new);
         (at.1, at.2) = (port, packet.src);
         let segment = packet.with(tcp);
-        let paths = &mut { KEEPS };
+        let paths = &mut ();
         let mut host = Host {
             nic: &mut below,
             paths,
@@ -480,7 +478,7 @@ impl<C: CongestionControl> Mptcp<C> {
         let lane = &mut outgoing.subflows[usize::from(subflow)];
         lane.sender.path.congestion.on_subflows(&self.subflows);
         let (sender, mut below) = lane.below((subflow, outgoing.flow.size), nic);
-        let (nic_below, paths) = (&mut below, &mut { KEEPS });
+        let (nic_below, paths) = (&mut below, &mut ());
         let mut host = Host {
             nic: nic_below,
             paths,
@@ -531,7 +529,7 @@ fn acknowledge<C: CongestionControl>(
         ece: packet.ecn == Ecn::Ce,
         tdn: Tdn(0),
     };
-    let paths = &mut { KEEPS };
+    let paths = &mut ();
     let to = (packet.src, flow, packet.entropy);
     super::send_ack(config, to, ack, &mut Host { nic, paths });
 }
@@ -562,7 +560,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                 port,
                 end: End::Receiver(0),
             };
-            let (nic, paths) = (&mut below, &mut { KEEPS });
+            let (nic, paths) = (&mut below, &mut ());
             let connection = Connection::new(&nothing, dst, config, &mut Host { nic, paths });
             let now = Nic::<Mptcp<C>>::now(&*below.nic);
             Lane {
@@ -605,7 +603,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                 let lane = &mut outgoing.subflows[usize::from(subflow)];
                 let before = lane.sender.timeouts;
                 let (sender, mut below) = lane.below((subflow, outgoing.flow.size), nic);
-                let paths = &mut { KEEPS };
+                let paths = &mut ();
                 let mut host = Host {
                     nic: &mut below,
                     paths,
@@ -635,7 +633,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                     port: *port,
                     end: End::Receiver(incoming.data.rcv_nxt),
                 };
-                let (nic, paths) = (&mut below, &mut { KEEPS });
+                let (nic, paths) = (&mut below, &mut ());
                 receiver.on_delayed_ack(config, (src, flow), Tdn(0), &mut Host { nic, paths });
             }
         }

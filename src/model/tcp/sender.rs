@@ -386,6 +386,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
     }
 
     /// the segment at `seq` goes on its way
+    #[inline(always)]
     fn leave(&mut self, seq: u64, config: &Config, host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>) {
         let bytes = u64::from(config.mss).min(self.flow.size - seq) as u32 + config.header;
         let kind = match seq < self.snd_max {
@@ -1336,18 +1337,17 @@ impl Prr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::paths::{Moving, Repathing};
     use crate::model::tcp::Algorithm;
     use crate::model::{HostId, SwitchId};
 
     const SEGMENT: u64 = 1_460;
 
     /// a sender with nine segments unacknowledged and its window on the way down to seven
-    fn nine_to_seven() -> Sender<Algorithm, Option<Repathing>> {
+    fn nine_to_seven() -> Sender<Algorithm, ()> {
         let config = Config::new(Duration::from_ms(10));
         let flow = Flow::new(HostId(0), 0, u64::MAX);
         let dst = Address::new(SwitchId(0), 0);
-        let connection = Connection::from(Moving::new(0));
+        let connection = Connection::from(0, 0);
         let mut sender = Sender::new(
             &config,
             Algorithm::RENO,
@@ -1362,7 +1362,7 @@ mod tests {
     }
 
     /// one segment is acknowledged, and what the window then allows is sent, as `fill` would
-    fn acknowledge(sender: &mut Sender<Algorithm, Option<Repathing>>) -> u64 {
+    fn acknowledge(sender: &mut Sender<Algorithm, ()>) -> u64 {
         sender.snd_una += SEGMENT;
         sender.prr(SEGMENT, SEGMENT);
         let sent = (sender.snd_una + sender.path.cwnd - sender.snd_max) / SEGMENT;

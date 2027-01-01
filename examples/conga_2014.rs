@@ -15,8 +15,8 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
+use margay::model::paths::PathSelection;
 use margay::model::paths::hermes::Hermes;
-use margay::model::paths::{PathSelection, Repathing};
 use margay::model::presets::flowbender_2014::FLOWBENDER;
 use margay::model::presets::hermes_2017::hermes;
 use margay::model::presets::ns3_load_balance_41a1350::{self as preset, DELAY, SPEED};
@@ -224,7 +224,7 @@ fn main() -> Result<(), Fail> {
         class: acks_first.into(),
         ..preset::TCP
     };
-    let stays = (Multipath::Ecmp, |_| None::<Repathing>);
+    let stays = (Multipath::Ecmp, |_| ());
     match options.word("lb") {
         Some("ecmp") => scenario.run(tcp, (), stays),
         Some("letflow") => scenario.run(tcp, LetFlow(flowlets), stays),

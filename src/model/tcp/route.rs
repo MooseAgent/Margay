@@ -133,13 +133,14 @@ impl<P: PathSelection> Connection<P> {
             flow: flow.id,
         };
         let mut edge = HostEdge::new(host.nic, config, Some((flow.id, true)));
-        Connection::from(host.paths.connect(route, &mut edge))
+        Connection::from(flow.id, host.paths.connect(route, &mut edge))
     }
 
-    pub fn from(kept: P::Connection) -> Connection<P> {
+    /// of the flow with this id
+    pub fn from(id: u32, kept: P::Connection) -> Connection<P> {
         Connection {
             kept,
-            entropy: 0,
+            entropy: id,
             path: (Time::ZERO, 0),
             before: Vec::new(),
             rerouted: 0,
@@ -154,6 +155,9 @@ impl<P: PathSelection> Connection<P> {
         config: &Config,
         host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) -> u32 {
+        if !P::CHOOSES {
+            return self.entropy.wrapping_add(self.rerouted);
+        }
         let now = host.nic.now();
         let mut edge = HostEdge::new(host.nic, config, Some((packet.flow, true)));
         // without a path it goes as the packet before it
@@ -193,6 +197,9 @@ impl<P: PathSelection> Connection<P> {
         (config, flow): (&Config, u32),
         host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) {
+        if !P::CHOOSES {
+            return;
+        }
         let path = self.of(at);
         let feedback = Feedback {
             path,

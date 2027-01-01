@@ -33,7 +33,7 @@ use super::app::ReceivedFlow;
 use super::directory::{HostId, Source};
 use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
-use super::paths::{self, PathSelection, Probed, Repathing, Reply};
+use super::paths::{self, PathSelection, Probed, Reply};
 use crate::kernel::{Duration, Time};
 use route::{Connection, Host, HostEdge};
 use sender::{Kept, Sender};
@@ -365,9 +365,9 @@ pub enum Cause {
 /// a connection that waits for its next flow
 type Idle<C, P> = (Kept<C>, Connection<P>);
 
-/// TCP at one host. without a path selection each flow keeps its path
+/// TCP at one host
 #[derive(Clone)]
-pub struct Tcp<C = Algorithm, P: PathSelection = Option<Repathing>> {
+pub struct Tcp<C = Algorithm, P: PathSelection = ()> {
     config: Config,
     /// in use
     tdn: Tdn,
@@ -491,7 +491,7 @@ impl Config {
 impl<C: CongestionControl> Tcp<C> {
     /// every flow it sends starts with a copy of `congestion`, and keeps its path
     pub fn new(config: Config, congestion: C) -> Tcp<C> {
-        Tcp::with_paths(config, congestion, None)
+        Tcp::with_paths(config, congestion, ())
     }
 }
 
@@ -848,6 +848,7 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
 
 impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
     /// `header` of a path selection came in `packet` at `port`
+    #[inline(never)]
     fn between_paths<N: Nic<Tcp<C, P>>>(
         &mut self,
         port: u32,
@@ -927,6 +928,7 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
         self.senders.insert(flow.id, Box::new(sender));
     }
 
+    #[inline(always)]
     fn receive<N: Nic<Tcp<C, P>>>(
         &mut self,
         port: u32,

@@ -13,6 +13,7 @@ pub use spray::{EvSet, Spray, Spraying};
 use super::directory::{Directory, HostId};
 use super::packet::{Address, Ecn};
 use crate::kernel::{Duration, Time};
+use std::convert::Infallible;
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -28,6 +29,9 @@ pub trait PathSelection: Clone + Send {
 
     /// `begin` is called
     const BEGINS: bool = false;
+    /// false: a connection keeps its first path whatever becomes of its packets, so a transport
+    /// need not ask or tell
+    const CHOOSES: bool = true;
 
     /// a run begins, before the first flow
     fn begin<E: Edge<Self>>(&mut self, _edge: &mut E) {}
@@ -95,6 +99,27 @@ pub trait PathSelection: Clone + Send {
         _timer: Self::Timer,
         _edge: &mut E,
     ) {
+    }
+}
+
+/// a connection keeps the path that the id of its first flow gives
+impl PathSelection for () {
+    /// that id
+    type Connection = u32;
+    type Message = Infallible;
+    type Timer = Infallible;
+
+    const CHOOSES: bool = false;
+
+    fn connect<E: Edge<()>>(&mut self, route: Route, _: &mut E) -> u32 {
+        route.flow
+    }
+
+    fn next<E: Edge<()>>(&mut self, flow: &mut u32, _: Outgoing, _: &mut E) -> Option<Path> {
+        Some(Path {
+            index: 0,
+            entropy: *flow,
+        })
     }
 }
 

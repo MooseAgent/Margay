@@ -20,11 +20,14 @@ use std::error::Error;
 
 type Fail = Box<dyn Error>;
 
+/// with FlowBender, or without
+type Transport = Tcp<Algorithm, Option<Repathing>>;
+
 const SERVERS: usize = 8;
 
 /// a ToR with its servers, and an aggregation switch on the way to each core switch
 fn rack(
-    network: &mut Network<Tcp>,
+    network: &mut Network<Transport>,
     cores: &[SwitchId],
     (config, repathing): (Config, Option<Repathing>),
 ) -> Result<Vec<HostId>, Fail> {

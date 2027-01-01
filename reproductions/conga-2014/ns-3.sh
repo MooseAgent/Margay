@@ -8,9 +8,9 @@
 # load: of the links between leaves and spines, such as 0.4. TLB is Hermes. the options are those of
 # its conga-simulation-large.cc: --asymCapacity2=true gives the link of leaf 0 and spine 0 a fifth
 # of the speed, and flows start until --FlowLaunchEndTime=0.3 in a run until --EndTime=0.8, in
-# seconds. prints the slow link and a line for each flow, as examples/conga_2014.rs reads and prints
-# them. first run fetches ns3-load-balance into target/ns3-load-balance, applies
-# ns3-load-balance.patch and builds it.
+# seconds. the patch adds --draws=<n>, which runs the same flows with other random numbers. prints
+# the slow link and a line for each flow, as examples/conga_2014.rs reads and prints them. first run
+# fetches ns3-load-balance into target/ns3-load-balance, applies ns3-load-balance.patch and builds it.
 set -eu
 
 commit=41a13506775b86cb300ee11cc8374a23e05aae1e

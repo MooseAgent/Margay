@@ -3,6 +3,7 @@
 //! (`Multipath::SourceRouting`). a transport asks its `PathSelection` for the value of each
 //! packet, and tells it what has become of those before
 
+pub mod hermes;
 mod repath;
 mod spray;
 
@@ -24,6 +25,12 @@ pub trait PathSelection: Clone + Send {
     /// what it tells the one at another host
     type Message: Copy + Eq + Hash + Debug + Send;
     type Timer: Copy + Eq + Hash + Debug + Send;
+
+    /// `begin` is called
+    const BEGINS: bool = false;
+
+    /// a run begins, before the first flow
+    fn begin<E: Edge<Self>>(&mut self, _edge: &mut E) {}
 
     /// a connection begins
     fn connect<E: Edge<Self>>(&mut self, route: Route, edge: &mut E) -> Self::Connection;
@@ -61,6 +68,12 @@ pub trait PathSelection: Clone + Send {
 
     /// a connection has ended
     fn close<E: Edge<Self>>(&mut self, _connection: Self::Connection, _edge: &mut E) {}
+
+    /// the entropy value of an ACK that is about to leave this host. of TCP: with Ultra Ethernet
+    /// what answers a packet takes that of the packet
+    fn reply<E: Edge<Self>>(&mut self, reply: Reply, _edge: &mut E) -> u32 {
+        reply.entropy
+    }
 
     /// the answer to a probe has come. with the connection for which `Edge::probe` was called, if
     /// it was for one
@@ -136,6 +149,18 @@ pub enum Kind {
     Retransmission,
     /// no data, such as a question for an ACK
     Control,
+}
+
+/// an ACK for data of a flow
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Reply {
+    pub from: Address,
+    pub to: Address,
+    /// `Flow::id`
+    pub flow: u32,
+    /// that it has otherwise: the id, and with `tcp::Config::protective_reroute` more
+    pub entropy: u32,
 }
 
 /// a path, as the selection that picked it names it

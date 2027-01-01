@@ -1578,6 +1578,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             inputs.event(time, NodeId(switch), Input::Program(input))?;
         }
         // after the links: a host that starts as its link goes down finds it down
+        for host in nodes.hosts.iter().filter(|_| T::BEGINS) {
+            inputs.event(Time::ZERO, *host, Input::Begin)?;
+        }
         for (time, host, start) in self.starts {
             inputs.event(time, nodes.hosts[host], Input::App(start))?;
         }

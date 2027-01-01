@@ -21,6 +21,7 @@ pub mod dctcp_2010;
 pub mod draft_ietf_ccwg_bbr_07;
 pub mod enachescu_2006;
 pub mod flowbender_2014;
+pub mod hermes_2017;
 pub mod homa_2018;
 pub mod hpcc_2019;
 pub mod ieee_802_3dj_2026;
@@ -74,7 +75,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 51] = [
+pub const ALL: [&Source; 52] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -91,6 +92,7 @@ pub const ALL: [&Source; 51] = [
     &draft_ietf_ccwg_bbr_07::SOURCE,
     &enachescu_2006::SOURCE,
     &flowbender_2014::SOURCE,
+    &hermes_2017::SOURCE,
     &homa_2018::SOURCE,
     &hpcc_2019::SOURCE,
     &ieee_802_3dj_2026::SOURCE,

@@ -326,6 +326,14 @@ impl Directory {
         (host != u32::MAX).then_some(HostId(host))
     }
 
+    /// the switches that hosts attach to
+    pub fn racks(&self) -> impl Iterator<Item = SwitchId> {
+        let racks = (0..).zip(&self.edge);
+        racks
+            .filter(|(_, edge)| **edge != u32::MAX)
+            .map(|(switch, _)| SwitchId(switch))
+    }
+
     /// the hosts that attach at `switch`, by port
     pub fn hosts_at(&self, switch: SwitchId) -> impl Iterator<Item = HostId> {
         let first = self.ports.get(switch.0 as usize).copied().unwrap_or(0) as usize;

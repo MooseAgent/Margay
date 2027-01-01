@@ -1663,11 +1663,17 @@ impl<P: PathSelection> Transport for Uet<P> {
 
     const FLOW_CLASSES: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = P::BEGINS;
 
     fn share(&mut self, other: &Uet<P>) {
         if self.config == other.config {
             self.config = other.config.clone();
         }
+    }
+
+    fn begin<N: Nic<Uet<P>>>(&mut self, nic: &mut N) {
+        let (config, of) = (&self.config, None);
+        self.paths.begin(&mut HostEdge { nic, config, of });
     }
 
     fn start<N: Nic<Uet<P>>>(&mut self, flow: Flow, nic: &mut N) {

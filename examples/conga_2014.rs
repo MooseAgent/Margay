@@ -1,20 +1,23 @@
 //! load balancing in a leaf-spine fabric under DCTCP: ECMP, LetFlow (Vanini et al.,
 //! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014), DRILL (Ghorbani et al., SIGCOMM 2017)
-//! and FlowBender (Kabbani et al., CoNEXT 2014), as ns3-load-balance has them:
+//! and FlowBender (Kabbani et al., CoNEXT 2014), as ns3-load-balance has them, and Hermes (Zhang
+//! et al., SIGCOMM 2017), as its paper does:
 //!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [fault=drops] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
 //! FLOWS has a line `FLOW from to bytes start` per flow, the start in nanoseconds, and
 //! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga,
-//! drill, or flowbender, `gap` the pause between flowlets in microseconds. `fault` is one of the
-//! first spine that no device notices, as in Hermes (Zhang et al., SIGCOMM 2017): with drops 2%
-//! of all packets are lost there, with hole all those from hosts of the first leaf. runs until
+//! drill, flowbender or hermes, `gap` the pause between flowlets in microseconds. `fault` is one of
+//! the first spine that no device notices, as in the paper on Hermes: with drops 2% of all packets
+//! are lost there, with hole all those from hosts of the first leaf. runs until
 //! `until` milliseconds and prints each flow again with its flow completion time (FCT) in
 //! nanoseconds, from its first byte at the sender to its last at the receiver, or 0
 
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::paths::Repathing;
+use margay::model::paths::hermes::Hermes;
+use margay::model::paths::{PathSelection, Repathing};
 use margay::model::presets::flowbender_2014::FLOWBENDER;
+use margay::model::presets::hermes_2017::hermes;
 use margay::model::presets::ns3_load_balance_41a1350::{self as preset, DELAY, SPEED};
 use margay::model::program::Program;
 use margay::model::program::conga::Conga;
@@ -22,8 +25,8 @@ use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::tcp::{Header, Tcp};
 use margay::model::{
-    Application, Flow, Host, Link, LossModel, Match, Network, PacketLoss, ReceivedFlow, Record,
-    Speed, SwitchId,
+    Application, Flow, Host, Link, LossModel, Match, Multipath, Network, PacketLoss, Random,
+    ReceivedFlow, Record, Speed, SwitchId,
 };
 use options::Options;
 use std::collections::BTreeSet;
@@ -31,6 +34,9 @@ use std::convert::Infallible;
 use std::error::Error;
 
 type Fail = Box<dyn Error>;
+
+/// 8 links of 10 us, and a segment and its ACK on 4 of them each
+const BASE_RTT: Duration = Duration::from_us(85);
 
 /// starts flows, and writes down when one has arrived in full
 #[derive(Clone, Copy)]
@@ -64,7 +70,6 @@ struct Scenario {
     slow: BTreeSet<(u32, u32)>,
     /// from, to, bytes and start
     flows: Vec<[u64; 4]>,
-    repathing: Option<Repathing>,
     fault: Option<Fault>,
 }
 
@@ -80,11 +85,23 @@ fn link(speed: Speed) -> Link {
 }
 
 impl Scenario {
-    fn run<S>(&self, program: S) -> Result<(), Fail>
+    /// `paths`: of a host, by its number. with them goes what the switches do with entropy values
+    fn run<S, P>(
+        &self,
+        program: S,
+        (multipath, paths): (Multipath, impl Fn(u32) -> P),
+    ) -> Result<(), Fail>
     where
-        S: Program<Header, Message = Infallible, Timer = Infallible, Input = Infallible>,
+        P: PathSelection,
+        S: Program<
+                Header<P::Message>,
+                Message = Infallible,
+                Timer = Infallible,
+                Input = Infallible,
+            >,
     {
         let mut network = Network::with_program(self.seed, program);
+        network.multipath(multipath);
         let mut switches = |count| -> Vec<SwitchId> {
             (0..count).map(|_| network.switch(Duration::ZERO)).collect()
         };
@@ -97,7 +114,8 @@ impl Scenario {
                 network.link(*at, *above, link(speed), &preset::QUEUES)?;
             }
             for _ in 0..self.hosts {
-                let tcp = Tcp::with_paths(preset::TCP, preset::RENO, self.repathing);
+                let paths = paths(hosts.len() as u32);
+                let tcp = Tcp::with_paths(preset::TCP, preset::RENO, paths);
                 let queues = (&preset::QUEUES[..], &preset::QUEUES[..]);
                 hosts.push(network.host(*at, link(SPEED), queues, tcp, Receive)?);
             }
@@ -178,7 +196,6 @@ fn main() -> Result<(), Fail> {
         threads: options.number("threads", 1)? as usize,
         slow,
         flows,
-        repathing: (options.word("lb") == Some("flowbender")).then_some(FLOWBENDER),
         fault: match options.word("fault") {
             None => None,
             Some("drops") => Some(Fault::Drops),
@@ -190,11 +207,18 @@ fn main() -> Result<(), Fail> {
         Duration::from_us(options.number("gap", 500)?),
         preset::FLOWLETS,
     );
+    let stays = (Multipath::Ecmp, |_| None::<Repathing>);
     match options.word("lb") {
-        Some("ecmp" | "flowbender") => scenario.run(()),
-        Some("letflow") => scenario.run(LetFlow(flowlets)),
-        None | Some("conga") => scenario.run(Conga::new(preset::CONGA, flowlets)),
-        Some("drill") => scenario.run(Drill::new(2, 1)),
-        Some(other) => Err(format!("lb={other}: ecmp, letflow, conga, drill or flowbender").into()),
+        Some("ecmp") => scenario.run((), stays),
+        Some("letflow") => scenario.run(LetFlow(flowlets), stays),
+        None | Some("conga") => scenario.run(Conga::new(preset::CONGA, flowlets), stays),
+        Some("drill") => scenario.run(Drill::new(2, 1), stays),
+        Some("flowbender") => scenario.run((), (Multipath::Ecmp, |_| Some(FLOWBENDER))),
+        Some("hermes") => {
+            let random = |host| Random::new(scenario.seed, host, 0);
+            let paths = |host| Hermes::new(hermes(BASE_RTT, SPEED), random(host));
+            scenario.run((), (Multipath::SourceRouting, paths))
+        }
+        Some(other) => Err(format!("no lb={other}").into()),
     }
 }

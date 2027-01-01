@@ -33,7 +33,7 @@ use super::app::ReceivedFlow;
 use super::directory::{HostId, Source};
 use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
-use super::paths::{self, PathSelection, Probed, Repathing};
+use super::paths::{self, PathSelection, Probed, Repathing, Reply};
 use crate::kernel::{Duration, Time};
 use route::{Connection, Host, HostEdge};
 use sender::{Kept, Sender};
@@ -640,16 +640,24 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
 /// to host `src`
 fn send_ack<C: CongestionControl, P: PathSelection>(
     config: &Config,
-    (src, entropy): (Address, u32),
+    (src, flow, entropy): (Address, u32, u32),
     ack: Header<P::Message>,
-    nic: &mut impl Nic<Tcp<C, P>>,
+    host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
 ) {
-    let packet = Packet {
+    let from = host.nic.address(0);
+    let reply = Reply {
+        from,
+        to: src,
+        flow,
         entropy,
-        class: config.ack_class,
-        ..Packet::new(src, nic.address(0), config.header, ack)
     };
-    nic.reply(0, packet);
+    let mut edge = HostEdge::new(host.nic, config, None);
+    let packet = Packet {
+        entropy: host.paths.reply(reply, &mut edge),
+        class: config.ack_class,
+        ..Packet::new(src, from, config.header, ack)
+    };
+    host.nic.reply(0, packet);
 }
 
 impl Receiver {
@@ -660,7 +668,7 @@ impl Receiver {
         config: &Config,
         packet: &Packet<Header<P::Message>>,
         tdn: Tdn,
-        nic: &mut N,
+        host: &mut Host<'_, N, P>,
     ) -> bool {
         let Header::Data {
             flow,
@@ -682,8 +690,8 @@ impl Receiver {
         if duplicate {
             self.acks.duplicate(config);
         }
-        let to = (packet.src, self.acks.value);
-        let send_ack = |nic: &mut N, (ack, sack), ts_echo, ece| {
+        let to = (packet.src, flow, self.acks.value);
+        let send_ack = |host: &mut Host<'_, N, P>, (ack, sack), ts_echo, ece| {
             let ack = Header::Ack {
                 flow,
                 ack,
@@ -692,7 +700,7 @@ impl Receiver {
                 ece,
                 tdn,
             };
-            send_ack(config, to, ack, nic);
+            send_ack(config, to, ack, host);
         };
         if !config.ack_duplicates && end < before {
             return false;
@@ -715,7 +723,7 @@ impl Receiver {
         // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
         let first = match self.delayed.take() {
             Some(delayed) if delayed.ce != ce && !is_classic => {
-                send_ack(nic, (before, (0, 0)), delayed.ts, delayed.ce);
+                send_ack(host, (before, (0, 0)), delayed.ts, delayed.ce);
                 None
             }
             delayed => delayed,
@@ -726,15 +734,15 @@ impl Receiver {
                 self.delayed = Some(Delayed {
                     ts,
                     ce,
-                    due: nic.now() + wait,
+                    due: host.nic.now() + wait,
                 });
                 let src = packet.src;
-                nic.timer(wait, Timer::DelayedAck { src, flow });
+                host.nic.timer(wait, Timer::DelayedAck { src, flow });
             }
             // the second acknowledges both. out of order, every segment is acknowledged at once
             (_, _, first) => {
                 let ts = first.map_or(ts, |first| first.ts);
-                send_ack(nic, (rcv_nxt, sack), ts, ce);
+                send_ack(host, (rcv_nxt, sack), ts, ce);
             }
         }
         self.fin == Some(rcv_nxt) && !known
@@ -747,9 +755,9 @@ impl Receiver {
         config: &Config,
         (src, flow): (Address, u32),
         tdn: Tdn,
-        nic: &mut impl Nic<Tcp<C, P>>,
+        host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) -> bool {
-        let now = nic.now();
+        let now = host.nic.now();
         let Some(delayed) = self.delayed.take_if(|delayed| delayed.due <= now) else {
             return false;
         };
@@ -761,7 +769,7 @@ impl Receiver {
             ece: delayed.ce,
             tdn,
         };
-        send_ack(config, (src, self.acks.value), ack, nic);
+        send_ack(config, (src, flow, self.acks.value), ack, host);
         true
     }
 }
@@ -780,6 +788,8 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
             return;
         };
         let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
+        let paths = &mut self.paths;
+        let mut host = Host { nic, paths };
         if flags.syn() {
             let ack = Header::Ack {
                 flow,
@@ -789,7 +799,7 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
                 ece: false,
                 tdn,
             };
-            return send_ack(config, (packet.src, flow), ack, nic);
+            return send_ack(config, (packet.src, flow, flow), ack, &mut host);
         }
         let receiver = match self.receivers.entry(key) {
             Entry::Occupied(known) => known.into_mut(),
@@ -804,12 +814,12 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
                         ece: packet.ecn == Ecn::Ce,
                         tdn,
                     };
-                    return send_ack(config, (packet.src, acks.value), ack, nic);
+                    return send_ack(config, (packet.src, flow, acks.value), ack, &mut host);
                 }
                 None => new.insert(Receiver::new(flow)),
             },
         };
-        let complete = receiver.on_data(config, &packet, tdn, nic);
+        let complete = receiver.on_data(config, &packet, tdn, &mut host);
         if receiver.delayed.is_none()
             && let Some(arrived) = receiver.arrived()
         {
@@ -886,6 +896,12 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
     type Record = Record;
 
     const FLOW_CLASSES: bool = true;
+    const BEGINS: bool = P::BEGINS;
+
+    fn begin<N: Nic<Tcp<C, P>>>(&mut self, nic: &mut N) {
+        self.paths
+            .begin(&mut HostEdge::new(nic, &self.config, None));
+    }
 
     fn start<N: Nic<Tcp<C, P>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
@@ -981,7 +997,8 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
                     return;
                 };
                 let receiver = entry.get_mut();
-                if receiver.on_delayed_ack(&self.config, (src, flow), self.tdn, nic)
+                let mut host = Host { nic, paths };
+                if receiver.on_delayed_ack(config, (src, flow), self.tdn, &mut host)
                     && let Some(arrived) = receiver.arrived()
                 {
                     entry.remove();

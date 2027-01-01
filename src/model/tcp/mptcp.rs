@@ -444,14 +444,19 @@ impl<C: CongestionControl> Mptcp<C> {
         let at = incoming.subflows.entry(subflow).or_insert(new);
         (at.1, at.2) = (port, packet.src);
         let segment = packet.with(tcp);
-        at.0.on_data(&config.tcp, &segment, Tdn(0), &mut below);
+        let paths = &mut { KEEPS };
+        let mut host = Host {
+            nic: &mut below,
+            paths,
+        };
+        at.0.on_data(&config.tcp, &segment, Tdn(0), &mut host);
         if incoming.data.fin == Some(received) {
             // no ACK is delayed any longer
             for (subflow, (receiver, port, src)) in &mut incoming.subflows {
-                (below.subflow, below.port) = (*subflow, *port);
+                (host.nic.subflow, host.nic.port) = (*subflow, *port);
                 if let Some(delayed) = &mut receiver.delayed {
-                    delayed.due = Nic::<Mptcp<C>>::now(&*below.nic);
-                    receiver.on_delayed_ack(&config.tcp, (*src, flow), Tdn(0), &mut below);
+                    delayed.due = Nic::<Mptcp<C>>::now(&*host.nic.nic);
+                    receiver.on_delayed_ack(&config.tcp, (*src, flow), Tdn(0), &mut host);
                 }
             }
             self.incoming.remove(&key);
@@ -526,7 +531,9 @@ fn acknowledge<C: CongestionControl>(
         ece: packet.ecn == Ecn::Ce,
         tdn: Tdn(0),
     };
-    super::send_ack(config, (packet.src, packet.entropy), ack, nic);
+    let paths = &mut { KEEPS };
+    let to = (packet.src, flow, packet.entropy);
+    super::send_ack(config, to, ack, &mut Host { nic, paths });
 }
 
 impl<C: CongestionControl> Transport for Mptcp<C> {
@@ -628,7 +635,8 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                     port: *port,
                     end: End::Receiver(incoming.data.rcv_nxt),
                 };
-                receiver.on_delayed_ack(config, (src, flow), Tdn(0), &mut below);
+                let (nic, paths) = (&mut below, &mut { KEEPS });
+                receiver.on_delayed_ack(config, (src, flow), Tdn(0), &mut Host { nic, paths });
             }
         }
     }

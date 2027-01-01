@@ -6,7 +6,6 @@ use crate::kernel::{Duration, Group, OutEdge, Slot, Time};
 use crate::model::buffer::Shared;
 use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
 use crate::model::directory::{DeviceId, Directory};
-use crate::model::loss::PacketLoss;
 use crate::model::packet::{Address, Control, Descriptor, Fields, Frame, SwitchId};
 use crate::model::port::{Admission, HeldBy, Outage, Port, Scratch};
 use crate::model::port_set::PortSet;
@@ -448,12 +447,13 @@ impl<H, S: Program<H>> Hardware<H, S> {
         }
     }
 
-    pub fn begin_loss(&mut self, port: u32, until: Time, loss: PacketLoss) {
+    /// `port`, which a fault begins to lose packets of
+    pub fn impaired(&mut self, port: u32) -> &mut Port<S::Shim> {
         self.impaired.push(port);
-        self.ports[port as usize].begin_loss(until, loss);
         if let Some(credits) = &mut self.credits {
             credits.may_lose = true;
         }
+        &mut self.ports[port as usize]
     }
 
     pub fn begin_cut(&mut self, now: Time, port: u32, until: Time) {

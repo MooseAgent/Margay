@@ -200,8 +200,10 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
         }
         let hosts = [0, 0, 1, 1, 2, 2].map(|leaf| host(&mut network, leaves[leaf]));
         let span = 400 * 10_000_000;
-        // what each port has against a packet: from, until, the loss, and what has matched
-        let mut faults: HashMap<PortId, Vec<(u64, u64, PacketLoss, u64)>> = HashMap::new();
+        // what each port has against a packet, before its queue and on its link: from, until, the
+        // loss, and what has matched
+        type Faults = Vec<(u64, u64, PacketLoss, u64)>;
+        let mut faults: HashMap<PortId, [Faults; 2]> = HashMap::new();
         for _ in 0..12 {
             let from = dice.below(span);
             let until = from + dice.below(span / 2);
@@ -230,8 +232,9 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
             if let [port] = ports[..] {
                 (network.link_loss(times[0], port, times[1], loss)).unwrap();
             }
+            let on_link = usize::from(ports.len() == 1);
             for port in ports {
-                (faults.entry(port).or_default()).push((from, until, loss, 0));
+                faults.entry(port).or_default()[on_link].push((from, until, loss, 0));
             }
         }
         let mut want = Vec::new();
@@ -255,20 +258,26 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
             let mut now = start;
             let mut is_lost = false;
             for (node, port) in hops {
-                for (from, until, loss, matched) in faults.entry(port).or_default() {
-                    let Match {
-                        src, dst, classes, ..
-                    } = loss.packets;
-                    let is_active = (*from..*until).contains(&now);
-                    let is_meant = src.is_none_or(|leaf| leaf == near)
-                        && dst.is_none_or(|leaf| leaf == far)
-                        && classes >> 1 & 1 == 1;
-                    if is_active && is_meant {
-                        *matched += 1;
-                        is_lost |= match loss.model {
-                            LossModel::Every(nth) => *matched % nth == 0,
-                            _ => unreachable!(),
-                        };
+                for place in faults.entry(port).or_default() {
+                    // what is lost before the queue does not come to the link
+                    if is_lost {
+                        break;
+                    }
+                    for (from, until, loss, matched) in place {
+                        let Match {
+                            src, dst, classes, ..
+                        } = loss.packets;
+                        let is_active = (*from..*until).contains(&now);
+                        let is_meant = src.is_none_or(|leaf| leaf == near)
+                            && dst.is_none_or(|leaf| leaf == far)
+                            && classes >> 1 & 1 == 1;
+                        if is_active && is_meant {
+                            *matched += 1;
+                            is_lost |= match loss.model {
+                                LossModel::Every(nth) => *matched % nth == 0,
+                                _ => unreachable!(),
+                            };
+                        }
                     }
                 }
                 if is_lost {

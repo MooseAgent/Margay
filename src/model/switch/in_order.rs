@@ -75,7 +75,12 @@ impl<H, S: Program<H>> Switch<H, S> {
                         }
                     }
                     Some((_, Input::LinkLoss { port, until, loss })) => {
-                        data_plane.hardware.begin_loss(port, until, loss);
+                        let at = data_plane.hardware.impaired(port);
+                        at.begin_link_loss(until, loss);
+                    }
+                    Some((_, Input::SwitchLoss { port, until, loss })) => {
+                        let at = data_plane.hardware.impaired(port);
+                        at.begin_switch_loss(until, loss);
                     }
                     Some((_, Input::LinkDown { port, outage })) => {
                         data_plane.link_down(now, port, outage, run);

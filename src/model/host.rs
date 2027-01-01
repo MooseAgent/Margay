@@ -518,7 +518,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
                 self.impair(now, port, out, |at| at.begin_cut(now, until));
             }
             Input::LinkLoss { port, until, loss } => {
-                self.impair(now, port, out, |at| at.begin_loss(until, loss));
+                self.impair(now, port, out, |at| at.begin_link_loss(until, loss));
             }
             Input::LinkDown { port, outage } => self.link_down(now, port, outage, out),
             Input::LinkSpeed { port, speed } => {

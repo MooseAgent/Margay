@@ -17,6 +17,7 @@ use crate::model::{Device, Input};
 enum Failure {
     CableDown { until: Time },
     LinkLoss { until: Time, loss: PacketLoss },
+    SwitchLoss { until: Time, loss: PacketLoss },
     LinkDown { until: Time, packets: WhileDown },
     CableSpeed(Speed),
 }
@@ -78,7 +79,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.fail(time, port.into(), Failure::LinkLoss { until, loss })
     }
 
-    /// the same for every port of `switch`
+    /// the same for packets inside of `switch`, on their way from any port to the queues of
+    /// another. each output port counts and draws for itself
     pub fn switch_loss(
         &mut self,
         time: Time,
@@ -87,8 +89,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         loss: impl Into<PacketLoss>,
     ) -> Result<(), NetworkError> {
         let loss = loss.into();
+        let failure = Failure::SwitchLoss { until, loss };
         let mut ports = 0..self.ports(switch)?;
-        ports.try_for_each(|port| self.link_loss(time, (switch, port), until, loss))
+        ports.try_for_each(|port| self.fail(time, PortId::Switch(switch, port), failure))
     }
 
     /// from `time` on the cable at `port` goes on at `speed` in both directions, as with fewer lanes. a
@@ -190,7 +193,8 @@ impl NodeMap {
         loss: impl Into<PacketLoss>,
     ) -> Result<NodeInputs<I, J>, NetworkError> {
         let loss = loss.into();
-        self.at_all_ports(switch, |port| self.link_loss(time, port, until, loss))
+        let failure = Failure::SwitchLoss { until, loss };
+        self.at_all_ports(switch, |port| self.inputs(time, port, failure))
     }
 
     pub fn cable_speed<I, J>(
@@ -255,6 +259,9 @@ impl NodeMap {
             }
             Failure::LinkLoss { until, loss } => {
                 vec![(time, node, Input::LinkLoss { port, until, loss })]
+            }
+            Failure::SwitchLoss { until, loss } => {
+                vec![(time, node, Input::SwitchLoss { port, until, loss })]
             }
             Failure::LinkDown { until, packets } => {
                 let outage = Outage::Disabled { until, packets };

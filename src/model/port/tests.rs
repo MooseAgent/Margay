@@ -360,7 +360,8 @@ enum Told {
     Send(Packet<u32>),
     Down(Outage),
     Cut(Time),
-    Loses(Time, PacketLoss),
+    LinkLoses(Time, PacketLoss),
+    SwitchLoses(Time, PacketLoss),
 }
 
 impl Port {
@@ -381,7 +382,8 @@ impl Port {
                 self.link_down(now, outage, far);
             }
             Told::Cut(until) => self.begin_cut(now, until),
-            Told::Loses(until, loss) => self.begin_loss(until, loss),
+            Told::LinkLoses(until, loss) => self.begin_link_loss(until, loss),
+            Told::SwitchLoses(until, loss) => self.begin_switch_loss(until, loss),
         }
     }
 }
@@ -703,14 +705,13 @@ fn a_port_recovers_from_faults() {
             let [at, until] = [word.at, word.until].map(Time::from_ps);
             let later = Time::from_ps(word.at + 2 * dice.below(30_000));
             let outage = Told::Down(word.outage());
-            match dice.below(3) {
+            let loss = LossModel::random(0.5).into();
+            match dice.below(4) {
                 0 => vec![(at, outage)],
                 1 if later < until => vec![(at, Told::Cut(until)), (later, outage)],
                 1 => vec![(at, Told::Cut(until))],
-                _ => {
-                    let loss = LossModel::random(0.5).into();
-                    vec![(at, Told::Loses(until, loss))]
-                }
+                2 => vec![(at, Told::SwitchLoses(until, loss))],
+                _ => vec![(at, Told::LinkLoses(until, loss))],
             }
         });
         let mut told: Vec<_> = packets.chain(words).collect();

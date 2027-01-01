@@ -299,16 +299,11 @@ impl Credits {
     pub(super) fn before<G: Copy>(&mut self, now: Time, at: u32, port: &mut Port<G>) -> Before {
         let idle = port.idle_for(now);
         port.owes(self.links[at as usize].sets.owed(now, idle));
-        let PortCounters {
-            packets,
-            bytes,
-            lost,
-            ..
-        } = port.counters();
+        let PortCounters { packets, bytes, .. } = port.counters();
         Before {
             packets,
             bytes,
-            lost,
+            lost: port.lost_on_link(),
             idle,
         }
     }
@@ -346,15 +341,10 @@ impl Credits {
         before: Before,
     ) {
         let class = port.last_class();
-        let PortCounters {
-            packets,
-            bytes,
-            lost,
-            ..
-        } = port.counters();
+        let PortCounters { packets, bytes, .. } = port.counters();
         let link = &mut self.links[at as usize];
         // the new packet, or the one before if the cable is cut
-        if lost > before.lost && self.costs.cbfc.is_lossless(class) {
+        if port.lost_on_link() > before.lost && self.costs.cbfc.is_lossless(class) {
             link.resynchronize(now, &self.costs.cbfc);
             self.cc_update = self.cc_update.min(link.cc_update);
         }

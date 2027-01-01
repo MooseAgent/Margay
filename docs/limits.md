@@ -35,6 +35,8 @@ This page lists what margay leaves out, within each section by how much we expec
 - A cut hits packets at the port that sends them. A packet whose last bit has left arrives, wherever on the way the cable is cut.
 - With cut-through, a packet is out of danger once its head has reached the next switch. If the cable is cut after that, a real switch passes on a truncated packet, which the receiver discards.
 - Random loss hits packets with equal probability, whatever their length. Bit errors hit long packets more often.
+- A failure loses whole packets, or makes a cable slower. Faults that delay packets, change them or send them to the wrong port are not modeled.
+- A cable works in both directions from the moment of its repair. What links take to train is part of the time that it is given to be down.
 - A packet costs its bytes plus 8 of preamble and 12 of inter-frame gap. Forward error correction and the alignment of packets to 8 bytes are not modeled.
 
 ## Optical circuits

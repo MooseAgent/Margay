@@ -122,6 +122,13 @@ pub enum Input<A, S = Infallible> {
         until: Time,
         loss: PacketLoss,
     },
+    /// until `until` a switch loses packets on their way to the queues of `port`, and nobody is
+    /// told
+    SwitchLoss {
+        port: u32,
+        until: Time,
+        loss: PacketLoss,
+    },
     /// the link is down for `port` of a switch or a host
     LinkDown { port: u32, outage: Outage },
     /// the cable at `port` goes on at `speed`, both ways
@@ -289,7 +296,9 @@ where
             (Device::Switch(_), Input::CableCut { .. } | Input::LinkSpeed { .. }) => None,
             (
                 Device::Switch(switch),
-                Input::LinkDown { port, .. } | Input::LinkLoss { port, .. },
+                Input::LinkDown { port, .. }
+                | Input::LinkLoss { port, .. }
+                | Input::SwitchLoss { port, .. },
             ) => Some(switch.part(*port)),
             _ => Some(0),
         }
@@ -306,6 +315,7 @@ where
             | (Device::Switch(_), Input::Program(_))
             | (Device::Ocs(_), Input::Rotate) => true,
             (Device::Switch(switch), Input::Reroute(routes)) => switch.can_reroute(routes),
+            (Device::Switch(_), Input::SwitchLoss { port, .. }) => at(*port).is_some(),
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
                 ocs.has(*port) && peer.is_none_or(|peer| ocs.has(peer))
             }

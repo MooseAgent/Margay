@@ -260,8 +260,8 @@ pub struct PortCounters {
     pub dropped: u64,
     /// packets the link corrupted, which link layer retry sends again
     pub corrupted: u64,
-    /// packets put on the wire that did not get through: the link corrupted them for good, its
-    /// cable was cut, or a fault lost them
+    /// packets that got lost without being dropped: the link corrupted them for good, its cable was
+    /// cut, or the link or the switch has a fault
     pub lost: u64,
     /// pause frames that stopped a class of this port
     pub pauses: u64,
@@ -575,26 +575,49 @@ struct Faults {
     cut: Time,
     /// of the last packet that was on it as it was cut, the last bit
     hit: Time,
-    /// each until its time, with the packets that it matched
-    active: Vec<(Time, PacketLoss, u64)>,
+    /// of the link, and of the switch on the way to the port
+    link: Vec<Fault>,
+    switch: Vec<Fault>,
+    /// packets that the switch has lost
+    lost: u64,
     /// their own numbers: a fault changes nothing else that is drawn at the port
     random: Random,
 }
 
+#[derive(Clone)]
+struct Fault {
+    until: Time,
+    loss: PacketLoss,
+    /// packets that it could have hit
+    matched: u64,
+}
+
 impl Faults {
     /// why a packet is lost that goes on the wire at `now`, if it is
-    fn lose<G>(&mut self, now: Time, packet: &Fields<G>) -> Option<LossReason> {
-        let mut reason = (now < self.cut).then_some(LossReason::CableCut);
-        for (until, loss, matched) in &mut self.active {
-            if now < *until && loss.packets.matches(packet) {
-                *matched += 1;
-                if loss.model.corrupts(*matched, &mut self.random) {
-                    reason.get_or_insert(LossReason::Silent);
-                }
-            }
+    fn on_link<G>(&mut self, now: Time, packet: &Fields<G>) -> Option<LossReason> {
+        let is_lost = lose(&mut self.link, now, packet, &mut self.random);
+        match now < self.cut {
+            true => Some(LossReason::CableCut),
+            false => is_lost.then_some(LossReason::Silent),
         }
-        reason
     }
+}
+
+/// whether one of `faults` loses a packet at `now`. each counts it
+fn lose<G>(faults: &mut [Fault], now: Time, packet: &Fields<G>, random: &mut Random) -> bool {
+    let mut is_lost = false;
+    for Fault {
+        until,
+        loss,
+        matched,
+    } in faults
+    {
+        if now < *until && loss.packets.matches(packet) {
+            *matched += 1;
+            is_lost |= loss.model.corrupts(*matched, random);
+        }
+    }
+    is_lost
 }
 
 /// `Port::slow_path` is there
@@ -705,7 +728,7 @@ impl Transmitter {
         self.until = begins + sent;
         self.free_at = self.until + gap;
         let reason = match whole {
-            true => (self.faults.as_mut()).and_then(|faults| faults.lose(begins, packet)),
+            true => (self.faults.as_mut()).and_then(|faults| faults.on_link(begins, packet)),
             false => Some(LossReason::Corrupted),
         };
         // a packet that is lost takes its time on the wire all the same
@@ -948,6 +971,9 @@ impl<G: Copy> Port<G> {
             usize::from(class) < self.tx.profile.classes.len(),
             "a packet of a class the port has no queue for"
         );
+        if self.tx.profile.loses && self.is_lost_on_the_way(now, packet) {
+            return self.lose(now, LossReason::Silent, (packet, headers), out);
+        }
         if self.may_transmit(now, class, bytes) {
             (self.tx).transmit(now, class, (packet, headers), self.queued, out);
             return Admission::Accepted;
@@ -1452,8 +1478,29 @@ impl<G: Copy> Port<G> {
     }
 
     /// until `until` the link loses packets, and neither end is told
-    pub(super) fn begin_loss(&mut self, until: Time, loss: PacketLoss) {
-        self.fault().active.push((until, loss, 0));
+    pub(super) fn begin_link_loss(&mut self, until: Time, loss: PacketLoss) {
+        let matched = 0;
+        (self.fault().link).push(Fault {
+            until,
+            loss,
+            matched,
+        });
+    }
+
+    /// until `until` the switch loses packets on their way here
+    pub(super) fn begin_switch_loss(&mut self, until: Time, loss: PacketLoss) {
+        let matched = 0;
+        (self.fault().switch).push(Fault {
+            until,
+            loss,
+            matched,
+        });
+    }
+
+    #[cold]
+    fn is_lost_on_the_way(&mut self, now: Time, packet: &Fields<G>) -> bool {
+        let faults = self.tx.faults.as_mut();
+        faults.is_some_and(|faults| lose(&mut faults.switch, now, packet, &mut faults.random))
     }
 
     /// until `until` the cable is cut: what is on it is lost at the far end (`Cuts`), and what
@@ -1485,7 +1532,9 @@ impl<G: Copy> Port<G> {
                 profile: profile.clone(),
                 cut: Time::ZERO,
                 hit: Time::ZERO,
-                active: Vec::new(),
+                link: Vec::new(),
+                switch: Vec::new(),
+                lost: 0,
                 random: random.fork(),
             })
         });
@@ -1496,8 +1545,10 @@ impl<G: Copy> Port<G> {
     /// goes back to its fast paths once all outages and faults ended before `now`. whether they did
     pub(super) fn recover(&mut self, now: Time) -> bool {
         if let Some(faults) = &mut self.tx.faults {
-            faults.active.retain(|(until, ..)| now <= *until);
-            if !faults.active.is_empty() || now <= faults.cut {
+            for active in [&mut faults.link, &mut faults.switch] {
+                active.retain(|fault| now <= fault.until);
+            }
+            if !faults.link.is_empty() || !faults.switch.is_empty() || now <= faults.cut {
                 return false;
             }
             self.tx.profile = faults.profile.clone();
@@ -1640,6 +1691,12 @@ impl<G: Copy> Port<G> {
         self.holders() >> class & 1 != 0
     }
 
+    /// packets put on the wire that did not get through
+    #[inline(always)]
+    pub(super) fn lost_on_link(&self) -> u64 {
+        self.tx.lost
+    }
+
     pub fn counters(&self) -> PortCounters {
         let Transmitter {
             packets,
@@ -1650,6 +1707,7 @@ impl<G: Copy> Port<G> {
             corrupted,
             lost,
             pauses,
+            ref faults,
             ..
         } = self.tx;
         PortCounters {
@@ -1659,7 +1717,7 @@ impl<G: Copy> Port<G> {
             trimmed,
             dropped,
             corrupted,
-            lost,
+            lost: lost + faults.as_ref().map_or(0, |faults| faults.lost),
             pauses,
         }
     }
@@ -1723,7 +1781,10 @@ impl<G: Copy> Port<G> {
         (packet, headers): (&Fields<G>, Slot),
         out: &mut impl Wire<Shim = G>,
     ) -> Admission {
-        self.tx.dropped += 1;
+        match (reason, &mut self.tx.faults) {
+            (LossReason::Silent, Some(faults)) => faults.lost += 1,
+            _ => self.tx.dropped += 1,
+        }
         out.free(headers);
         out.lost(now, || {
             Loss::of(packet, reason, Some(self.tx.number.into()))

@@ -135,7 +135,7 @@ Hosts can run different applications. In a network of `Either<RingAllReduce, ()>
 `Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
 
 - The trace has a record for every completed flow, dropped or trimmed packet and window reduction, in order of time.
-- `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops and pauses.
+- `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops, losses and pauses.
 - `HostNode::unfinished_flows` counts flows that did not complete.
 - `Parallel::with_checksum` computes a checksum over all inputs and messages, to compare 2 runs. Timers and records are not part of it.
 
@@ -159,13 +159,30 @@ burst.run(end, &mut with)?;
 network.cable_down(at, (tor, 0), until)?;
 network.switch_down(at, spine, until)?;
 network.link_down(at, (host, 0), until, WhileDown::Hold)?;
+// ports take 1 ms to notice that their cable is cut
+network.detection_time(Duration::from_ms(1));
 // a cable that goes on at half its speed, as with half of its lanes
 network.cable_speed(at, (tor, 0), Speed::gbps(400))?;
-// 1 packet in 1,000 lost at random
-network.link_from((tor, 0))?.loss = LossModel::Bernoulli(u32::MAX / 1_000);
+// bit errors: a link corrupts 1 packet in 1,000
+network.link_from((tor, 0))?.loss = LossModel::random(0.001);
+// a gray failure: a spine loses 2% of its packets and reports nothing
+network.switch_loss(at, spine, until, LossModel::random(0.02))?;
+// a black hole: it loses all packets between half of the pairs of hosts of 2 racks
+let packets = Match { src: Some(tor), dst: Some(other), pairs: u32::MAX / 2, ..Match::ALL };
+network.switch_loss(at, spine, until, PacketLoss { packets, model: LossModel::ALL })?;
 ```
 
-A cut loses the packet that is on the cable, what waits at both ends, and what they are given to send before the repair. Ultra Ethernet and MRC stop using a path on their own. The switches keep their routes until you give them others. Here they all learn of the cable after 50 ms:
+What a failure does to packets and who is told of it are separate:
+
+| Failure | Packets | Who is told |
+| --- | --- | --- |
+| `cable_down`, `switch_down` | what is on the cable or goes on it is lost. What waits once the port notices is dropped, and so is what comes before the repair | hosts and switch programs at both ends, after `detection_time` |
+| `link_down` | held or dropped at the port | the host, or the program of the switch |
+| `link_loss`, `switch_loss` | those that match are lost, at random or every nth | nobody |
+| `cable_speed` | each takes longer | nobody |
+| `Link::loss` | corrupted, and sent again with `Link::retry` | nobody |
+
+Ultra Ethernet and MRC stop using a path on their own. The switches keep their routes until you give them others. Here they all learn of the cable after 50 ms:
 
 ```rust
 let without = LinkState::default().cable_down((tor, 0));
@@ -173,6 +190,18 @@ for routes in network.routes(&without)? {
     network.reroute(at + Duration::from_ms(50), routes.switch(), routes)?;
 }
 ```
+
+A run can also be given a failure as it goes on, or a copy of it. `NodeMap` has the same functions, which return inputs:
+
+```rust
+for (time, node, input) in map.cable_down(later, (tor, 0), until)? {
+    run.event(time, node, input)?;
+}
+```
+
+New routes go to such a run as `Input::Reroute`, if `Network::dynamic_routing` has said so before. Otherwise a switch refuses them, because a run may divide it into 2 parts that rely on its routes.
+
+The trace says of every lost packet why and at which port. `PortCounters` has the packets that a port dropped, and those that it sent and its link lost.
 
 ## Your own protocol
 

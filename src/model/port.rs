@@ -951,6 +951,41 @@ impl<G: Copy> Port<G> {
         &mut self,
         now: Time,
         class: u8,
+        packet: (&mut Fields<G>, Slot),
+        limit: impl Fn(u8, u64) -> u64,
+        out: &mut impl Wire<Shim = G>,
+    ) -> Admission {
+        match self.tx.slow & IMPAIRED {
+            0 => self.admit_whole(now, class, packet, limit, out),
+            _ => self.admit_impaired(now, class, packet, limit, out),
+        }
+    }
+
+    /// an outage or a fault: the switch may lose it on its way here
+    #[cold]
+    #[inline(never)]
+    fn admit_impaired(
+        &mut self,
+        now: Time,
+        class: u8,
+        (packet, headers): (&mut Fields<G>, Slot),
+        limit: impl Fn(u8, u64) -> u64,
+        out: &mut impl Wire<Shim = G>,
+    ) -> Admission {
+        self.recover(now);
+        if let Some(faults) = &mut self.tx.faults
+            && lose(&mut faults.switch, now, packet, &mut faults.random)
+        {
+            return self.lose(now, LossReason::Silent, (packet, headers), out);
+        }
+        self.admit_whole(now, class, (packet, headers), limit, out)
+    }
+
+    #[inline(always)]
+    fn admit_whole(
+        &mut self,
+        now: Time,
+        class: u8,
         (packet, headers): (&mut Fields<G>, Slot),
         limit: impl Fn(u8, u64) -> u64,
         out: &mut impl Wire<Shim = G>,
@@ -962,9 +997,6 @@ impl<G: Copy> Port<G> {
             usize::from(class) < self.tx.profile.classes.len(),
             "a packet of a class the port has no queue for"
         );
-        if self.tx.slow & IMPAIRED != 0 && self.is_lost_on_the_way(now, packet) {
-            return self.lose(now, LossReason::Silent, (packet, headers), out);
-        }
         if self.may_transmit(now, class, bytes) {
             (self.tx).transmit(now, class, (packet, headers), self.queued, out);
             return Admission::Accepted;
@@ -1486,13 +1518,6 @@ impl<G: Copy> Port<G> {
             loss,
             matched,
         });
-    }
-
-    #[cold]
-    fn is_lost_on_the_way(&mut self, now: Time, packet: &Fields<G>) -> bool {
-        self.recover(now);
-        let faults = self.tx.faults.as_mut();
-        faults.is_some_and(|faults| lose(&mut faults.switch, now, packet, &mut faults.random))
     }
 
     /// until `until` the cable is cut: what is on it is lost at the far end (`Cuts`), and what

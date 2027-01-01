@@ -15,10 +15,11 @@ Items are in order of work, without dates.
 
 ## Models
 
-1. Flows that an application cancels, and clocks that hosts and switches synchronize during the run.
-2. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
-3. CSIG's delay signal, and a sender that reacts to CSIG.
-4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+1. How a host chooses paths as a part that a study can replace, for TCP and Ultra Ethernet alike, with probes and with messages between the hosts of a rack. Hermes, SIGCOMM 2017, is the first to use it.
+2. Flows that an application cancels, and clocks that hosts and switches synchronize during the run.
+3. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
+4. CSIG's delay signal, and a sender that reacts to CSIG.
+5. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
 
 ## Performance
 
@@ -40,7 +41,7 @@ Items are in order of work, without dates.
 - NDP: 1% to 2% fewer retransmissions than htsim in a permutation at 10 Gb/s.
 - EQDS: 21% fewer retransmissions than htsim in a permutation whose first window is shorter than a BDP.
 - ABM: at 80% load the median FCT of flows from 1 MB is 5% to 11% shorter than in ns-3, on the same paths too.
-- CONGA: at 70% load flows up to 100 kB take 5% to 7% longer than in ns-3, with the same rules for load.
+- CONGA: at 70% load flows up to 100 kB take 3% to 7% longer than in ns-3, with the same rules for load.
 - Opera: at 10% load flows above 100 kB take 3% less on average than in opera-sim.
 - MRC collectives: at 1% loss the all-to-all is up to 4.6x faster than on the testbed over RoCEv2, and up to 1.7x over MRC.
 - reTCP: without resizing it gains 27 points at 16 packets, where the testbed gains few. With resizing CUBIC utilizes the circuit up to 18 points more than on the testbed, and Vegas and DCTCP 11 points less.

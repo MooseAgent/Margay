@@ -261,6 +261,9 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let port = &mut self.ports[to as usize];
         let registers = (&mut self.registers[..], &mut self.dequeued);
         let wire = &mut Hardware::<H, S>::egress_port(registers, (to, self.credited), out);
+        if port.is_lost_on_its_way(now, &packet, headers, wire) {
+            return Admission::Dropped;
+        }
         let (class, bytes) = (packet.class(), packet.bytes());
         // not of the class that a trimmed packet is queued in
         let within = |of| if of == class { threshold } else { u64::MAX };

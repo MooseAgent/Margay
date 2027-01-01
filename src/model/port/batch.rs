@@ -2,9 +2,7 @@
 //! packet stays where it came in, and goes to a queue only if it is still here when the visit
 //! ends
 
-use super::{
-    Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, SLOW_PATH, SlowPath, Transmitter,
-};
+use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, SCHEDULES, Transmitter};
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Place, Slot, SortedGroup, Time};
 use crate::model::Wire;
@@ -139,12 +137,9 @@ impl<G: Copy> Port<G> {
     /// the same, but classes take turns
     #[inline(always)]
     pub(in crate::model) fn takes_turns(&self) -> bool {
-        let turns = |slow_path: &SlowPath| {
-            slow_path.down.is_none() && slow_path.scheduler.is_some() && !slow_path.has_shapers()
-        };
         self.tx.profile.is_plain
-            && self.tx.slow == SLOW_PATH
-            && self.slow_path.as_deref().is_some_and(turns)
+            && self.tx.slow == SCHEDULES
+            && (self.slow_path.as_ref()).is_some_and(|slow_path| !slow_path.has_shapers())
     }
 
     /// does what `admit` and `tx_done` do, for `arrivals` from number `next` on and up to `until`.

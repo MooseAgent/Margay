@@ -23,6 +23,29 @@ impl<H, S: Program<H>> Switch<H, S> {
         inbox: &mut InboxOf<H, S, I>,
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
+        let until = inbox.until();
+        inbox.sort();
+        let hardware = &self.data_plane.hardware;
+        let departures = &mut self.parts[inbox.part() as usize].departures;
+        departures.begin(until, |port| hardware.ports[port as usize].due());
+        while self.run_to_input(inbox, out) {
+            self.take_input(inbox, out);
+        }
+        let credits = self.data_plane.hardware.tell(until, out);
+        let hardware = &self.data_plane.hardware;
+        let departures = &mut self.parts[inbox.part() as usize].departures;
+        let next = departures.end(|port| hardware.ports[port as usize].due());
+        next.min(credits).min(self.timers.next())
+    }
+
+    /// all before the next input, and whether there is one. inputs are rare, and the loop is faster
+    /// without what they do
+    #[inline(never)]
+    fn run_to_input<I, R, A>(
+        &mut self,
+        inbox: &mut InboxOf<H, S, I>,
+        out: &mut OutboxOf<H, S, R, A>,
+    ) -> bool {
         let Switch {
             data_plane,
             timers,
@@ -34,9 +57,6 @@ impl<H, S: Program<H>> Switch<H, S> {
             cuts,
         } = &mut parts[inbox.part() as usize];
         let until = inbox.until();
-        inbox.sort();
-        let hardware = &data_plane.hardware;
-        departures.begin(until, |port| hardware.ports[port as usize].due());
         while !out.has_violation() {
             let (input, message) = (inbox.next_input(), inbox.next_message());
             let (departure, timer) = (departures.next(), timers.next());
@@ -54,42 +74,10 @@ impl<H, S: Program<H>> Switch<H, S> {
             if now > until {
                 break;
             }
-            let ports = &data_plane.hardware.ports;
-            // in a switch of two parts one sends at a port, and the other hears what comes in there
-            let is_whole = others.is_none();
-            let sends = |port| others.as_ref().is_none_or(|others| !others.contains(port));
             if now == input {
-                let run = &mut InOrder {
-                    effects: Effects::new(now, timers, out),
-                    departures,
-                };
-                match inbox.input() {
-                    Some((_, Input::Program(input))) => data_plane.input(now, input, run),
-                    Some((_, Input::Reroute(routes))) => data_plane.hardware.routes = routes,
-                    Some((_, Input::CableCut { port, until })) => {
-                        if is_whole || !sends(port) {
-                            cuts.begin(now, &ports[port as usize], port, until);
-                        }
-                        if sends(port) {
-                            data_plane.hardware.begin_cut(now, port, until);
-                        }
-                    }
-                    Some((_, Input::LinkLoss { port, until, loss })) => {
-                        data_plane.hardware.begin_link_loss(port, until, loss);
-                    }
-                    Some((_, Input::SwitchLoss { port, until, loss })) => {
-                        let at = &mut data_plane.hardware.ports[port as usize];
-                        at.begin_switch_loss(until, loss);
-                    }
-                    Some((_, Input::LinkDown { port, outage })) => {
-                        data_plane.link_down(now, port, outage, run);
-                    }
-                    Some((_, Input::LinkSpeed { port, speed })) if sends(port) => {
-                        data_plane.hardware.ports[port as usize].set_speed(now, speed, run);
-                    }
-                    _ => {}
-                }
-            } else if now == message {
+                return true;
+            }
+            if now == message {
                 let Some(delivery) = inbox.message() else {
                     continue;
                 };
@@ -108,8 +96,10 @@ impl<H, S: Program<H>> Switch<H, S> {
                     && cuts.hit(now, at, port, packet.bytes())
                 {
                     out.bodies.take(headers);
-                    let loss = || Loss::of(packet, LossReason::CableCut, Some(port));
-                    out.record(now, 0, || Record::Loss(loss()));
+                    // a copy for it, so that no other packet has to be in memory
+                    let packet = *packet;
+                    let loss = move || Loss::of(&packet, LossReason::CableCut, Some(port));
+                    out.record(now, 0, move || Record::Loss(loss()));
                     continue;
                 }
                 if let Some(others) = others
@@ -142,10 +132,58 @@ impl<H, S: Program<H>> Switch<H, S> {
                 }
             }
         }
-        let credits = data_plane.hardware.tell(until, out);
-        let hardware = &data_plane.hardware;
-        let next = departures.end(|port| hardware.ports[port as usize].due());
-        next.min(credits).min(timers.next())
+        false
+    }
+
+    /// in a switch of two parts one sends at a port, and the other hears what comes in there
+    #[inline(never)]
+    fn take_input<I, R, A>(
+        &mut self,
+        inbox: &mut InboxOf<H, S, I>,
+        out: &mut OutboxOf<H, S, R, A>,
+    ) {
+        let Switch {
+            data_plane,
+            timers,
+            parts,
+        } = self;
+        let Part {
+            departures,
+            others,
+            cuts,
+        } = &mut parts[inbox.part() as usize];
+        let Some((now, input)) = inbox.input() else {
+            return;
+        };
+        let run = &mut InOrder {
+            effects: Effects::new(now, timers, out),
+            departures,
+        };
+        let sends = |port| others.as_ref().is_none_or(|others| !others.contains(port));
+        match input {
+            Input::Program(input) => data_plane.input(now, input, run),
+            Input::Reroute(routes) => data_plane.hardware.routes = routes,
+            Input::CableCut { port, until } => {
+                if others.is_none() || !sends(port) {
+                    let at = &data_plane.hardware.ports[port as usize];
+                    cuts.begin(now, at, port, until);
+                }
+                if sends(port) {
+                    data_plane.hardware.begin_cut(now, port, until);
+                }
+            }
+            Input::LinkLoss { port, until, loss } => {
+                data_plane.hardware.begin_link_loss(port, until, loss);
+            }
+            Input::SwitchLoss { port, until, loss } => {
+                data_plane.hardware.ports[port as usize].begin_switch_loss(until, loss);
+            }
+            Input::LinkDown { port, outage } => data_plane.link_down(now, port, outage, run),
+            Input::LinkSpeed { port, speed } if sends(port) => {
+                data_plane.hardware.ports[port as usize].set_speed(now, speed, run);
+            }
+            _ => {}
+        }
     }
 }
 

@@ -3,6 +3,7 @@ Changes for ns3-load-balance at commit 41a13506, which is under the GPL, version
 conga-simulation-large.cc: prints the slow links, and for each flow when it starts and how long until its receiver has all of it. The flow and link monitors, which take most of the time, run only with MONITOR in the environment. std::make_pair<int, int> of variables does not compile today. With --draws=N, N > 0, the same flows run with other random numbers: for ties, drops and the paths of ECMP.
 tcp-socket-base.cc: the flow ID, which ECMP hashes, depends on N.
 ipv4-conga-routing.cc: AgingEvent erased entries of a map while it went through the map, and RouteInput read the entry of a leaf that was not there. With the C++ library of GCC 13 the first ends the program.
+ipv4-tlb.cc, ipv4-tlb-probing.cc: PathAging and DoDispose did the same, and the first ends the program too.
 
 diff --git a/examples/load-balance/conga-simulation-large.cc b/examples/load-balance/conga-simulation-large.cc
 index ff1ea20..3ca4187 100644
@@ -200,3 +201,40 @@ index 5a3e98b..33c0831 100644
  
    return Hash32 (hash_string.str ());
  }
+diff --git a/src/tlb-probing/model/ipv4-tlb-probing.cc b/src/tlb-probing/model/ipv4-tlb-probing.cc
+index 0def27c..2035ca6 100644
+--- a/src/tlb-probing/model/ipv4-tlb-probing.cc
++++ b/src/tlb-probing/model/ipv4-tlb-probing.cc
+@@ -92,8 +92,8 @@ Ipv4TLBProbing::DoDispose ()
+     for ( ; itr != m_probingTimeoutMap.end (); ++itr)
+     {
+         (itr->second).Cancel ();
+-        m_probingTimeoutMap.erase (itr);
+     }
++    m_probingTimeoutMap.clear ();
+ }
+ 
+ void
+diff --git a/src/tlb/model/ipv4-tlb.cc b/src/tlb/model/ipv4-tlb.cc
+index 28a3f3b..0c77b29 100644
+--- a/src/tlb/model/ipv4-tlb.cc
++++ b/src/tlb/model/ipv4-tlb.cc
+@@ -1440,12 +1440,16 @@ Ipv4TLB::PathAging (void)
+     }
+ 
+     std::map<uint32_t, TLBFlowInfo>::iterator itr2 = m_flowInfo.begin ();
+-    for ( ; itr2 != m_flowInfo.end (); ++itr2)
++    while (itr2 != m_flowInfo.end ())
+     {
+         if (Simulator::Now () - (itr2->second).liveTime >= m_flowDieTime)
+         {
+             Ipv4TLB::RemoveFlowFromPath ((itr2->second).flowId, (itr2->second).destTor, (itr2->second).path);
+-            m_flowInfo.erase (itr2);
++            itr2 = m_flowInfo.erase (itr2);
++        }
++        else
++        {
++            ++itr2;
+         }
+ 
+         /*

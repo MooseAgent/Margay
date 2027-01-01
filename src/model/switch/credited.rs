@@ -168,6 +168,9 @@ impl<H, S: Program<H>, R, A> CreditedRun<'_, H, S, R, A> {
                 let mut packet = *packet;
                 let (class, bytes) = (packet.class(), packet.bytes());
                 self.credits.arrives(from, class, bytes);
+                if (self.at).is_lost_on_its_way(now, &packet, headers, &mut self.wire) {
+                    return self.credits.passes(now);
+                }
                 let before = self.at.queue_length();
                 let sent = (&mut packet, headers);
                 let own = (self.credits).before_packet(now, port, self.at, sent.0);

@@ -1720,6 +1720,8 @@ impl<P: PathSelection> Transport for Uet<P> {
         self.wake(peer, nic);
     }
 
+    // large, and what it calls is inline in it, but not once it is itself inline in a visit
+    #[inline(never)]
     fn receive<N: Nic<Uet<P>>>(
         &mut self,
         port: u32,

@@ -133,18 +133,15 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
         self.out.free(packet.headers);
     }
 
-    // with `move` only these have the packet in memory, and not what calls them
-    #[inline(always)]
     fn unroutable(&mut self, packet: Descriptor<S::Shim>) {
         self.out.free(packet.headers);
-        let loss = move || Loss::of(&packet, LossReason::Unroutable, None);
+        let loss = || Loss::of(&packet, LossReason::Unroutable, None);
         self.out.lost(self.now, loss);
     }
 
-    #[inline(always)]
     fn drop(&mut self, packet: Descriptor<S::Shim>) {
         self.out.free(packet.headers);
-        let loss = move || Loss::of(&packet, LossReason::Program, None);
+        let loss = || Loss::of(&packet, LossReason::Program, None);
         self.out.lost(self.now, loss);
     }
 

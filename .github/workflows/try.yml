@@ -1,0 +1,40 @@
+# experiments, on this branch alone: instructions of each version as a share of the one before
+name: try
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  step:
+    name: ${{ matrix.step }}
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        step:
+          - 9356da7f76713eee4a8fd7e2f96ee0f1f64c4c65 a906bab1fb6c355e6cad4c8a973c8d4848567fa8
+          - a906bab1fb6c355e6cad4c8a973c8d4848567fa8 fb8a5b47e15c32787928fab563fa846e8ced159f
+          - fb8a5b47e15c32787928fab563fa846e8ced159f ad92c210c4dbdb89187e9baaf56d9fef9f5c6ad8
+          - ad92c210c4dbdb89187e9baaf56d9fef9f5c6ad8 ef67bcd85d4d0810c99d12ee4b112a0a2e316278
+          - ef67bcd85d4d0810c99d12ee4b112a0a2e316278 3a94547692949e6e4cb0dbc2191aebdc1b82cc66
+          - 3a94547692949e6e4cb0dbc2191aebdc1b82cc66 255a815e9f1bfd1c57c23adfc7d212bf0484df93
+          - 255a815e9f1bfd1c57c23adfc7d212bf0484df93 f131bf32e944a5bc4ced83422be22ad1b3b59cb2
+          - f131bf32e944a5bc4ced83422be22ad1b3b59cb2 0fb4d1983609f3474de907cab854da52bba27ee8
+          - 0fb4d1983609f3474de907cab854da52bba27ee8 b089850936371e310703c7db35a399eb9342dfa3
+          - b089850936371e310703c7db35a399eb9342dfa3 fa4d7d9592e591b8894507142e97025fe797101e
+          - fa4d7d9592e591b8894507142e97025fe797101e HEAD
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: (sudo apt-get update -q && sudo apt-get install -y -q valgrind) >/dev/null
+      - run: benches/compare.py ${{ matrix.step }} forwarding forwarding-2048 ultra-ethernet | sed 's/^/@/'

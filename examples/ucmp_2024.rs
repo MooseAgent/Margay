@@ -20,7 +20,7 @@ use margay::model::presets::ucmp_2024::{
     TCP_DCTCP, TORS,
 };
 use margay::model::program::scheduled::ScheduledRouting;
-use margay::model::program::ucmp::{Config, Counts, Paths, Ucmp};
+use margay::model::program::ucmp::{Config, Counters, Paths, Ucmp};
 use margay::model::rotor_lb::{self, Direct, RotorLb};
 use margay::model::tcp::{self, Tcp};
 use margay::model::workload::{Arrival, poisson};
@@ -169,7 +169,7 @@ fn main() -> Result<(), Fail> {
             let schedule = network.routing_schedule(preset::OPERA_GUARD)?;
             network.program(ScheduledRouting(Arc::new(schedule)));
             let ended = |done: ndp::Completion| Some(done.flow);
-            run(network, &setup, ndp.header, ended, |_| Counts::default())
+            run(network, &setup, ndp.header, ended, |_| Counters::default())
         }
         ("vlb", "ndp") => {
             let mut network = Network::with_program(seed, Direct::default());
@@ -181,7 +181,7 @@ fn main() -> Result<(), Fail> {
             network.program(Direct(circuits));
             let ended = |done: rotor_lb::Completion| Some(done.flow);
             let header = preset::ROTOR_LB.header;
-            run(network, &setup, header, ended, |_| Counts::default())
+            run(network, &setup, header, ended, |_| Counters::default())
         }
         _ => Err(format!("scheme={scheme} transport={transport}: not a pair of these").into()),
     }
@@ -220,7 +220,7 @@ where
     };
     config.paths = Arc::new(paths.ok_or("rotor switches that turn apart")?);
     network.program(Ucmp::new(config));
-    run(network, setup, header, ended, |program| program.counts())
+    run(network, setup, header, ended, |program| program.counters())
 }
 
 /// `ended`: the flow whose end a record tells
@@ -229,7 +229,7 @@ fn run<T, S>(
     setup: &Setup,
     header: u32,
     ended: impl Fn(T::Record) -> Option<u32>,
-    counts: impl Fn(&S) -> Counts,
+    counters: impl Fn(&S) -> Counters,
 ) -> Result<(), Fail>
 where
     T: Transport,
@@ -283,14 +283,14 @@ where
             own[(own.len() * 99).div_ceil(100) - 1],
         );
     }
-    let (mut between, mut all) = (0, Counts::default());
+    let (mut between, mut all) = (0, Counters::default());
     for tor in &nodes.switches {
         let tor = run.node(*tor).switch().ok_or("a ToR")?;
         for port in tor.ports().iter().filter(|port| !port.faces_host()) {
             let sent = port.counters();
             between += sent.bytes - u64::from(header) * sent.packets;
         }
-        let own = counts(tor.program());
+        let own = counters(tor.program());
         all.routed += own.routed;
         all.diverted += own.diverted;
         all.rerouted += own.rerouted;

@@ -27,23 +27,23 @@ pub const HEADER: u32 = 18 + 20 + 8 + 9;
 /// an ACK or a notification: the shortest frame of Ethernet
 pub const ACK_SIZE: u32 = 64;
 
-/// at a host whose link has `speed`, with packets of `packet` bytes. a flow begins with a BDP
-pub fn bolt(speed: Speed, base_rtt: Duration, packet: u32) -> roce::bolt::Config {
+/// at a host whose link has `speed`, with full packets of `mtu` bytes. a flow begins with a BDP
+pub fn bolt(speed: Speed, base_rtt: Duration, mtu: u32) -> roce::bolt::Config {
     let line_rate = Rate::of(speed);
     roce::bolt::Config {
         line_rate,
         base_rtt,
-        packet,
-        mss: packet - HEADER,
-        initial_window: line_rate.bytes(base_rtt).div_ceil(packet.into()) as u32,
+        mtu,
+        mss: mtu - HEADER,
+        initial_window: line_rate.bytes(base_rtt).div_ceil(mtu.into()) as u32,
     }
 }
 
 /// at a switch. notifications go in class 0
-pub const fn switch(packet: u32) -> program::bolt::Config {
+pub const fn switch(mtu: u32) -> program::bolt::Config {
     program::bolt::Config {
-        threshold: packet as u64,
-        mtu: packet,
+        threshold: mtu as u64,
+        mtu,
         notification: (ACK_SIZE, 0),
         proactive_ramp_up: true,
         supply_matching: true,

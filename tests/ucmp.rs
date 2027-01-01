@@ -296,7 +296,7 @@ fn a_circuit_takes_what_fits_its_slot() {
         "{trace:?}"
     );
     let tor = run.node(nodes.switches[0]).switch().unwrap();
-    let counts = tor.program().counts();
+    let counts = tor.program().counters();
     assert_eq!((counts.routed, counts.diverted), (packets, 20));
 }
 

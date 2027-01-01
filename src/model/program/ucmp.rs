@@ -343,7 +343,7 @@ pub struct Route {
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[non_exhaustive]
-pub struct Counts {
+pub struct Counters {
     /// packets that came from a host for another ToR
     pub routed: u64,
     /// those of them that found no room on the path of the least cost
@@ -374,7 +374,7 @@ pub struct Ucmp<F> {
     /// the last whose packets have gone to the ports
     slot: u32,
     armed: bool,
-    counts: Counts,
+    counters: Counters,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -392,12 +392,12 @@ impl<F> Ucmp<F> {
             waiting: 0,
             slot: 0,
             armed: false,
-            counts: Counts::default(),
+            counters: Counters::default(),
         }
     }
 
-    pub fn counts(&self) -> Counts {
-        self.counts
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 }
 
@@ -627,8 +627,8 @@ impl<H, F: Fn(&H) -> u64 + Clone + Send> Program<H> for Ucmp<F> {
         }
         self.open(asic);
         let Some(route) = &mut packet.shim else {
-            self.counts.routed += 1;
-            self.counts.diverted += u64::from(!self.route(packet, asic));
+            self.counters.routed += 1;
+            self.counters.diverted += u64::from(!self.route(packet, asic));
             return;
         };
         route.made += 1;
@@ -638,7 +638,7 @@ impl<H, F: Fn(&H) -> u64 + Clone + Send> Program<H> for Ucmp<F> {
         if self.has_room(hop, &packet, asic) == Some(true) {
             return self.leave(hop, packet, asic);
         }
-        self.counts.rerouted += 1;
+        self.counters.rerouted += 1;
         self.route(packet, asic);
     }
 

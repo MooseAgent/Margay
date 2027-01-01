@@ -136,7 +136,7 @@ fn run(case: Case) -> Result<(), Box<dyn Error>> {
             let device = run.node(nodes.hosts[sender as usize]);
             let transport = device.host().ok_or("not a host")?.transport();
             for id in 0..case.flows {
-                let rtts = transport.control(id).ok_or("no such flow")?.rtts;
+                let rtts = transport.congestion(id).ok_or("no such flow")?.rtts;
                 flows.push((transport.snd_una(id).ok_or("no such flow")?, rtts));
             }
         }

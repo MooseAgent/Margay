@@ -116,7 +116,7 @@ fn run(switch: switch::Config, link: Link, packets: u32, probes: Vec<Probe>) -> 
     let mut run: Both<Device<Roce<Probe>, (), switch::Bolt>> = Both::with_checksum(inputs);
     let mut now = Time::ZERO;
     let seen = |run: &Both<Device<Roce<Probe>, (), switch::Bolt>>| -> Option<Vec<Probe>> {
-        let of = |node| run.node(node).host()?.transport().control(0).cloned();
+        let of = |node| run.node(node).host()?.transport().congestion(0).cloned();
         nodes.hosts[1..].iter().map(|node| of(*node)).collect()
     };
     loop {
@@ -208,7 +208,7 @@ fn a_flow_drains_its_share_of_the_queue() {
     let mut bolt = Bolt::new(bolt::Config {
         line_rate: Rate::gbps(100),
         base_rtt,
-        packet: 1_500,
+        mtu: 1_500,
         mss: 1_250,
         // 50 Gb/s of payload
         initial_window: 40,
@@ -252,7 +252,7 @@ fn a_flow_says_where_it_is() {
     let mut bolt = Bolt::new(bolt::Config {
         line_rate: Rate::gbps(100),
         base_rtt: Duration::from_us(5),
-        packet: 1_500,
+        mtu: 1_500,
         mss: 1_000,
         initial_window: 3,
     });

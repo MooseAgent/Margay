@@ -15,7 +15,7 @@ pub struct Config {
     pub line_rate: Rate,
     /// payload of a full packet, and all of its bytes
     pub mss: u32,
-    pub packet: u32,
+    pub mtu: u32,
     pub initial_window: f64,
     /// ai: packets an RTT
     pub additive_increase: f64,
@@ -151,7 +151,7 @@ impl CongestionControl for Swift {
         match self.srtt {
             Some(srtt) if self.cwnd < 1.0 => {
                 let gap = srtt.as_ps() as f64 / self.cwnd;
-                Rate::per(self.config.packet.into(), Duration::from_ps(gap as u64))
+                Rate::per(self.config.mtu.into(), Duration::from_ps(gap as u64))
             }
             _ => self.config.line_rate,
         }

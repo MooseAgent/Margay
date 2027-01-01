@@ -56,7 +56,7 @@ pub const fn bdp(speed: Speed, base_rtt: Duration) -> u64 {
 /// `trimming`: switches trim, so the target delay is lower and quick adapt waits for a
 /// loss. what the standard leaves open is uet-htsim's
 pub const fn nscc(speed: Speed, base_rtt: Duration, mtu: u32, trimming: bool) -> nscc::Config {
-    let (mtu, bdp) = (mtu as u64, bdp(speed, base_rtt));
+    let (packet, bdp) = (mtu as u64, bdp(speed, base_rtt));
     let target_qdelay = match trimming {
         true => Duration::from_ps(base_rtt.as_ps() * 3 / 4),
         false => base_rtt,
@@ -73,13 +73,13 @@ pub const fn nscc(speed: Speed, base_rtt: Duration, mtu: u32, trimming: bool) ->
         },
         gamma: GAMMA,
         max_md_jump: MAX_MD_JUMP,
-        fi: 5 * mtu * bdp / BASE_BDP,
+        fi: 5 * packet * bdp / BASE_BDP,
         fi_scale: (250_000 * bdp / BASE_BDP) as u32,
-        eta: 15 * mtu * bdp / (100 * BASE_BDP),
+        eta: 15 * packet * bdp / (100 * BASE_BDP),
         // 4 scaling_a scaling_b MTU / target_qdelay, per second: scaling_b is the target
         // over 12 µs, so the target cancels
-        alpha: 4 * mtu * bdp * 1_000_000 / (12 * BASE_BDP),
-        adjust_bytes: 8 * mtu,
+        alpha: 4 * packet * bdp * 1_000_000 / (12 * BASE_BDP),
+        adjust_bytes: 8 * packet,
         adjust_period: base_rtt,
         qa_gate: QA_GATE,
         quick_adapt: true,

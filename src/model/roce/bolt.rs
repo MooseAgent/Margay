@@ -16,7 +16,7 @@ pub struct Config {
     pub line_rate: Rate,
     pub base_rtt: Duration,
     /// bytes of a full packet, and those of its payload, the unit of the window
-    pub packet: u32,
+    pub mtu: u32,
     pub mss: u32,
     /// in packets
     pub initial_window: u32,
@@ -107,7 +107,7 @@ impl CongestionControl for Bolt {
     }
 
     fn rate(&mut self, _: Time) -> Rate {
-        let bytes = u64::from(self.window) * u64::from(self.config.packet);
+        let bytes = u64::from(self.window) * u64::from(self.config.mtu);
         Rate::per(bytes, self.config.base_rtt).min(self.config.line_rate)
     }
 

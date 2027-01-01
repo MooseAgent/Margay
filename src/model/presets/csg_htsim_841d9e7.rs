@@ -106,7 +106,7 @@ pub fn swift(line_rate: Rate) -> roce::swift::Config {
     roce::swift::Config {
         line_rate,
         mss: SWIFT.mss,
-        packet: SWIFT.mss,
+        mtu: SWIFT.mss,
         initial_window: 15.0,
         additive_increase: 1.0,
         decrease_factor: 0.8,

@@ -16,7 +16,7 @@ const PPM: u128 = 1_000_000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Config {
     /// nominal size of a full packet, in bytes
-    pub mtu: u64,
+    pub mtu: u32,
     /// config_base_rtt: the RTT of a full packet on the longest path with nothing queued
     pub base_rtt: Duration,
     /// of the sender's link: the window's bound follows the base RTT at this speed
@@ -133,7 +133,7 @@ struct State {
 
 impl State {
     fn new(config: &Config) -> State {
-        let max_wnd = config.max_wnd.max(config.mtu);
+        let max_wnd = config.max_wnd.max(config.mtu.into());
         State {
             has_begun: false,
             cwnd: max_wnd,
@@ -225,12 +225,12 @@ impl State {
         }
         self.trigger_qa = true;
         if !self.quick_adapt(config, now, in_flight, true, true, Duration::ZERO) {
-            self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu);
+            self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu.into());
         }
     }
 
     fn on_loss(&mut self, config: &Config, bytes: u64) {
-        self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu);
+        self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu.into());
         self.bytes_ignored += bytes;
     }
 
@@ -239,7 +239,7 @@ impl State {
             self.base_rtt = rtt;
             let max_wnd = config.speed.bytes(rtt * 3) / 2;
             // the standard has no floor here, and a window below a packet sends nothing
-            self.max_wnd = max_wnd.max(config.mtu);
+            self.max_wnd = max_wnd.max(config.mtu.into());
         }
     }
 
@@ -277,7 +277,7 @@ impl State {
                 && (self.trigger_qa || is_loss || delay > config.qa_threshold)
                 && self.achieved_bytes < self.max_wnd >> config.qa_gate
             {
-                self.cwnd = self.achieved_bytes.max(config.mtu);
+                self.cwnd = self.achieved_bytes.max(config.mtu.into());
                 self.bytes_to_ignore = in_flight;
                 self.bytes_ignored = 0;
                 self.trigger_qa = false;
@@ -332,7 +332,7 @@ impl State {
             let over =
                 u128::from(config.gamma) * u128::from(average - target) / u128::from(average);
             let keep = (PPM - over.min(PPM)).max(u128::from(config.max_md_jump));
-            self.cwnd = ((u128::from(self.cwnd) * keep / PPM) as u64).max(config.mtu);
+            self.cwnd = ((u128::from(self.cwnd) * keep / PPM) as u64).max(config.mtu.into());
             self.last_dec_time = now;
         }
     }

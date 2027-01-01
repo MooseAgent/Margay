@@ -502,7 +502,7 @@ fn hpcc_settles_at_its_utilization_without_a_queue() {
             Time::ZERO + Duration::from_us(until),
         );
         let rates = [1, 2].map(|host| {
-            let mut control = ran.sender(host).control(0).unwrap().clone();
+            let mut control = ran.sender(host).congestion(0).unwrap().clone();
             control.rate(Time::MAX).0 as f64 / 1e9
         });
         (ran.receiver(), rates)
@@ -615,7 +615,7 @@ fn telemetry_of_two_paths_is_not_compared() {
 const SWIFT: swift::Config = swift::Config {
     line_rate: LINE,
     mss: 1_000,
-    packet: 1_048,
+    mtu: 1_048,
     initial_window: 10.0,
     additive_increase: 1.0,
     decrease_factor: 0.8,

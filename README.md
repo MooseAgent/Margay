@@ -18,7 +18,8 @@ The table lists what margay models.
 | Area | Included |
 | --- | --- |
 | Transports | Ultra Ethernet 1.1 (NSCC, RCCC), MRC, RoCEv2 (go-back-N, IRN; HPCC, DCQCN, TIMELY, DCTCP, PowerTCP, Swift, Bolt), NDP, EQDS, Homa, ExpressPass, pHost, Fastpass, dcPIM, pFabric, RotorLB, NegotiaToR, and any two of them at one host |
-| TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS, FlowBender, PLB, Protective ReRoute |
+| TCP | Reno, CUBIC, DCTCP, Vegas, BBRv1, BBRv3, SACK, RACK-TLP, pacing, MPTCP, TDTCP, PIAS |
+| Load balancing by hosts | packet spraying, FlowBender, PLB, Protective ReRoute, Hermes |
 | Switches | ECMP, WCMP, source routing, dimension order, packet spraying, routes that change during a run, cut-through, priorities, round robin, token buckets, ECN, trimming, shared buffers, PFC, credit-based flow control, link layer retry |
 | Switch programs | CONGA, LetFlow, DRILL, ConWeave, BFC, InfiniFlow, LinkGuardian, Bolt, CSIG, and with any of them ABM, the buffer model of SONiC, Reverie or in-band telemetry |
 | Optical circuit switches | rotor schedules, multi-hop paths in time (UCMP), demand-aware circuits, circuits between NICs, tunable lasers (AWGR), reconfiguration and lock time |

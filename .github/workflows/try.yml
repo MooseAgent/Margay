@@ -1,0 +1,28 @@
+# experiments, on this branch alone: instructions of several versions
+name: try
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  count:
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: git fetch -q origin main try
+      - run: try/count.sh before=33df2d0 split=b48e2be copies=9b02c53 split-unchecked=59b4b66 copies-unchecked=c98c9ce

@@ -4,6 +4,7 @@ pub mod app;
 mod both;
 mod buffer;
 mod cbfc;
+mod checks;
 mod clock;
 mod cuts;
 pub mod dcpim;

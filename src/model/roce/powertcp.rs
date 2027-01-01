@@ -5,6 +5,7 @@
 use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
+use crate::model::checks::{NOT_NEGATIVE, POSITIVE, SHARE, check_range, check_rates};
 use crate::model::program::telemetry::PathMetadata;
 
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +51,10 @@ pub struct PowerTcp {
 
 impl PowerTcp {
     pub fn new(config: Config) -> PowerTcp {
+        check_rates(config.min_rate, config.line_rate);
+        check_range("gain", config.gain, SHARE);
+        check_range("target_utilization", config.target_utilization, POSITIVE);
+        check_range("min_current", config.min_current, NOT_NEGATIVE);
         PowerTcp {
             config,
             rate: config.line_rate,

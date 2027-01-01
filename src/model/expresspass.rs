@@ -10,8 +10,9 @@
 //! above it
 
 use super::app::ReceivedFlow;
+use super::checks::{SHARE, check_control, check_range, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::random::Random;
 use super::rate::Rate;
@@ -234,6 +235,14 @@ impl ExpressPass {
     /// `random`: the stream this host draws the sizes of credits and their jitter from
     pub fn new(config: Config, random: Random) -> ExpressPass {
         check_sizes(config.mss, config.header);
+        check_control(config.control_size);
+        check_range("alpha", config.alpha, f64::MIN_POSITIVE..=1.0);
+        check_range("w_max", config.w_max, SHARE);
+        check_range("w_min", config.w_min, 0.0..=config.w_max);
+        check_range("w_init", config.w_init, config.w_min..=config.w_max);
+        check_range("w_step", config.w_step, SHARE);
+        check_range("target_loss", config.target_loss, SHARE);
+        check_range("jitter", config.jitter, SHARE);
         assert!(
             config.credit_size > config.credit_spread,
             "a credit has bytes"

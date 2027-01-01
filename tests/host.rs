@@ -387,6 +387,17 @@ fn a_flow_has_a_byte_at_least() {
     let _ = run.run(Time::MAX, &mut ());
 }
 
+/// without one it would leave in no time
+#[test]
+#[should_panic(expected = "a packet without payload has 1 to 65,535 bytes, and not 0")]
+fn an_ack_has_a_byte_at_least() {
+    let config = tcp::Config {
+        header: 0,
+        ..tcp::Config::new(Duration::from_ms(1))
+    };
+    Tcp::new(config, Algorithm::RENO);
+}
+
 /// ten segments, ten ACKs, and the tenth is lost. the flow has arrived, the sender does
 /// not know, and its RTO sends the last segment again: the receiver acknowledges it, and
 /// neither application hears twice

@@ -10,6 +10,7 @@
 //! sent again, as the switches of a rack hold every packet of a slot
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::ocs::CircuitSchedule;
@@ -258,6 +259,8 @@ impl Config {
 impl RotorLb {
     /// `circuits`: of the network it runs in, whose switches run `Direct`
     pub fn new(config: Config, circuits: Arc<CircuitSchedule>, random: Random) -> RotorLb {
+        check_sizes(config.mss, config.header);
+        check_control(config.header);
         RotorLb {
             config,
             circuits,

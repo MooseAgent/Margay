@@ -8,8 +8,9 @@
 //! in Homa the client of an RPC does
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::pieces::Pieces;
 use crate::kernel::{Duration, Time};
@@ -168,6 +169,7 @@ struct Receiving {
 impl Homa {
     pub fn new(config: Config) -> Homa {
         check_sizes(config.mss, config.header);
+        check_control(config.control_size);
         assert!(
             config.unscheduled > 0 && config.rtt_bytes > 0,
             "a message must begin without a grant"

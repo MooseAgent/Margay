@@ -798,9 +798,9 @@ fn queues_that_cannot_be_are_refused() {
         }),
         ..plain
     };
-    let trimming = |class| Queue {
+    let trimming = |bytes, class| Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            bytes,
             class,
             newest: false,
             last_hop: false,
@@ -815,7 +815,7 @@ fn queues_that_cannot_be_are_refused() {
     for right in [
         vec![data(0)],
         vec![marking(0, 0, always), plain],
-        vec![trimming(1), plain],
+        vec![trimming(1, 1), plain],
         vec![plain, takes_turns(1), takes_turns(9_000), plain],
     ] {
         assert_eq!(refused(&right), None, "{right:?}");
@@ -825,8 +825,12 @@ fn queues_that_cannot_be_are_refused() {
         (vec![], "a port has a queue at least"),
         (vec![plain; 33], "a port has 32 classes at most"),
         (
-            vec![plain, trimming(2)],
+            vec![plain, trimming(64, 2)],
             "trimmed packets need a queue of their class",
+        ),
+        (
+            vec![plain, trimming(0, 0)],
+            "a trimmed packet has a byte at least",
         ),
         (vec![marking(2, 1, always)], in_order),
         (vec![marking(1, 2, always + 1)], in_order),

@@ -7,6 +7,7 @@
 use super::congestion::{CongestionControl, Feedback, Progress};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
+use crate::model::checks::check_rates;
 use crate::model::port::Speed;
 use crate::model::program::telemetry::TelemetryHeader;
 
@@ -53,6 +54,11 @@ pub struct Bolt {
 
 impl Bolt {
     pub fn new(config: Config) -> Bolt {
+        check_rates(Rate(0), config.line_rate);
+        assert!(
+            config.mss > 0 && config.mtu > 0,
+            "a full packet has payload"
+        );
         assert!(config.initial_window > 0, "a flow must send at once");
         Bolt {
             config,

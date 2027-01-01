@@ -4,6 +4,7 @@
 use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
+use crate::model::checks::{SHARE, check_range, check_rates};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -39,6 +40,10 @@ pub struct Timely {
 
 impl Timely {
     pub fn new(config: Config) -> Timely {
+        check_rates(config.min_rate, config.line_rate);
+        check_range("gain", config.gain, SHARE);
+        check_range("decrease_factor", config.decrease_factor, SHARE);
+        assert!(config.t_low <= config.t_high, "t_low is above t_high");
         Timely {
             config,
             rate: config.line_rate,

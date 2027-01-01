@@ -8,8 +8,9 @@
 //! receiver
 
 use super::app::ReceivedFlow;
+use super::checks::check_sizes;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, port_of, ports_to, resolve};
+use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};

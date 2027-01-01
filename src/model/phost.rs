@@ -8,8 +8,9 @@
 //! happens then, and in its simulator nothing does
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
@@ -153,6 +154,7 @@ struct Receiving {
 impl Phost {
     pub fn new(config: Config) -> Phost {
         check_sizes(config.mss, config.header);
+        check_control(config.control_size);
         assert!(config.slot > Duration::ZERO, "tokens would not end");
         assert!(config.window > 0, "a flow would not get a token");
         Phost {

@@ -7,15 +7,18 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
+use margay::model::presets::{bolt_2023, csg_htsim_841d9e7, hpcc_2019};
 use margay::model::program::telemetry::{HopMetadata, PathMetadata, Telemetry, TelemetryHeader};
+use margay::model::roce::bolt::{self, Bolt};
 use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
-use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp};
+use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp, timely};
 use margay::model::roce::{CongestionControl, Feedback, FixedRate};
 use margay::model::{
     self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
     Xoff,
 };
 use std::num::NonZeroU64;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// 100 Gb/s, 1 us, no preamble and no gap
 const LINK: Link = Link::new(Speed::gbps(100), Duration::from_us(1));
@@ -757,4 +760,149 @@ fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
     let flow = (Duration::ZERO, u64::from(CONFIG.mss) << 32);
     let plain = (Queue::new(u64::MAX), None, [LossModel::None; 2]);
     run((CONFIG, FixedRate(LINE)), &[flow], plain, Time::ZERO);
+}
+
+/// shares that are no part of a whole, limits in the wrong order, no rate and no payload
+#[test]
+fn a_congestion_control_that_cannot_be_is_refused() {
+    fn refused<T>(make: impl FnOnce() -> T) -> bool {
+        catch_unwind(AssertUnwindSafe(|| drop(make()))).is_err()
+    }
+    let (none, more) = (Rate(0), Rate::gbps(200));
+    let (dcqcn, dctcp) = (hpcc_2019::dcqcn(LINE), hpcc_2019::dctcp(LINE, RTT));
+    let (timely, hpcc) = (hpcc_2019::timely(LINE), hpcc_2019::hpcc(LINE, RTT));
+    let (powertcp, swift) = (preset::powertcp(LINE), csg_htsim_841d9e7::swift(LINE));
+    let bolt = bolt_2023::bolt(bolt_2023::SPEED, RTT, 1_048);
+    for (line_rate, min_rate) in [(none, none), (LINE, more)] {
+        let config = dcqcn::Config {
+            line_rate,
+            min_rate,
+            ..dcqcn
+        };
+        assert!(refused(|| dcqcn::Dcqcn::new(config)));
+        let config = dctcp::Config {
+            line_rate,
+            min_rate,
+            ..dctcp
+        };
+        assert!(refused(|| dctcp::Dctcp::new(config)));
+        let config = timely::Config {
+            line_rate,
+            min_rate,
+            ..timely
+        };
+        assert!(refused(|| timely::Timely::new(config)));
+        let config = hpcc::Config {
+            line_rate,
+            min_rate,
+            ..hpcc
+        };
+        assert!(refused(|| hpcc::Hpcc::new(config)));
+        let config = powertcp::Config {
+            line_rate,
+            min_rate,
+            ..powertcp
+        };
+        assert!(refused(|| powertcp::PowerTcp::new(config)));
+    }
+    let line_rate = none;
+    assert!(refused(|| Swift::new(swift::Config { line_rate, ..swift })));
+    assert!(refused(|| Bolt::new(bolt::Config { line_rate, ..bolt })));
+    for gain in [-0.1, 1.1, f64::NAN] {
+        assert!(refused(|| dcqcn::Dcqcn::new(dcqcn::Config {
+            gain,
+            ..dcqcn
+        })));
+        assert!(refused(|| dctcp::Dctcp::new(dctcp::Config {
+            gain,
+            ..dctcp
+        })));
+        assert!(refused(|| timely::Timely::new(timely::Config {
+            gain,
+            ..timely
+        })));
+        assert!(refused(|| powertcp::PowerTcp::new(powertcp::Config {
+            gain,
+            ..powertcp
+        })));
+        let decrease_factor = gain;
+        let config = timely::Config {
+            decrease_factor,
+            ..timely
+        };
+        assert!(refused(|| timely::Timely::new(config)));
+        let max_decrease = gain;
+        assert!(refused(|| Swift::new(swift::Config {
+            max_decrease,
+            ..swift
+        })));
+    }
+    for none in [-0.1, f64::NAN, f64::INFINITY] {
+        let target_utilization = none;
+        let config = hpcc::Config {
+            target_utilization,
+            ..hpcc
+        };
+        assert!(refused(|| hpcc::Hpcc::new(config)));
+        let config = powertcp::Config {
+            target_utilization,
+            ..powertcp
+        };
+        assert!(refused(|| powertcp::PowerTcp::new(config)));
+        let min_current = none;
+        let config = powertcp::Config {
+            min_current,
+            ..powertcp
+        };
+        assert!(refused(|| powertcp::PowerTcp::new(config)));
+        for config in [
+            swift::Config {
+                initial_window: none,
+                ..swift
+            },
+            swift::Config {
+                additive_increase: none,
+                ..swift
+            },
+            swift::Config {
+                decrease_factor: none,
+                ..swift
+            },
+            swift::Config {
+                min_cwnd: none,
+                ..swift
+            },
+            swift::Config {
+                max_cwnd: none,
+                ..swift
+            },
+            swift::Config {
+                flow_scaling: swift.flow_scaling.map(|it| FlowScaling {
+                    min_cwnd: none,
+                    ..it
+                }),
+                ..swift
+            },
+        ] {
+            assert!(refused(|| Swift::new(config)), "{config:?}");
+        }
+    }
+    let t_low = timely.t_high + timely.t_high;
+    assert!(refused(|| timely::Timely::new(timely::Config {
+        t_low,
+        ..timely
+    })));
+    let max_cwnd = swift.min_cwnd / 2.0;
+    assert!(refused(|| Swift::new(swift::Config { max_cwnd, ..swift })));
+    assert!(refused(|| dctcp::Dctcp::new(dctcp::Config {
+        mss: 0,
+        ..dctcp
+    })));
+    assert!(refused(|| Swift::new(swift::Config { mss: 0, ..swift })));
+    assert!(refused(|| Bolt::new(bolt::Config { mss: 0, ..bolt })));
+    // and those of the presets are not
+    assert!(!refused(|| dcqcn::Dcqcn::new(dcqcn)) && !refused(|| dctcp::Dctcp::new(dctcp)));
+    assert!(!refused(|| timely::Timely::new(timely)) && !refused(|| hpcc::Hpcc::new(hpcc)));
+    assert!(!refused(|| powertcp::PowerTcp::new(powertcp)));
+    assert!(!refused(|| Swift::new(swift)) && !refused(|| Bolt::new(bolt)));
 }

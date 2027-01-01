@@ -4,6 +4,7 @@
 use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
+use crate::model::checks::{SHARE, check_range, check_rates};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -32,6 +33,9 @@ pub struct Dctcp {
 
 impl Dctcp {
     pub fn new(config: Config) -> Dctcp {
+        check_rates(config.min_rate, config.line_rate);
+        check_range("gain", config.gain, SHARE);
+        assert!(config.mss > 0, "a full packet has payload");
         Dctcp {
             config,
             rate: config.line_rate,

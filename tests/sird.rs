@@ -195,3 +195,10 @@ fn what_is_lost_is_asked_for_again() {
     assert!(fcts[..5].iter().max() > Some(&alone(2_600)), "{fcts:?}");
     assert_eq!(fcts[5], alone(2_000));
 }
+
+#[test]
+#[should_panic(expected = "gain is NaN, and has to be from 0e0 to 1e0")]
+fn the_gain_is_a_share() {
+    let gain = f64::NAN;
+    Sird::new(Config { gain, ..CONFIG });
+}

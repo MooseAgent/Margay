@@ -57,6 +57,64 @@ fn run(config: Config, queues: &[Queue], flows: &[(Time, u64)]) -> (Vec<Option<T
     (done, lost)
 }
 
+/// shares that are no part of a whole, and a factor beyond its limits
+#[test]
+fn shares_are_from_0_to_1() {
+    let (least, most) = (EXPRESSPASS.w_min, EXPRESSPASS.w_max);
+    let wrong: [fn(f64) -> Config; 6] = [
+        |alpha| Config {
+            alpha,
+            ..EXPRESSPASS
+        },
+        |w_min| Config {
+            w_min,
+            ..EXPRESSPASS
+        },
+        |w_init| Config {
+            w_init,
+            ..EXPRESSPASS
+        },
+        |w_max| Config {
+            w_max,
+            ..EXPRESSPASS
+        },
+        |w_step| Config {
+            w_step,
+            ..EXPRESSPASS
+        },
+        |target_loss| Config {
+            target_loss,
+            ..EXPRESSPASS
+        },
+    ];
+    let is_refused = |config| {
+        let make = || drop(ExpressPass::new(config, Random::new(1, 0, 0)));
+        std::panic::catch_unwind(make).is_err()
+    };
+    for value in [-0.1, 1.1, f64::NAN] {
+        for config in wrong.map(|with| with(value)) {
+            assert!(is_refused(config), "{config:?}");
+        }
+        assert!(is_refused(Config {
+            jitter: value,
+            ..EXPRESSPASS
+        }));
+    }
+    assert!(is_refused(Config {
+        w_init: least / 2.0,
+        ..EXPRESSPASS
+    }));
+    assert!(is_refused(Config {
+        w_init: most * 2.0,
+        ..EXPRESSPASS
+    }));
+    assert!(is_refused(Config {
+        alpha: 0.0,
+        ..EXPRESSPASS
+    }));
+    assert!(!is_refused(EXPRESSPASS));
+}
+
 /// credits at the rate of the link from the first on, all of one size and evenly spaced: a
 /// request, a credit, and then a packet every 84 + 1,538 bytes
 #[test]

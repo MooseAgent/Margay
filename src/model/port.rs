@@ -406,6 +406,10 @@ pub(super) fn check_queues(queues: &[Queue]) -> Result<(), &'static str> {
             "trimmed packets need a queue of their class",
         ),
         (
+            (queues.iter().filter_map(|queue| queue.trimming)).all(|trimming| trimming.bytes > 0),
+            "a trimmed packet has a byte at least",
+        ),
+        (
             (queues.iter())
                 .all(|queue| is_plain(queue) || queue.discipline == QueueDiscipline::Fifo),
             "a class that takes turns or has a shaper is first in, first out",
@@ -1259,9 +1263,19 @@ impl<G: Copy> Port<G> {
         } else {
             self.serve_slow(now, class, out);
         }
-        if self.has_next() {
-            self.arm(now, out);
+        if self.has_next() && !self.arm(now, out) {
+            self.took_no_time();
         }
+    }
+
+    /// what waits would wait for the end of a transmission that has no end of its own. a byte takes
+    /// less than 1 ps above 8 Tb/s, if the link has neither preamble nor gap
+    #[cold]
+    fn took_no_time(&self) -> ! {
+        panic!(
+            "port {} sends a packet of {} bytes in less than 1 ps",
+            self.tx.number, self.tx.on_wire
+        );
     }
 
     /// where a queue may mark, or is by rank

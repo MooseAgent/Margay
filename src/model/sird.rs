@@ -8,8 +8,9 @@
 //! messages to that receiver
 
 use super::app::ReceivedFlow;
+use super::checks::{SHARE, check_control, check_range, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::pieces::Pieces;
 use super::port::Speed;
@@ -276,6 +277,8 @@ struct Receiving {
 impl Sird {
     pub fn new(config: Config) -> Sird {
         check_sizes(config.mss, config.header);
+        check_control(config.control_size);
+        check_range("gain", config.gain, SHARE);
         let packet = config.cost(config.mss.into());
         assert!(
             packet <= config.bdp.min(config.credit),

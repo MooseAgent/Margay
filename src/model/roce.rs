@@ -15,8 +15,9 @@ pub mod timely;
 pub use congestion::{CongestionControl, Feedback, FixedRate, Progress};
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, port_of, resolve};
+use super::host::{Flow, Nic, Transport, port_of, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
@@ -243,6 +244,7 @@ pub enum Record {
 impl<C: CongestionControl> Roce<C> {
     pub fn new(config: Config, congestion: C) -> Roce<C> {
         check_sizes(config.mss, config.header);
+        check_control(config.ack_size);
         assert!(config.ack_every > 0);
         let classes = usize::from(config.class) + usize::from(config.classes);
         assert!(config.classes > 0 && classes <= CLASSES);

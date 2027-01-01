@@ -7,6 +7,7 @@
 use super::congestion::{CongestionControl, Feedback};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
+use crate::model::checks::{NOT_NEGATIVE, POSITIVE, SHARE, check_range, check_rates};
 use crate::model::program::telemetry::{HopMetadata, TelemetryHeader};
 
 /// windows are in packets. the paper gives no values
@@ -73,6 +74,23 @@ pub struct Swift {
 
 impl Swift {
     pub fn new(config: Config) -> Swift {
+        check_rates(Rate(0), config.line_rate);
+        assert!(
+            config.mss > 0 && config.mtu > 0,
+            "a full packet has payload"
+        );
+        check_range("initial_window", config.initial_window, POSITIVE);
+        check_range("additive_increase", config.additive_increase, NOT_NEGATIVE);
+        check_range("decrease_factor", config.decrease_factor, NOT_NEGATIVE);
+        check_range("max_decrease", config.max_decrease, SHARE);
+        let scaling = config.flow_scaling.map(|it| (it.min_cwnd, it.max_cwnd));
+        for (min, max) in [(config.min_cwnd, config.max_cwnd)]
+            .into_iter()
+            .chain(scaling)
+        {
+            check_range("min_cwnd", min, POSITIVE);
+            check_range("max_cwnd", max, min..=f64::MAX);
+        }
         Swift {
             config,
             cwnd: config.initial_window,

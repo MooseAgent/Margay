@@ -6,6 +6,7 @@
 use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
+use crate::model::checks::{SHARE, check_range, check_rates};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -67,6 +68,8 @@ struct Timers {
 
 impl Dcqcn {
     pub fn new(config: Config) -> Dcqcn {
+        check_rates(config.min_rate, config.line_rate);
+        check_range("gain", config.gain, SHARE);
         Dcqcn {
             config,
             rate: config.line_rate,

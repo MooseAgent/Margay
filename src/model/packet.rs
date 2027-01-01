@@ -237,6 +237,18 @@ impl State {
     }
 }
 
+/// `bytes` of a packet, as its fields have them
+#[inline(always)]
+fn on_the_wire(bytes: u32) -> u16 {
+    // in one comparison. a packet of no bytes would leave in no time, and a port counts on an end of
+    // each transmission
+    assert!(
+        bytes.wrapping_sub(1) < u16::MAX.into(),
+        "a packet has 1 to 65,535 bytes, and not {bytes}"
+    );
+    bytes as u16
+}
+
 impl<G> Fields<G> {
     #[inline(always)]
     pub fn dst(&self) -> Address {
@@ -255,7 +267,7 @@ impl<G> Fields<G> {
 
     #[inline(always)]
     pub fn set_bytes(&mut self, bytes: u32) {
-        self.bytes = u16::try_from(bytes).expect("a packet has 65,535 bytes at most");
+        self.bytes = on_the_wire(bytes);
     }
 
     #[inline(always)]
@@ -453,7 +465,7 @@ impl<H> Packet<H> {
             src: self.src,
             entropy: self.entropy,
             rank: self.rank,
-            bytes: u16::try_from(self.bytes).expect("a packet has 65,535 bytes at most"),
+            bytes: on_the_wire(self.bytes),
             state: state.expect("a class below 32 and a TTL from 1 to 127"),
             shim: (),
         };
@@ -593,6 +605,16 @@ impl<H: Hash, M: Hash> Hash for Headers<H, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packet_has_from_1_to_65_535_bytes() {
+        for right in [1, 2, 65_534, 65_535] {
+            assert_eq!(u32::from(on_the_wire(right)), right);
+        }
+        for wrong in [0, 65_536, u32::MAX] {
+            assert!(std::panic::catch_unwind(|| on_the_wire(wrong)).is_err());
+        }
+    }
 
     #[test]
     fn fields_have_all_of_a_packet() {

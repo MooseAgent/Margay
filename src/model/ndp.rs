@@ -5,8 +5,9 @@
 //! as there: no RTO, so a packet whose trimmed header is lost too is lost for good
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_sizes};
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, check_sizes, resolve};
+use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet, Trim};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -163,6 +164,7 @@ impl Ndp {
     /// `random`: the stream this host shuffles its paths with
     pub fn new(config: Config, random: Random) -> Ndp {
         check_sizes(config.mss, config.header);
+        check_control(config.header);
         assert!(config.initial_window > 0, "a flow must send at once");
         let pacer = Pacer {
             last: Time::ZERO,

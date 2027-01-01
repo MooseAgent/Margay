@@ -1,0 +1,44 @@
+# experiments, on this branch alone: the runs of ns3-load-balance that the pages compare with
+name: cases
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  small:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - run: try/cases.sh small TLB "0.4 0.7" 10
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: small TLB
+          path: cases
+  large:
+    name: large TLB ${{ matrix.load }} ${{ matrix.responds }}
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        load: ["0.3", "0.5", "0.7"]
+        # the rules for failures are off unless told
+        responds: ["false", "true"]
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - run: try/cases.sh large TLB ${{ matrix.load }} 5 --ns3::Ipv4TLB::RespondToFailure=${{ matrix.responds }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: large TLB ${{ matrix.load }} ${{ matrix.responds }}
+          path: cases

@@ -2,7 +2,7 @@
 //! control. `Algorithm` has those written here, and `CongestionControl` is what another one
 //! implements. DCTCP reacts to ECN on top, as its paper has it (Alizadeh et al., SIGCOMM
 //! 2010) or as Linux does (`Reduction`).
-//! simplified: no handshake, no receive window, and every segment but a flow's last is full
+//! simplified: the receive window is a constant, and every segment but a flow's last is full
 
 pub mod bbr;
 pub mod bbr3;

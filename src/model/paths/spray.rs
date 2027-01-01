@@ -1,10 +1,20 @@
-//! the entropy values (EVs) one sender uses on one plane, and which of them its next
-//! packet takes (UE 1.1, 3.6.16). the standard leaves the scheme to the implementation:
-//! `Oblivious`, `Bitmap`, `Recycle` and `Reps` are uet-htsim's, and `Retire` is MRC's
+//! a path for each packet: the entropy values (EVs) that a sender uses on one plane, and which of
+//! them its next packet takes (UE 1.1, 3.6.16). the standard leaves the scheme to the
+//! implementation: `Oblivious`, `Bitmap`, `Recycle` and `Reps` are uet-htsim's, and `Retire` is MRC's
 
+use super::{Edge, Fate, Feedback, Outgoing, Path, PathSelection, Probed, Route};
 use crate::kernel::{Duration, Time};
-use crate::model::{Multipath, Random};
+use crate::model::{HostId, Multipath, Random};
 use std::collections::{BTreeSet, VecDeque};
+use std::convert::Infallible;
+
+/// each connection has EVs of its own, and learns by itself which are good
+#[derive(Clone)]
+pub struct Spray {
+    spraying: Spraying,
+    evs: u16,
+    random: Random,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
@@ -29,22 +39,14 @@ pub enum Spraying {
     Retire {
         /// how many in a row must come back
         probes: u32,
+        /// from one to the next, longer than an RTT
+        interval: Duration,
     },
 }
 
-/// what became of a packet
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[non_exhaustive]
-pub enum Feedback {
-    Good,
-    Marked,
-    Trimmed,
-    Lost,
-}
-
-/// an EV is named by its index: a packet carries that too, and its ACK returns it
+/// the EVs of one connection at one port, each by its index
 #[derive(Clone, Debug)]
-pub struct Paths {
+pub struct EvSet {
     spraying: Spraying,
     evs: Evs,
     in_use: Vec<u16>,
@@ -73,6 +75,12 @@ enum Kept {
 struct Retired {
     spare: VecDeque<u16>,
     bad: Vec<Bad>,
+    /// where probes go: the port and the host
+    to: (u32, HostId),
+    /// when the latest left
+    asked: Time,
+    /// a timer is pending for the next
+    waits: bool,
 }
 
 /// the EVs that REPS keeps
@@ -108,24 +116,78 @@ struct Bad {
     out: bool,
 }
 
-impl Paths {
-    /// `evs`: how many to use at a time, 0 on a port that does not lead to the receiver.
-    /// `multipath` and `paths`: what an entropy value means to the switches, and the shortest
-    /// paths to the receiver. with source routing an EV is a path, and each path has as many
-    /// EVs as any other
-    pub fn new(
-        spraying: Spraying,
-        evs: u16,
+impl Spray {
+    /// each connection uses `evs` EVs at a time on each plane, and draws them from `random`
+    pub fn new(spraying: Spraying, evs: u16, random: Random) -> Spray {
+        assert!(evs > 0, "a sender uses one EV at least");
+        Spray {
+            spraying,
+            evs,
+            random,
+        }
+    }
+}
+
+impl PathSelection for Spray {
+    type Connection = EvSet;
+    type Message = Infallible;
+    type Timer = ();
+
+    fn connect<E: Edge<Spray>>(&mut self, route: Route, edge: &mut E) -> EvSet {
+        let directory = edge.directory();
+        let routes = (directory.multipath(), directory.paths(route.from, route.to));
+        let to = (route.port, route.host);
+        EvSet::new((self.spraying, self.evs), routes, to, &mut self.random)
+    }
+
+    #[inline(always)]
+    fn next<E: Edge<Spray>>(&mut self, evs: &mut EvSet, _: Outgoing, edge: &mut E) -> Option<Path> {
+        if let Kept::Retired(_) = evs.kept {
+            evs.keep_probing(edge);
+            if evs.in_use.is_empty() {
+                return None;
+            }
+        }
+        Some(evs.next(&mut self.random))
+    }
+
+    #[inline(always)]
+    fn feedback<E: Edge<Spray>>(&mut self, evs: &mut EvSet, feedback: Feedback, edge: &mut E) {
+        if evs.feedback(edge.now(), feedback.path, feedback.fate) {
+            evs.keep_probing(edge);
+        }
+    }
+
+    fn probed<E: Edge<Spray>>(&mut self, evs: Option<&mut EvSet>, probed: Probed, _: &mut E) {
+        if let Some(evs) = evs {
+            evs.passed(probed.path, probed.sent);
+        }
+    }
+
+    fn timer<E: Edge<Spray>>(&mut self, evs: Option<&mut EvSet>, (): (), edge: &mut E) {
+        if let Some(evs) = evs {
+            evs.probe(edge);
+        }
+    }
+}
+
+impl EvSet {
+    /// `evs`: how many to use at a time. `multipath` and `paths`: what an entropy value means to the
+    /// switches, and the shortest paths to the receiver. with source routing an EV is a path, and
+    /// each path has as many EVs as any other
+    fn new(
+        (spraying, evs): (Spraying, u16),
         (multipath, paths): (Multipath, u32),
+        to: (u32, HostId),
         random: &mut Random,
-    ) -> Paths {
+    ) -> EvSet {
         let spares = match spraying {
             Spraying::Retire { .. } => evs,
             _ => 0,
         };
         let count = evs.saturating_add(spares);
         let (known, count) = match multipath {
-            Multipath::SourceRouting if count > 0 => {
+            Multipath::SourceRouting => {
                 let routed = sample(count.into(), paths.max(1), random);
                 let each = usize::from(count) / routed.len();
                 let listed: Box<[u32]> = vec![routed; each].concat().into();
@@ -142,9 +204,12 @@ impl Paths {
             Spraying::Retire { .. } => Kept::Retired(Box::new(Retired {
                 spare: (wanted..count).collect(),
                 bad: Vec::new(),
+                to,
+                asked: Time::ZERO,
+                waits: false,
             })),
         };
-        Paths {
+        EvSet {
             spraying,
             evs: known,
             wanted,
@@ -156,8 +221,16 @@ impl Paths {
         }
     }
 
-    /// the EV of the next packet: its index and its value. only while `usable`
-    pub fn next(&mut self, random: &mut Random) -> (u16, u32) {
+    /// EVs that lost a packet and are not used now. `Spraying::Retire` only
+    pub fn retired(&self) -> usize {
+        match &self.kept {
+            Kept::Retired(retired) => retired.bad.len(),
+            _ => 0,
+        }
+    }
+
+    /// the EV of the next packet. only while one is in use
+    fn next(&mut self, random: &mut Random) -> Path {
         let index = match &mut self.kept {
             Kept::Ring(ring) => {
                 (ring.next()).unwrap_or_else(|| random.below(self.in_use.len() as u64) as u16)
@@ -165,7 +238,12 @@ impl Paths {
             Kept::Good(good) => good.pop_front().unwrap_or_else(|| self.in_turn(random)),
             Kept::Nothing | Kept::Retired(_) => self.in_turn(random),
         };
-        (index, self.value(index))
+        self.path(index)
+    }
+
+    fn path(&self, index: u16) -> Path {
+        let entropy = self.value(index);
+        Path { index, entropy }
     }
 
     fn value(&self, index: u16) -> u32 {
@@ -205,23 +283,23 @@ impl Paths {
     }
 
     /// what became of a packet on EV `index`. true if the EV has just been given up
-    pub fn feedback(&mut self, now: Time, index: u16, feedback: Feedback) -> bool {
+    fn feedback(&mut self, now: Time, index: u16, fate: Fate) -> bool {
         let retire = matches!(self.spraying, Spraying::Retire { .. });
-        let times = match (feedback, self.spraying, &mut self.kept) {
+        let times = match (fate, self.spraying, &mut self.kept) {
             (_, Spraying::Reps { kept, freeze }, Kept::Ring(ring)) => {
-                ring.feedback(now, (index, feedback), kept, freeze);
+                ring.feedback(now, (index, fate), kept, freeze);
                 return false;
             }
-            (Feedback::Good, _, Kept::Good(good)) => {
+            (Fate::Good, _, Kept::Good(good)) => {
                 good.push_back(index);
                 return false;
             }
-            (Feedback::Good, ..) | (_, Spraying::Oblivious, _) => return false,
-            (Feedback::Lost, Spraying::SkipOnce, _) => return false,
-            (Feedback::Lost, ..) if retire => return self.give_up(index),
-            (Feedback::Marked, ..) => 1,
-            (Feedback::Trimmed, ..) => 4,
-            (Feedback::Lost, ..) => 15,
+            (Fate::Good, ..) | (_, Spraying::Oblivious, _) => return false,
+            (Fate::Lost, Spraying::SkipOnce, _) => return false,
+            (Fate::Lost, ..) if retire => return self.give_up(index),
+            (Fate::Marked, ..) => 1,
+            (Fate::Trimmed, ..) => 4,
+            (Fate::Lost, ..) => 15,
         };
         let skip = &mut self.skip[usize::from(index)];
         *skip = match retire || self.spraying == Spraying::SkipOnce {
@@ -253,43 +331,55 @@ impl Paths {
         true
     }
 
-    /// false if there is no EV, or each has lost a packet and none has passed its probes since
-    pub fn usable(&self) -> bool {
-        !self.in_use.is_empty()
-    }
-
-    /// EVs given up and not back
-    pub fn bad(&self) -> usize {
-        match &self.kept {
-            Kept::Retired(retired) => retired.bad.len(),
-            _ => 0,
+    /// a probe is to go out while an EV is given up, unless one is on its way to
+    fn keep_probing(&mut self, edge: &mut impl Edge<Spray>) {
+        let (Spraying::Retire { interval, .. }, Kept::Retired(retired)) =
+            (self.spraying, &mut self.kept)
+        else {
+            return;
+        };
+        if !retired.bad.is_empty() && !std::mem::replace(&mut retired.waits, true) {
+            edge.timer(interval, ());
         }
     }
 
-    /// the EVs to probe now, each by index and value. one whose last probe is not back
-    /// starts to count again
-    pub fn probe(&mut self) -> Vec<(u16, u32)> {
+    /// a probe for every EV given up, if the connection has use for it. one whose last probe is
+    /// not back starts to count again
+    fn probe(&mut self, edge: &mut impl Edge<Spray>) {
         let Kept::Retired(retired) = &mut self.kept else {
-            return Vec::new();
+            return;
         };
+        retired.waits = false;
+        if !edge.has_data() {
+            return;
+        }
+        let (port, host) = retired.to;
         for bad in &mut retired.bad {
             if std::mem::replace(&mut bad.out, true) {
                 bad.passed = 0;
             }
         }
         let bad: Vec<u16> = retired.bad.iter().map(|bad| bad.index).collect();
-        bad.iter()
-            .map(|index| (*index, self.value(*index)))
-            .collect()
+        let sent = bad
+            .iter()
+            .map(|index| edge.probe(port, host, self.path(*index)));
+        let asked = sent.last();
+        if let (Some(asked), Kept::Retired(retired)) = (asked, &mut self.kept) {
+            retired.asked = asked;
+        }
+        self.keep_probing(edge);
     }
 
-    /// a probe on EV `index` came back
-    pub fn passed(&mut self, index: u16) {
-        let (Spraying::Retire { probes }, Kept::Retired(retired)) = (self.spraying, &mut self.kept)
+    /// the probe on EV `index` that left at `sent` came back
+    fn passed(&mut self, index: u16, sent: Time) {
+        let (Spraying::Retire { probes, .. }, Kept::Retired(retired)) =
+            (self.spraying, &mut self.kept)
         else {
             return;
         };
-        let Some(place) = retired.bad.iter().position(|bad| bad.index == index) else {
+        // an earlier one says nothing of now
+        let place = retired.bad.iter().position(|bad| bad.index == index);
+        let Some(place) = place.filter(|_| sent == retired.asked) else {
             return;
         };
         let bad = &mut retired.bad[place];
@@ -327,14 +417,8 @@ impl Ring {
         Some(ev)
     }
 
-    fn feedback(
-        &mut self,
-        now: Time,
-        (ev, feedback): (u16, Feedback),
-        kept: u16,
-        freeze: Duration,
-    ) {
-        if feedback == Feedback::Lost && self.frozen.is_none() && self.explore == 0 {
+    fn feedback(&mut self, now: Time, (ev, fate): (u16, Fate), kept: u16, freeze: Duration) {
+        if fate == Fate::Lost && self.frozen.is_none() && self.explore == 0 {
             self.frozen = Some((now + freeze, 0));
         }
         if self.frozen.is_some_and(|(until, _)| now > until) {
@@ -343,7 +427,7 @@ impl Ring {
                 ..Ring::default()
             };
         }
-        if feedback == Feedback::Good {
+        if fate == Fate::Good {
             match self.evs.get_mut(self.head) {
                 Some(oldest) => *oldest = ev,
                 None => self.evs.push(ev),
@@ -374,13 +458,73 @@ fn sample(count: u32, below: u32, random: &mut Random) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Directory;
 
     const HASHED: (Multipath, u32) = (Multipath::Ecmp, 4);
-    const RETIRE: Spraying = Spraying::Retire { probes: 3 };
+    const INTERVAL: Duration = Duration::from_us(1);
+    const RETIRE: Spraying = Spraying::Retire {
+        probes: 3,
+        interval: INTERVAL,
+    };
+    const TO: (u32, HostId) = (1, HostId(9));
+
+    fn set(spraying: Spraying, evs: u16, routes: (Multipath, u32), random: &mut Random) -> EvSet {
+        EvSet::new((spraying, evs), routes, TO, random)
+    }
 
     /// the EVs of the next `packets` packets, by index
-    fn take(paths: &mut Paths, packets: usize, random: &mut Random) -> Vec<u16> {
-        (0..packets).map(|_| paths.next(random).0).collect()
+    fn take(paths: &mut EvSet, packets: usize, random: &mut Random) -> Vec<u16> {
+        (0..packets).map(|_| paths.next(random).index).collect()
+    }
+
+    /// a host at some time, with the probes that left since it was asked, and a timer that is pending
+    #[derive(Default)]
+    struct Desk {
+        now: Time,
+        probes: Vec<Path>,
+        timer: Option<Time>,
+    }
+
+    impl Edge<Spray> for Desk {
+        fn now(&self) -> Time {
+            self.now
+        }
+        fn host(&self) -> HostId {
+            HostId(0)
+        }
+        fn directory(&self) -> &Directory {
+            unreachable!("no connection begins")
+        }
+        fn has_data(&self) -> bool {
+            true
+        }
+        fn probe(&mut self, port: u32, to: HostId, path: Path) -> Time {
+            assert_eq!((port, to), TO);
+            self.probes.push(path);
+            self.now
+        }
+        fn tell(&mut self, _: u32, _: HostId, _: Path, _: u32, message: Infallible) {
+            match message {}
+        }
+        fn timer(&mut self, delay: Duration, (): ()) {
+            assert_eq!(self.timer.replace(self.now + delay), None);
+        }
+    }
+
+    impl Desk {
+        /// what becomes of a packet on EV `index`. whether the EV is given up
+        fn lost(&mut self, paths: &mut EvSet, index: u16) -> bool {
+            let is_given_up = paths.feedback(self.now, index, Fate::Lost);
+            paths.keep_probing(self);
+            is_given_up
+        }
+
+        /// the timer fires. the EVs whose probes leave
+        fn probes(&mut self, paths: &mut EvSet) -> Vec<Path> {
+            self.now = self.timer.take().expect("an EV is given up");
+            paths.probe(self);
+            std::mem::take(&mut self.probes)
+        }
     }
 
     fn sorted<T: Ord>(mut all: Vec<T>) -> Vec<T> {
@@ -391,7 +535,7 @@ mod tests {
     #[test]
     fn a_round_takes_every_ev_once() {
         let mut random = Random::new(1, 0, 0);
-        let mut paths = Paths::new(Spraying::Oblivious, 64, HASHED, &mut random);
+        let mut paths = set(Spraying::Oblivious, 64, HASHED, &mut random);
         let first = take(&mut paths, 64, &mut random);
         let second = take(&mut paths, 64, &mut random);
         assert_ne!(first, second);
@@ -406,11 +550,11 @@ mod tests {
         for (count, each) in [(48, 1), (20, 3)] {
             let mut random = Random::new(1, 0, 0);
             let routed = (Multipath::SourceRouting, count);
-            let mut paths = Paths::new(Spraying::Bitmap, 64, routed, &mut random);
+            let mut paths = set(Spraying::Bitmap, 64, routed, &mut random);
             for _ in 0..3 {
                 let mut taken = vec![0; count as usize];
                 for _ in 0..count * each {
-                    taken[paths.next(&mut random).1 as usize] += 1;
+                    taken[paths.next(&mut random).entropy as usize] += 1;
                 }
                 assert!(taken.iter().all(|times| *times == each), "{taken:?}");
             }
@@ -422,14 +566,10 @@ mod tests {
     /// 15, of 7 packets each, and is back in the round after
     #[test]
     fn an_ev_sits_out_its_rounds() {
-        let sits_out = [
-            (Feedback::Marked, 1),
-            (Feedback::Trimmed, 4),
-            (Feedback::Lost, 15),
-        ];
+        let sits_out = [(Fate::Marked, 1), (Fate::Trimmed, 4), (Fate::Lost, 15)];
         for (seed, (feedback, rounds)) in (0..50).flat_map(|seed| sits_out.map(|out| (seed, out))) {
             let mut random = Random::new(seed, 0, 0);
-            let mut paths = Paths::new(Spraying::Bitmap, 8, HASHED, &mut random);
+            let mut paths = set(Spraying::Bitmap, 8, HASHED, &mut random);
             assert!(!paths.feedback(Time::ZERO, 5, feedback));
             let out = take(&mut paths, 7 * rounds, &mut random);
             assert!(!out.contains(&5), "{feedback:?}: {out:?}");
@@ -445,7 +585,7 @@ mod tests {
         let us = |us| Time::ZERO + Duration::from_us(us);
         let mut ring = Ring::default();
         let good = |ring: &mut Ring, now, ev| {
-            ring.feedback(us(now), (ev, Feedback::Good), 3, Duration::from_us(10));
+            ring.feedback(us(now), (ev, Fate::Good), 3, Duration::from_us(10));
         };
         assert_eq!(ring.next(), None);
         for ev in [5, 6, 7, 8] {
@@ -454,7 +594,7 @@ mod tests {
         assert_eq!([(); 2].map(|_| ring.next()), [Some(6), Some(7)]);
         good(&mut ring, 1, 9);
         assert_eq!([(); 3].map(|_| ring.next()), [Some(8), Some(9), None]);
-        ring.feedback(us(2), (1, Feedback::Lost), 3, Duration::from_us(10));
+        ring.feedback(us(2), (1, Fate::Lost), 3, Duration::from_us(10));
         // places 0 to 2 hold 8, 9 and 7
         let round = [(); 4].map(|_| ring.next());
         assert_eq!(round, [Some(8), Some(9), Some(7), Some(8)]);
@@ -466,10 +606,10 @@ mod tests {
     #[test]
     fn a_good_ev_goes_first() {
         let mut random = Random::new(1, 0, 0);
-        let mut paths = Paths::new(Spraying::Recycle, 16, HASHED, &mut random);
-        paths.feedback(Time::ZERO, 9, Feedback::Good);
-        paths.feedback(Time::ZERO, 3, Feedback::Good);
-        paths.feedback(Time::ZERO, 4, Feedback::Marked);
+        let mut paths = set(Spraying::Recycle, 16, HASHED, &mut random);
+        paths.feedback(Time::ZERO, 9, Fate::Good);
+        paths.feedback(Time::ZERO, 3, Fate::Good);
+        paths.feedback(Time::ZERO, 4, Fate::Marked);
         assert_eq!(take(&mut paths, 2, &mut random), [9, 3]);
         let rest = take(&mut paths, 15, &mut random);
         assert!(!rest.contains(&4), "{rest:?}");
@@ -480,9 +620,9 @@ mod tests {
     #[test]
     fn marks_on_every_ev_stop_none() {
         let mut random = Random::new(1, 0, 0);
-        let mut paths = Paths::new(Spraying::Bitmap, 8, HASHED, &mut random);
+        let mut paths = set(Spraying::Bitmap, 8, HASHED, &mut random);
         for index in 0..8 {
-            paths.feedback(Time::ZERO, index, Feedback::Marked);
+            paths.feedback(Time::ZERO, index, Fate::Marked);
         }
         let last = take(&mut paths, 1, &mut random)[0];
         let left = (0..8).filter(|index| paths.skip[*index] > 0);
@@ -490,37 +630,40 @@ mod tests {
     }
 
     /// 100 paths, 8 in use and 8 to spare. one that loses a packet goes, and a spare
-    /// takes its place. it is a spare again once 3 probes in a row have come back
+    /// takes its place. it is a spare again once 3 probes in a row have come back, each before the
+    /// next one left
     #[test]
     fn an_ev_that_lost_a_packet_is_probed_before_it_returns() {
         let mut random = Random::new(3, 0, 0);
+        let mut desk = Desk::default();
         let routed = (Multipath::SourceRouting, 100);
-        let mut paths = Paths::new(RETIRE, 8, routed, &mut random);
-        let evs: BTreeSet<u32> = (0..8).map(|_| paths.next(&mut random).1).collect();
+        let mut paths = set(RETIRE, 8, routed, &mut random);
+        let evs: BTreeSet<u32> = (0..8).map(|_| paths.next(&mut random).entropy).collect();
         assert!(evs.len() == 8 && evs.iter().all(|ev| *ev < 100));
-        assert!(paths.feedback(Time::ZERO, 2, Feedback::Lost));
-        assert!(
-            !paths.feedback(Time::ZERO, 2, Feedback::Lost),
-            "known already"
-        );
+        assert!(desk.lost(&mut paths, 2));
+        assert!(!desk.lost(&mut paths, 2), "known already");
         let now = sorted(take(&mut paths, 8, &mut random));
         assert_eq!(now, [0, 1, 3, 4, 5, 6, 7, 8]);
-        // two come back, one does not, and the count starts again
+        // two come back, one does not, or too late, and the count starts again
         for back in [true, true, false, true, true] {
-            assert_eq!(paths.probe(), [(2, paths.value(2))]);
+            let before = desk.now;
+            assert_eq!(desk.probes(&mut paths), [paths.path(2)]);
+            paths.passed(2, before);
             if back {
-                paths.passed(2);
-                paths.passed(2);
+                paths.passed(2, desk.now);
+                paths.passed(2, desk.now);
             }
-            assert_eq!(paths.bad(), 1);
+            assert_eq!(paths.retired(), 1);
         }
-        paths.probe();
-        paths.passed(2);
-        assert_eq!(paths.bad(), 0);
+        desk.probes(&mut paths);
+        paths.passed(2, desk.now);
+        assert_eq!(paths.retired(), 0);
         assert_eq!(sorted(take(&mut paths, 8, &mut random)), now);
+        // no more are to come
+        assert!(desk.probes(&mut paths).is_empty() && desk.timer.is_none());
         // the last of eight spares: seven others go first
         for index in now {
-            assert!(paths.feedback(Time::ZERO, index, Feedback::Lost));
+            assert!(desk.lost(&mut paths, index));
         }
         let now = sorted(take(&mut paths, 8, &mut random));
         assert_eq!(now, [2, 9, 10, 11, 12, 13, 14, 15]);
@@ -532,21 +675,22 @@ mod tests {
     #[test]
     fn without_a_spare_the_others_go_on() {
         let mut random = Random::new(3, 0, 0);
-        let mut paths = Paths::new(RETIRE, 4, (Multipath::SourceRouting, 4), &mut random);
-        assert!((0..5).all(|index| paths.feedback(Time::ZERO, index, Feedback::Lost)));
+        let mut desk = Desk::default();
+        let mut paths = set(RETIRE, 4, (Multipath::SourceRouting, 4), &mut random);
+        assert!((0..5).all(|index| desk.lost(&mut paths, index)));
         for _ in 0..3 {
             assert_eq!(sorted(take(&mut paths, 3, &mut random)), [5, 6, 7]);
-            assert_eq!(paths.probe().len(), 5);
-            paths.passed(1);
+            assert_eq!(desk.probes(&mut paths).len(), 5);
+            paths.passed(1, desk.now);
         }
         let mut seen = take(&mut paths, 8, &mut random);
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen, [1, 5, 6, 7]);
         for index in seen {
-            assert!(paths.usable() && paths.feedback(Time::ZERO, index, Feedback::Lost));
+            assert!(!paths.in_use.is_empty() && desk.lost(&mut paths, index));
         }
-        assert!(!paths.usable());
+        assert!(paths.in_use.is_empty());
     }
 
     #[test]

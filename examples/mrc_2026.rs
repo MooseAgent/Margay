@@ -21,8 +21,9 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::Completion;
+use margay::model::paths::{EvSet, Spray, Spraying};
 use margay::model::presets::mrc_2026::{
-    self, FABRIC_LINK_DELAY, HEADER, HOST_LINK_DELAY, LATENCY, MSS, base_rtt,
+    self, EVS, FABRIC_LINK_DELAY, HEADER, HOST_LINK_DELAY, LATENCY, MSS, base_rtt, spraying,
 };
 use margay::model::uet;
 use margay::model::{
@@ -60,10 +61,18 @@ fn shape(planes: u32, port: Speed, (t0s, t1s, hosts): (u32, u32, u32)) -> LeafSp
     }
 }
 
+/// the transport of a NIC with `planes` ports of `speed`, how it sprays, and its EVs on each plane
+type Mrc = (uet::Config, Spraying, u16);
+
+fn mrc(planes: u16, speed: Speed, evs: u16) -> Mrc {
+    let rtt = base_rtt(speed);
+    (mrc_2026::mrc(planes, speed, rtt), spraying(rtt), evs)
+}
+
 /// the network of `shape`, with source routing
 fn fabric<A: Application>(
     shape: LeafSpine,
-    config: uet::Config,
+    (config, spraying, evs): Mrc,
     seed: u64,
     mut app: impl FnMut(u32) -> A,
 ) -> Result<(Network<Uet, A>, LeafSpineIds), Box<dyn Error>> {
@@ -75,7 +84,8 @@ fn fabric<A: Application>(
         ..shape
     };
     let made = shape.build(&mut network, |host| {
-        (Uet::new(config, Random::new(seed, host, 0)), app(host))
+        let spray = Spray::new(spraying, evs, Random::new(seed, host, 0));
+        (Uet::new(config, spray), app(host))
     })?;
     Ok((network, made))
 }
@@ -104,11 +114,11 @@ fn watch(
             *before = bytes;
             print!(" {:6.1}", payload as f64 * 8_000.0 / STEP.as_ps() as f64);
         }
-        let given_up: usize = flows
+        let senders = flows
             .iter()
-            .map(|(from, to)| uet(*from).given_up(*to).sum::<usize>())
-            .sum();
-        println!("  EVs retired {given_up}");
+            .flat_map(|(from, to)| uet(*from).connections(*to));
+        let retired: usize = senders.map(EvSet::retired).sum();
+        println!("  EVs retired {retired}");
     }
     Ok(())
 }
@@ -118,8 +128,7 @@ type Pair = (Network<Uet>, LeafSpineIds, [(HostId, HostId); 2]);
 /// an endless flow each way between two hosts of eight planes: under one T0, or each under
 /// its own with `t1s` T1s a plane between them
 fn pair(t1s: Option<u32>, evs: Option<u16>, seed: u64) -> Result<Pair, Box<dyn Error>> {
-    let mut config = mrc_2026::mrc(8, PORT, base_rtt(PORT));
-    config.evs = evs.unwrap_or(config.evs);
+    let config = mrc(8, PORT, evs.unwrap_or(EVS / 8));
     let shape = shape(8, PORT, t1s.map_or((1, 0, 2), |t1s| (2, t1s, 1)));
     let (mut network, fabric) = fabric(shape, config, seed, |_| ())?;
     let [a, b] = fabric.hosts[..] else {
@@ -180,7 +189,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         "incast" | "balance" => {
             let speed = Speed::gbps(400);
-            let config = mrc_2026::mrc(1, speed, base_rtt(speed));
+            let config = mrc(1, speed, EVS);
             let shape = shape(1, speed, (4, 4, 4));
             let (mut network, fabric) = fabric(shape, config, seed, |_| ())?;
             let hosts = &fabric.hosts;
@@ -204,7 +213,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 options.number("permille", 0)?,
             );
             let loss = LossModel::Bernoulli(((permille << 32) / 1_000) as u32);
-            let config = mrc_2026::mrc(4, PORT, base_rtt(PORT));
+            let config = mrc(4, PORT, EVS / 4);
             let (leaves, spines, per_leaf) = (4, 64, 16);
             let members = leaves * per_leaf;
             let (steps, window) = (2 * (members - 1), options.number("window", 1)?);

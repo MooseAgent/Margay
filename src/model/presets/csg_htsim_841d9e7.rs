@@ -3,10 +3,11 @@
 use super::{Source, ue_1_1};
 use crate::kernel::Duration;
 use crate::model::Rate;
+use crate::model::paths::Spraying;
 use crate::model::port::Speed;
 use crate::model::roce::swift::FlowScaling;
 use crate::model::tcp::{self, Recovery};
-use crate::model::uet::{self, Spraying, rccc};
+use crate::model::uet::{self, rccc};
 use crate::model::{ndp, roce};
 
 /// the simulator
@@ -37,6 +38,10 @@ pub const fn ndp(speed: Speed) -> ndp::Config {
 pub const EQDS_MSS: u32 = 4_086;
 pub const EQDS_HEADER: u32 = 64;
 
+/// how EQDS sprays, and over how many entropy values
+pub const EQDS_SPRAYING: Spraying = Spraying::SkipOnce;
+pub const EQDS_EVS: u16 = 64;
+
 /// EQDS on links of `speed`, with queues of `queue` bytes and windows of `window`. it is RCCC with
 /// a pull of 4,096 bytes for each time that 4,198 bytes take, at 101% of the link
 pub const fn eqds(speed: Speed, queue: u64, window: u32) -> uet::Config {
@@ -56,8 +61,6 @@ pub const fn eqds(speed: Speed, queue: u64, window: u32) -> uet::Config {
             share: false,
             eqds: true,
         }),
-        spraying: Spraying::SkipOnce,
-        evs: 64,
         start_psn: 0,
         // the sink counts whole packets against 16,384 bytes: every fourth full packet
         ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * EQDS_HEADER,

@@ -2,8 +2,9 @@
 
 use super::{Source, ue_1_1};
 use crate::kernel::Duration;
+use crate::model::paths::Spraying;
 use crate::model::port::{Marking, Queue, Speed, Trimming};
-use crate::model::uet::{Config, EarlyLoss, Spraying};
+use crate::model::uet::{Config, EarlyLoss};
 
 /// the paper
 pub const SOURCE: Source = Source {
@@ -34,6 +35,14 @@ pub const fn base_rtt(port: Speed) -> Duration {
     Duration::from_ps(4 * (wire + links) + 6 * LATENCY.as_ps())
 }
 
+/// an EV that lost a packet is probed every 120 RTTs, and comes back after 3 answers in a row
+pub const fn spraying(base_rtt: Duration) -> Spraying {
+    Spraying::Retire {
+        probes: 3,
+        interval: base_rtt.times(120),
+    }
+}
+
 /// MRC on a NIC with `planes` ports of `port`, where a full packet and its ACK take
 /// `base_rtt` on the longest path. switches trim
 pub const fn mrc(planes: u16, port: Speed, base_rtt: Duration) -> Config {
@@ -45,8 +54,6 @@ pub const fn mrc(planes: u16, port: Speed, base_rtt: Duration) -> Config {
         rtx_class: 1,
         nscc: Some(ue_1_1::nscc(nic, base_rtt, MSS + HEADER, true)),
         rccc: None,
-        spraying: Spraying::Retire { probes: 3 },
-        evs: EVS / planes,
         start_psn: 0,
         ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER,
         ack_gen_min_pkt_add: ue_1_1::ACK_GEN_MIN_PKT_ADD,

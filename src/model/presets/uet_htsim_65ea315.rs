@@ -2,8 +2,9 @@
 
 use super::{Source, ue_1_1};
 use crate::kernel::Duration;
+use crate::model::paths::Spraying;
 use crate::model::port::Speed;
-use crate::model::uet::{Config, Spraying, nscc, rccc};
+use crate::model::uet::{Config, nscc, rccc};
 
 /// the simulator
 pub const SOURCE: Source = Source {
@@ -18,6 +19,8 @@ pub const MSS: u32 = 4_086;
 pub const HEADER: u32 = 64;
 /// entropy values of a flow
 pub const EVS: u16 = 64;
+/// `UecMpMixed`, its default
+pub const SPRAYING: Spraying = Spraying::Recycle;
 /// propagation delay of a link
 pub const DELAY: Duration = Duration::from_us(1);
 
@@ -76,8 +79,6 @@ pub const fn uet(speed: Speed, base_rtt: Duration, queue: u64, trimming: bool) -
         rtx_class: 1,
         nscc: Some(nscc(speed, base_rtt, trimming)),
         rccc: None,
-        spraying: Spraying::Recycle,
-        evs: EVS,
         start_psn: 0,
         // the sink counts whole packets against 16,384 bytes: every fourth full packet
         ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * HEADER,

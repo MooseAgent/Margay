@@ -3,14 +3,12 @@
 //! (`Multipath::SourceRouting`). a transport asks its `PathSelection` for the value of each
 //! packet, and tells it what has become of those before
 
-mod repath;
 mod spray;
 
-pub use repath::{Repath, Repathing};
-pub use spray::{Evs, Spray, Spraying};
+pub use spray::{EvSet, Spray, Spraying};
 
 use super::directory::{Directory, HostId};
-use super::packet::Address;
+use super::packet::{Address, Ecn};
 use crate::kernel::{Duration, Time};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -95,8 +93,8 @@ pub trait Edge<P: PathSelection> {
     /// to send
     fn has_data(&self) -> bool;
     /// sends a probe to `to` from `port`, as large as an ACK and in the class of data. the
-    /// transport there answers at once, in the class of ACKs
-    fn probe(&mut self, port: u32, to: HostId, path: Path);
+    /// transport there answers at once, in the class of ACKs. returns `Probed::sent` of that answer
+    fn probe(&mut self, port: u32, to: HostId, path: Path) -> Time;
     /// sends `message` to `to` from `port` in a packet of `bytes`, in the class of ACKs. it can
     /// get lost
     fn tell(&mut self, port: u32, to: HostId, path: Path, bytes: u32, message: P::Message);
@@ -180,7 +178,7 @@ pub struct Probed {
     pub port: u32,
     /// `Path::index`
     pub path: u16,
-    /// when the probe left
+    /// when the probe left, to the nanosecond: the same as `Edge::probe` returned
     pub sent: Time,
     /// it arrived with ECN-CE
     pub marked: bool,
@@ -201,4 +199,14 @@ pub struct Probe {
     pub sent: Time,
     /// how its sender finds the connection that it is for
     pub connection: Option<u32>,
+}
+
+impl<M> Header<M> {
+    /// of a packet with this. a probe is to see what data would
+    pub(super) fn ecn(&self) -> Ecn {
+        match self {
+            Header::Probe(_) => Ecn::Ect,
+            _ => Ecn::NotEct,
+        }
+    }
 }

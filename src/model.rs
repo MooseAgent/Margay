@@ -25,6 +25,7 @@ mod ocs;
 pub mod open_loop;
 pub mod operations;
 mod packet;
+pub mod paths;
 mod peers;
 mod per_port;
 pub mod phost;

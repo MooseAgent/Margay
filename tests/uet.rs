@@ -5,8 +5,9 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::paths::{EvSet, Spray, Spraying};
 use margay::model::presets::{csg_htsim_841d9e7, ue_1_1, uet_htsim_65ea315};
-use margay::model::uet::{self, Completion, EarlyLoss, Spraying, rccc};
+use margay::model::uet::{self, Completion, EarlyLoss, rccc};
 use margay::model::{
     Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
     RoundRobin, Speed, Trimming, Uet,
@@ -60,7 +61,9 @@ fn config(trimming: bool) -> uet::Config {
 }
 
 fn uet(config: uet::Config, host: u32) -> Uet {
-    Uet::new(config, Random::new(7, host, 0))
+    let random = Random::new(7, host, 0);
+    let spray = Spray::new(uet_htsim_65ea315::SPRAYING, uet_htsim_65ea315::EVS, random);
+    Uet::new(config, spray)
 }
 
 fn run(network: Network<Uet>) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
@@ -424,7 +427,8 @@ fn a_sender_leaves_the_ports_its_receiver_has_lost() {
     let lost = u64::from(done.missed);
     assert!(0 < lost && lost <= most, "{lost} {most}");
     assert_eq!((done.retransmits, done.timeouts), (done.missed, 0));
-    assert_eq!(sender.transport().given_up(HostId(1)).sum::<usize>(), 0);
+    let connections = sender.transport().connections(HostId(1));
+    assert_eq!(connections.map(EvSet::retired).sum::<usize>(), 0);
     // a lost packet takes its slot, and at most one probe interval and an RTT pass until
     // the sender uses the two ports again
     let late = lost.div_ceil(4) + BASE_RTT.as_ps().div_ceil(SLOT);
@@ -444,8 +448,6 @@ fn four_paths(
     let rtt = Duration::from_ps(4 * ACROSS + 4 * ACK_ACROSS);
     let queue = ue_1_1::bdp(SPEED, rtt);
     let config = uet::Config {
-        spraying: Spraying::Retire { probes: 3 },
-        evs: 3,
         early_loss: Some(EarlyLoss {
             reordering_window: rtt,
             tail_loss_time: rtt * 2,
@@ -459,7 +461,14 @@ fn four_paths(
         switch_queues: &trimming(true),
         ..FABRIC
     };
-    let host = |number| (uet(config, number), ());
+    let spraying = Spraying::Retire {
+        probes: 3,
+        interval: rtt * 2,
+    };
+    let host = |number| {
+        let spray = Spray::new(spraying, 3, Random::new(7, number, 0));
+        (Uet::new(config, spray), ())
+    };
     let fabric = fabric.build(&mut network, host).unwrap();
     let flow = Flow::new(fabric.hosts[1], 0, packets * MSS);
     network.start(Time::ZERO, fabric.hosts[0], flow).unwrap();
@@ -490,7 +499,7 @@ fn a_path_that_fails_is_left_until_probes_cross_it() {
             let lost = u64::from(done.missed);
             assert_eq!((done.retransmits, done.timeouts), (done.missed, 0));
             let sender = host(&run, nodes[0]).transport();
-            let given_up: usize = sender.given_up(HostId(1)).sum();
+            let given_up: usize = sender.connections(HostId(1)).map(EvSet::retired).sum();
             if lost == 0 {
                 assert_eq!((given_up, done), (0, whole));
                 continue;

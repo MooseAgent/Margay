@@ -1183,8 +1183,8 @@ where
 #[test]
 fn any_network_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    // the last two have found something that others had not
-    for seed in (0..300).chain([1_067, 1_226]) {
+    // the last have found something that others had not
+    for seed in (0..300).chain([1_067, 1_226, 7_779]) {
         println!("seed {seed}");
         let dice = &mut Dice::new(seed, 0);
         let network = dice.network(|_, _, _, _| (), None);
@@ -1202,7 +1202,7 @@ fn any_network_fares_the_same_in_both_orders() {
 #[test]
 fn any_program_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..300 {
+    for seed in (0..300).chain([1_776, 7_615]) {
         println!("seed {seed}");
         let dice = &mut Dice::new(seed, 2);
         let ran = match dice.between(0, 5) {
@@ -1236,7 +1236,7 @@ fn any_program_fares_the_same_in_both_orders() {
 #[test]
 fn any_traffic_manager_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..300 {
+    for seed in (0..300).chain([537]) {
         println!("seed {seed}");
         let dice = &mut Dice::new(seed, 3);
         let ran = match dice.between(0, 2) {

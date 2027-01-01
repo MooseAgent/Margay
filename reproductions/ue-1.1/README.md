@@ -27,7 +27,7 @@ Every flow is 2 MB. FCT is in µs, and each entry is the range over 4 seeds. EVs
 | 128 hosts, bitmap | 193.8 to 195.0 | 193.7 to 195.1 | 203.9 to 207.1 | 201.5 to 208.5 | 0 to 12 | 0 to 12 |
 | 128 hosts, no trimming | 193.7 to 194.3 | 193.2 to 194.9 | 203.2 to 206.4 | 202.9 to 209.0 | 0 | 0 |
 | 15:1, no trimming | 2,297 to 2,374 | 2,306 to 2,517 | 2,704 to 2,746 | 2,739 to 2,763 | 417 to 435 | 419 to 437 |
-| 15:1, no trimming, early loss detection | 2,049 to 2,149 | 2,005 to 2,144 | 2,448 to 2,469 | 2,460 to 2,476 | 431 to 450 | 420 to 436 |
+| 15:1, no trimming, early loss detection | 2,049 to 2,149 | 2,067 to 2,194 | 2,448 to 2,469 | 2,466 to 2,480 | 431 to 450 | 420 to 436 |
 
 In the last row uet-htsim runs with `-sleek`, which counts packets that arrived out of order, and margay with a reordering window of 18 µs, 1.5 base RTTs.
 

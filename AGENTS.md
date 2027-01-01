@@ -38,7 +38,7 @@ margay = deterministic packet-level network simulator. One Rust crate, no unsafe
 
 ## 3. No slower
 
-- Shared machine lies. Change = `benches/compare.py main` before commit: instructions decide. Times = workflow `performance` with 6 layouts, as ratio within one machine, beside its control.
+- Shared machine lies. Change = `benches/compare.py main` before commit: instructions decide. Times = workflow `performance` with 6 layouts, as ratio within one machine, beside its control. Release = against 0.0.18 too: steps too small to see add up.
 - Every reported speed = built with `--features mimalloc`. Numbers that a reader compares = one session, in turn. Other simulators run as shipped.
 - Kernel hands a node all that is due up to some time. Use it: one port after the other, state in cache once for all its packets. Skip what cannot matter in this visit, and prove by a bound that it cannot.
 - Frame is 20 bytes and copied, message with time and edge 32, headers stay where they are. Hop reads no header unless a program asks.

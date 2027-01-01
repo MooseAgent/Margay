@@ -73,6 +73,8 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | | its published output, a shuffle by RotorLB | FCT from the shortest to the longest of 416,016 flows within 0.5% |
 | [RotorNet](rotornet-2017/README.md), SIGCOMM 2017 | a linear program, 16 racks | RotorLB carries 90% to 100% of the most that two hops can |
 | [UCMP](ucmp-2024/README.md), SIGCOMM 2024 | the paper, 108 ToRs | the same share of ToR pairs with more than 1 path, paths with 2.38 hops and 2.32 in the paper, bandwidth efficiency of the paths 0.64 and 0.63. In runs 0.57 to 0.58 |
+| [Shoal](shoal-2019/README.md), NSDI 2019 | the authors' simulator, 64 to 512 nodes | all 400,000 flows end in the same time slot |
+| | the paper, 512 and 1,024 nodes | at most 12 cells in a queue at 40% load and 13 at 50%, and 11 in the paper at high load. With twice the nodes the tail FCT is 1.35x as long at low load and 1.22x at high load, and 1.28x and 1.2x in the paper |
 | [NegotiaToR](negotiator-2024/README.md), SIGCOMM 2024 | the paper, 128 ToRs | 99th percentile FCT of short flows within 6% at 10% to 75% load, and 9% to 11% lower at 100%. Goodput within 1.2 points |
 | [Opus](opus-2026/README.md), SIGCOMM 2026 | the authors' simulator, 128 GPUs | time of a training iteration within 0.02% for delays up to 1 s, once GPUs there hear at once that their group is ready. It is 3.2% longer than without circuits at a delay of 100 ms, and 5.3% in the paper |
 | [MixNet](mixnet-2025/README.md), SIGCOMM 2025 | the authors' simulator, 128 GPUs | time of a training iteration within 0.3% over circuits, and within 1.1% on a fat tree. It is 6% to 11% longer than on the fat tree if GPUs wait for circuits, and 1% to 4% shorter if circuits change while they compute |

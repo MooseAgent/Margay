@@ -44,6 +44,18 @@ impl PortSet {
         self.0.copy_from_slice(&other.0);
     }
 
+    /// the first at `from` or after it, and if there is none the first of all
+    pub fn next(&self, from: u32) -> Option<u32> {
+        let (word, bit) = (from as usize / 64, from % 64);
+        let first = (self.0[word] >> bit << bit, word);
+        let others = (word + 1..self.0.len()).chain(0..=word);
+        let others = others.map(|word| (self.0[word], word));
+        let found = std::iter::once(first)
+            .chain(others)
+            .find(|(bits, _)| *bits != 0);
+        found.map(|(bits, word)| word as u32 * u64::BITS + bits.trailing_zeros())
+    }
+
     /// takes each in turn, by number. returns when the first of them is due, and forgets those
     /// that never are
     #[inline(always)]

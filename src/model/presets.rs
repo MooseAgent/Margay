@@ -50,6 +50,7 @@ pub mod retcp_2020;
 pub mod reverie_2024;
 pub mod rfc_9438;
 pub mod rotornet_2017;
+pub mod shoal_2019;
 pub mod sird_2025;
 pub mod swing_2024;
 pub mod tdtcp_2022;
@@ -76,7 +77,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 53] = [
+pub const ALL: [&Source; 54] = [
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -122,6 +123,7 @@ pub const ALL: [&Source; 53] = [
     &reverie_2024::SOURCE,
     &rfc_9438::SOURCE,
     &rotornet_2017::SOURCE,
+    &shoal_2019::SOURCE,
     &sird_2025::SOURCE,
     &tdtcp_2022::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,

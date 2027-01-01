@@ -9,7 +9,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - An application cannot cancel a flow.
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.
 - `RingAllReduce` sends a chunk on as a whole, and the next member always has a buffer for it. NCCL cuts large chunks into slices and sends each slice on by itself.
-- Homa, SIRD and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
+- Homa, SIRD, Shoal and the open-loop transport are done with a flow when its last packet leaves, so `HostNode::unfinished_flows` does not count a flow of theirs that lost packets.
 - RotorLB and NegotiaToR count the bytes of a flow that arrive, and the open-loop transport forgets a flow that is complete. So if a program copies packets on the way, copies count as other packets with the first 2, and with the third a copy of every packet of a flow completes it again.
 
 ## Switches
@@ -68,6 +68,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - RotorLB: hosts know the schedule of the rotor switches, and nothing is sent again.
 - UCMP needs rotor switches that turn at the same times. Another choice of path at a ToR takes no time there, and nothing limits how often a packet gets one. The paper recirculates a packet at most 5 times at a ToR.
 - NegotiaToR: a host stands for a ToR with all its servers, so the way from a server to its ToR is not modeled. All ToRs have one clock, failed links are not noticed, and nothing is sent again.
+- Shoal: a node with nothing to say leaves its slot empty, where the paper has an empty cell. All nodes have one clock, a node that fails is not noticed, and nothing is sent again.
 - pFabric: a queue tells flows apart by addresses and entropy value, so it is refused together with source routing, which uses up the entropy value on the way.
 
 ## Scale

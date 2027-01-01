@@ -171,6 +171,12 @@ CASES = {
         f"{R}/ns-3.sh {R}/bbr-2016/ns-3.cc --loss=100 --queue=5000",
         "bbr_2016 loss=100 queue=5000",
     ),
+    # written for one design
+    "shoal-2019": (
+        ["shoal_2019 nodes=128 count=20000 write=shoal.txt"],
+        f"{R}/shoal-2019/shoal.sh shoal.txt 128",
+        "shoal_2019 nodes=128 flows=shoal.txt",
+    ),
     # OMNeT++
     "homa-2018": (
         [HOMA_SIZES, f"homa_2018 {HOMA} workload=5 left=1 ms=50 warm=0 write=homa.txt"],

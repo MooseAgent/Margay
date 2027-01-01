@@ -16,6 +16,8 @@ margay is `examples/sird_2025.rs` with the preset [`sird-2025`](../../src/model/
 
 Slowdown is the completion time of a message over that of the same message alone in the network. The queue of a ToR switch is the sum over its ports, and we average it over the run and over the 9 switches. Messages of incasts are left out of all but the queues.
 
+| Transport | Workload | Load | Time | Messages | Mean completion time, margay against ns-2 | 99th percentile slowdown, ns-2 | margay | Queue of a ToR switch, ns-2 | margay |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | SIRD | a | 50% | 5 ms | 1,538,868 | -1.5% | 1.70 | 1.68 | 143 kB | 152 kB |
 | SIRD | b | 50% | 20 ms | 147,461 | -0.2% | 2.98 | 2.99 | 162 kB | 164 kB |
 | SIRD | b | 70% | 20 ms | 206,851 | -0.2% | 5.17 | 5.18 | 253 kB | 256 kB |
@@ -58,7 +60,7 @@ The next table is the 99th percentile slowdown at 50 Gb/s per host, or 28 Gb/s i
 | ExpressPass | paper | unstable | 36.94 | 29.26 | unstable | 28.56 | 24.42 | unstable | 47.45 | 47.45 |
 | | margay | unstable | 37.58 | 27.97 | unstable | 28.63 | 24.28 | unstable | 48.50 | 33.34 |
 
-Without incasts, SIRD, Homa and ExpressPass are within 5% of the paper in all 16 cases, and SIRD and Homa within 3%. With incasts, b and c depend on which messages meet one. Over 6 seeds SIRD has 3.61 to 3.71 for b and 5.43 to 5.99 for c, and Homa 5.31 to 5.43 and 6.76 to 7.83. 3 of these 4 ranges include the paper's value, and SIRD's for b ends 1% below it. For ExpressPass the paper's table has the same 3 numbers for b and for c with incast, so one of the two may be a slip.
+Without incasts, SIRD, Homa and ExpressPass are within 5% of the paper in all 16 cases, and SIRD and Homa within 3%. With incasts, b and c depend on which messages meet one. Over 6 seeds SIRD has 3.61 to 3.71 for b and 5.43 to 5.99 for c, and Homa 5.31 to 5.43 and 6.76 to 7.83. The paper's value is in 3 of these 4 ranges, and SIRD's for b ends 1% below it. For ExpressPass the paper's table has the same 3 numbers for b and for c with incast, so one of the two may be a slip.
 
 The next table is the largest goodput of a host over the 8 loads, in Gb/s.
 

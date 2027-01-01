@@ -31,6 +31,22 @@ Every flow is 2 MB. FCT is in µs, and each entry is the range over 4 seeds. EVs
 
 In the last row uet-htsim runs with `-sleek`, which counts packets that arrived out of order, and margay with a reordering window of 18 µs, 1.5 base RTTs.
 
+## DCTCP in place of NSCC
+
+uet-htsim has a second congestion control for the sender, which it calls DCTCP. The window grows by 1 packet per RTT, and an ACK with an ECN mark takes a third of its bytes off. `examples/ue_1_1.rs` has the same rules in 30 lines, outside of margay, as a study would add its own. All ranges over 4 seeds overlap, in FCT and in retransmissions:
+
+| Scenario | Median FCT, uet-htsim | margay | Max FCT, uet-htsim | margay | Retransmissions, uet-htsim | margay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 flow | 176.2 | 176.2 | 176.2 | 176.2 | 0 | 0 |
+| 2:1 incast | 334.6 to 337.5 | 333.2 to 338.8 | 338.9 to 352.7 | 338.9 to 344.9 | 28 to 35 | 30 to 37 |
+| 15:1 | 2,298 to 2,360 | 2,327 to 2,379 | 2,471 to 2,502 | 2,468 to 2,491 | 819 to 826 | 821 to 825 |
+| 127:1 | 20,780 to 20,825 | 20,748 to 20,826 | 21,042 to 21,052 | 21,042 to 21,059 | 72,728 to 72,940 | 72,643 to 73,130 |
+| Permutation, 16 hosts | 191.6 to 196.7 | 191.5 to 198.0 | 203.6 to 216.6 | 194.9 to 225.2 | 0 | 0 |
+| 128 hosts | 196.4 to 199.4 | 196.8 to 198.8 | 219.4 to 222.2 | 217.3 to 224.6 | 0 to 5 | 0 to 7 |
+| 1,024 hosts | 199.9 to 200.9 | 199.1 to 200.3 | 227.4 to 230.9 | 222.1 to 232.7 | 0 to 2 | 0 to 10 |
+
+In the permutations the last flow takes 6% to 11% longer than with NSCC, in both simulators.
+
 ## All-to-all
 
 Every host sends 1 MB to each other host, the host after it first, and a fixed number of transfers at a time. When one ends the next begins. The table shows when the last transfer ended in ms, as the range over 4 seeds.
@@ -114,6 +130,7 @@ The throughput under CBFC is what the credits last for. At 500 m the credits of 
 $ htsim_uec -tm connection_matrices/incast.cm -sender_cc_only -end 30000 -seed 1
 $ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1
 $ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1 cc=rccc
+$ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1 cc=dctcp
 $ cargo run --release --features mimalloc --example ue_1_1 -- 8 perm_128n_128c_2MB.cm seed=1 spraying=oblivious
 $ cargo run --release --features mimalloc --example ue_1_1 -- 8 all-to-all peers=2 seed=1 write=all-to-all.cm
 $ cargo run --release --features mimalloc --example ue_1_1 -- 4 incast.cm seed=1 trim=0 reordering=18

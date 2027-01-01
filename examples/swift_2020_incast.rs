@@ -15,8 +15,8 @@ use margay::kernel::{Duration, NodeId, Parallel, Time};
 use margay::model::presets::csg_htsim_841d9e7::{SWIFT, swift};
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::Config;
-use margay::model::roce::control::{Feedback, RateControl};
 use margay::model::roce::swift::{Hops, Swift};
+use margay::model::roce::{CongestionControl, Feedback};
 use margay::model::{Flow, HostId, Link, Network, Queue, Rate, Roce, Speed};
 use options::Options;
 use std::error::Error;
@@ -32,7 +32,7 @@ struct Measured {
     rtts: (u64, u64),
 }
 
-impl RateControl for Measured {
+impl CongestionControl for Measured {
     type Telemetry = Hops;
 
     fn on_ack(&mut self, ack: &Feedback<Hops>) {

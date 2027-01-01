@@ -28,7 +28,7 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::infiniflow_2026::{self as preset, cbfc, pfc, queues};
 use margay::model::program::infiniflow::{self, InfiniFlow};
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::roce::{self, Header, Record as Completion};
 use margay::model::{
     Buffer, Flow, HostId, LeafSpine, Link, MessageHandler, Multipath, Network, Program, Queue,

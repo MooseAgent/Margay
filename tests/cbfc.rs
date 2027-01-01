@@ -5,7 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::{hpcc_2019, ieee_802_3dj_2026::ethernet};
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::{
     Buffer, Cbfc, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, LossReason,
     Network, NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Rate, Record, Roce,

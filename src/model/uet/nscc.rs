@@ -4,8 +4,10 @@
 //! whole numbers throughout, where the pseudocode has floating point of no set precision.
 //! not written: the receiver's window penalty (3.6.13.2), delay from CSIG (3.6.13.10)
 
+use super::congestion::{CongestionControl, Feedback, NackCause};
 use crate::kernel::{Duration, Time};
 use crate::model::Speed;
+use std::sync::Arc;
 
 /// parts per million
 const PPM: u128 = 1_000_000;
@@ -57,24 +59,58 @@ pub struct Config {
     pub average_for_invalid: bool,
 }
 
-/// a NACK's cause, as far as NSCC tells causes apart
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[non_exhaustive]
-pub(super) enum Nack {
-    Trimmed,
-    /// no congestion response if RCCC is on too: it handles the last hop
-    TrimmedLastHop {
-        rccc: bool,
-    },
-    Other,
+/// one per PDC. all that are clones of one share its parameters
+#[derive(Clone, Debug)]
+pub struct Nscc {
+    config: Arc<Config>,
+    state: State,
 }
 
-/// Table 3-98
+impl Nscc {
+    pub fn new(config: Config) -> Nscc {
+        Nscc {
+            state: State::new(&config),
+            config: Arc::new(config),
+        }
+    }
+
+    pub fn cwnd(&self) -> u64 {
+        self.state.cwnd
+    }
+}
+
+impl CongestionControl for Nscc {
+    type Telemetry = ();
+
+    #[inline(always)]
+    fn window(&self) -> Option<u64> {
+        Some(self.state.cwnd)
+    }
+
+    fn start(&mut self, now: Time) {
+        self.state.start(now);
+    }
+
+    #[inline(always)]
+    fn on_ack(&mut self, feedback: &Feedback<()>) {
+        self.state.on_ack(&self.config, feedback);
+    }
+
+    fn on_nack(&mut self, feedback: &Feedback<()>, cause: NackCause) {
+        self.state.on_nack(&self.config, feedback, cause);
+    }
+
+    fn on_loss(&mut self, _: Time, bytes: u64) {
+        self.state.on_loss(&self.config, bytes);
+    }
+}
+
+/// Table 3-98, without `inflight`
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) struct Nscc {
+struct State {
+    /// `start` has been called
+    has_begun: bool,
     cwnd: u64,
-    /// below zero at times: the receiver rounds what it counts up to 256 bytes
-    inflight: i64,
     base_rtt: Duration,
     max_wnd: u64,
     /// arrived since quick adapt last looked
@@ -95,12 +131,12 @@ pub(super) struct Nscc {
     avg_delay: Duration,
 }
 
-impl Nscc {
-    pub fn new(config: &Config, now: Time) -> Nscc {
+impl State {
+    fn new(config: &Config) -> State {
         let max_wnd = config.max_wnd.max(config.mtu);
-        Nscc {
+        State {
+            has_begun: false,
             cwnd: max_wnd,
-            inflight: 0,
             base_rtt: config.base_rtt,
             max_wnd,
             achieved_bytes: 0,
@@ -111,47 +147,34 @@ impl Nscc {
             bytes_to_ignore: 0,
             bytes_ignored: 0,
             inc_bytes: 0,
-            last_adjust_time: now,
+            last_adjust_time: Time::ZERO,
             increase_mode: false,
-            last_dec_time: now,
+            last_dec_time: Time::ZERO,
             avg_delay: Duration::ZERO,
         }
     }
 
-    pub fn cwnd(&self) -> u64 {
-        self.cwnd
+    /// what arrived while there was nothing to send says nothing of the path, so quick adapt starts
+    /// over. the standard has no rule for this
+    fn start(&mut self, now: Time) {
+        if !self.has_begun {
+            (self.last_adjust_time, self.last_dec_time) = (now, now);
+            self.has_begun = true;
+        }
+        self.achieved_bytes = 0;
+        self.qa_endtime = None;
+        self.trigger_qa = false;
     }
 
-    pub fn inflight(&self) -> i64 {
-        self.inflight
-    }
-
-    pub fn can_send(&self, config: &Config) -> bool {
-        self.inflight + config.mtu as i64 <= self.cwnd as i64
-    }
-
-    /// the packet just counted by `on_send` should ask for an ACK: the window is full,
-    /// or too small for the receiver's `ack_gen_trigger` bytes to arrive without one
-    pub fn ack_request(&self, config: &Config, ack_gen_trigger: u64) -> bool {
-        (self.cwnd as i64 - self.inflight) < config.mtu as i64 || self.cwnd < ack_gen_trigger
-    }
-
-    pub fn on_send(&mut self, bytes: u64) {
-        self.inflight += bytes as i64;
-    }
-
-    /// an ACK that says `newly_rcvd_bytes` more have arrived. `marked`: the packet it
-    /// acknowledges arrived with ECN-CE. `rtt`: its RTT less the receiver's service
-    /// time, if the ACK can be matched to one transmission (3.6.13.1)
-    pub fn on_ack(
-        &mut self,
-        config: &Config,
-        now: Time,
-        newly_rcvd_bytes: u64,
-        marked: bool,
-        rtt: Option<Duration>,
-    ) {
-        self.inflight -= newly_rcvd_bytes as i64;
+    #[inline(always)]
+    fn on_ack(&mut self, config: &Config, feedback: &Feedback<()>) {
+        let Feedback {
+            now,
+            bytes: newly_rcvd_bytes,
+            marked,
+            rtt,
+            ..
+        } = *feedback;
         self.bytes_ignored += newly_rcvd_bytes;
         self.received_bytes += newly_rcvd_bytes;
         self.achieved_bytes += newly_rcvd_bytes;
@@ -165,7 +188,7 @@ impl Nscc {
             None if config.average_for_invalid => self.avg_delay,
             None => return,
         };
-        if self.quick_adapt(config, now, false, marked, delay) {
+        if self.quick_adapt(config, feedback, false, marked, delay) {
             return;
         }
         match (marked, delay >= config.target_qdelay) {
@@ -182,53 +205,26 @@ impl Nscc {
         }
     }
 
-    /// a NACK for a packet of `bytes`. `rtt` as for `on_ack`
-    pub fn on_nack(
-        &mut self,
-        config: &Config,
-        now: Time,
-        bytes: u64,
-        rtt: Option<Duration>,
-        cause: Nack,
-    ) {
-        self.inflight -= bytes as i64;
-        if let Some(rtt) = rtt {
+    fn on_nack(&mut self, config: &Config, feedback: &Feedback<()>, cause: NackCause) {
+        let bytes = feedback.bytes;
+        if let Some(rtt) = feedback.rtt {
             self.update_base_rtt(config, rtt);
-        }
-        if cause == Nack::Other {
-            return;
         }
         // a trimmed packet waited about as long as a full queue takes to drain
         self.update_delay(config, config.base_rtt, true);
         self.bytes_ignored += bytes;
-        if cause == (Nack::TrimmedLastHop { rccc: true }) {
+        if cause == (NackCause::TrimmedLastHop { rccc: true }) {
             return;
         }
         self.trigger_qa = true;
-        if !self.quick_adapt(config, now, true, true, Duration::ZERO) {
+        if !self.quick_adapt(config, feedback, true, true, Duration::ZERO) {
             self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu);
         }
     }
 
-    /// a packet of `bytes` timed out, or the SACKs say it is lost
-    pub fn on_inferred_loss(&mut self, config: &Config, bytes: u64) {
+    fn on_loss(&mut self, config: &Config, bytes: u64) {
         self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu);
         self.bytes_ignored += bytes;
-        self.inflight -= bytes as i64;
-    }
-
-    /// a packet of `bytes` counted by `on_inferred_loss` has arrived after all, before it
-    /// was sent again: `on_ack` takes it out of what is in flight a second time
-    pub fn on_spurious_loss(&mut self, bytes: u64) {
-        self.inflight += bytes as i64;
-    }
-
-    /// there is something to send again. what arrived while there was not says nothing of
-    /// the path, so quick adapt starts over. the standard has no rule for this
-    pub fn restart(&mut self) {
-        self.achieved_bytes = 0;
-        self.qa_endtime = None;
-        self.trigger_qa = false;
     }
 
     fn update_base_rtt(&mut self, config: &Config, rtt: Duration) {
@@ -257,7 +253,7 @@ impl Nscc {
     fn quick_adapt(
         &mut self,
         config: &Config,
-        now: Time,
+        feedback: &Feedback<()>,
         is_loss: bool,
         marked: bool,
         delay: Duration,
@@ -265,6 +261,7 @@ impl Nscc {
         if !config.quick_adapt {
             return false;
         }
+        let now = feedback.now;
         let mut done_or_ignore = false;
         if self.bytes_ignored < self.bytes_to_ignore && marked {
             done_or_ignore = true;
@@ -274,7 +271,7 @@ impl Nscc {
                 && self.achieved_bytes < self.max_wnd >> config.qa_gate
             {
                 self.cwnd = self.achieved_bytes.max(config.mtu);
-                self.bytes_to_ignore = self.inflight.max(0) as u64;
+                self.bytes_to_ignore = feedback.in_flight;
                 self.bytes_ignored = 0;
                 self.trigger_qa = false;
                 done_or_ignore = true;
@@ -362,17 +359,53 @@ mod tests {
         Time::ZERO + Duration::from_us(us)
     }
 
+    /// with what is in flight, which the transport counts
+    struct Sender {
+        nscc: Nscc,
+        in_flight: u64,
+    }
+
+    impl Sender {
+        fn new(config: Config) -> Sender {
+            let mut nscc = Nscc::new(config);
+            nscc.start(Time::ZERO);
+            Sender { nscc, in_flight: 0 }
+        }
+
+        fn cwnd(&self) -> u64 {
+            self.nscc.cwnd()
+        }
+
+        fn ack(&mut self, now: Time, bytes: u64, marked: bool, rtt: Duration) {
+            self.in_flight = self.in_flight.saturating_sub(bytes);
+            self.nscc.on_ack(&Feedback {
+                in_flight: self.in_flight,
+                marked,
+                rtt: Some(rtt),
+                ..Feedback::new(now, bytes, &())
+            });
+        }
+
+        fn nack(&mut self, now: Time, rtt: Option<Duration>, cause: NackCause) {
+            self.in_flight = self.in_flight.saturating_sub(MTU);
+            let feedback = Feedback {
+                in_flight: self.in_flight,
+                rtt,
+                ..Feedback::new(now, MTU, &())
+            };
+            self.nscc.on_nack(&feedback, cause);
+        }
+    }
+
     /// a flow that sent 50 packets and took 25 of them for lost: a window of 125,000
-    fn halved(config: &Config) -> Nscc {
-        let mut nscc = Nscc::new(config, Time::ZERO);
-        for _ in 0..50 {
-            nscc.on_send(MTU);
-        }
+    fn halved() -> Sender {
+        let mut sender = Sender::new(config());
         for _ in 0..25 {
-            nscc.on_inferred_loss(config, MTU);
+            sender.nscc.on_loss(Time::ZERO, MTU);
         }
-        assert_eq!((nscc.cwnd(), nscc.inflight()), (125_000, 100_000));
-        nscc
+        sender.in_flight = 25 * MTU;
+        assert_eq!(sender.cwnd(), 125_000);
+        sender
     }
 
     #[test]
@@ -398,35 +431,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_full_window_stops_the_sender() {
-        let config = config();
-        let mut nscc = Nscc::new(&config, Time::ZERO);
-        let mut sent = 0;
-        while nscc.can_send(&config) {
-            nscc.on_send(MTU);
-            sent += 1;
-        }
-        // 225,000 / 4,000, rounded down
-        assert_eq!(sent, 56);
-        assert!(nscc.ack_request(&config, 16_384));
-    }
-
     /// a packet of a byte over short cables has an RTT of 100 ns, in which the link carries
     /// 1,250 bytes. a full packet may go all the same, and the next once it is acknowledged
     #[test]
     fn a_window_holds_a_packet_however_short_the_rtt() {
-        let config = config();
-        let mut nscc = Nscc::new(&config, Time::ZERO);
+        let mut sender = Sender::new(config());
         let mut now = Time::ZERO;
         for bytes in std::iter::once(65).chain([MTU; 20]) {
-            assert!(nscc.can_send(&config));
-            nscc.on_send(bytes);
+            assert!(sender.cwnd() >= MTU);
             now = now + Duration::from_ns(100);
-            nscc.on_ack(&config, now, bytes, false, Some(Duration::from_ns(100)));
+            sender.ack(now, bytes, false, Duration::from_ns(100));
         }
-        assert_eq!(nscc.base_rtt, Duration::from_ns(100));
-        assert_eq!(nscc.cwnd(), MTU);
+        assert_eq!(sender.nscc.state.base_rtt, Duration::from_ns(100));
+        assert_eq!(sender.cwnd(), MTU);
     }
 
     /// no mark, delay of 3 µs below a target of 9: each ACK of 4,000 bytes adds
@@ -435,44 +452,42 @@ mod tests {
     /// 125,000 = 2,304, less one byte of rounding
     #[test]
     fn below_target_the_window_grows_with_the_distance() {
-        let config = config();
-        let mut nscc = halved(&config);
-        let rtt = Some(BASE + Duration::from_us(3));
+        let mut sender = halved();
+        let rtt = BASE + Duration::from_us(3);
         for ack in 1..=9 {
-            assert_eq!(nscc.cwnd(), 125_000, "before ACK {ack}");
-            nscc.on_ack(&config, us(1), MTU, false, rtt);
+            assert_eq!(sender.cwnd(), 125_000, "before ACK {ack}");
+            sender.ack(us(1), MTU, false, rtt);
         }
-        assert_eq!(nscc.cwnd(), 125_000 + 2_303);
+        assert_eq!(sender.cwnd(), 125_000 + 2_303);
         // at the target the distance is nothing: fair increase, 5 MTU x 4,000 an ACK.
         // the period of 12 µs has passed, so the first ACK takes its own 80,000,000 /
         // 127,303 = 628 at once, and eta, 600
-        let rtt = Some(BASE + Duration::from_us(9));
-        nscc.on_ack(&config, us(13), MTU, false, rtt);
-        assert_eq!(nscc.cwnd(), 127_303 + 628 + 600);
+        let rtt = BASE + Duration::from_us(9);
+        sender.ack(us(13), MTU, false, rtt);
+        assert_eq!(sender.cwnd(), 127_303 + 628 + 600);
         // then again after 9 ACKs: 9 x 80,000,000 / 128,531 = 5,601
         for _ in 0..9 {
-            assert_eq!(nscc.cwnd(), 128_531);
-            nscc.on_ack(&config, us(13), MTU, false, rtt);
+            assert_eq!(sender.cwnd(), 128_531);
+            sender.ack(us(13), MTU, false, rtt);
         }
-        assert_eq!(nscc.cwnd(), 128_531 + 5_601);
+        assert_eq!(sender.cwnd(), 128_531 + 5_601);
     }
 
     /// marked and above target: cwnd shrinks by gamma times the share of the average
     /// delay above target, once per base RTT, and to no less than half
     #[test]
     fn above_target_the_window_shrinks_by_the_excess() {
-        let config = config();
-        let mut nscc = Nscc::new(&config, Time::ZERO);
-        let rtt = Some(BASE + Duration::from_us(18));
+        let mut sender = Sender::new(config());
+        let rtt = BASE + Duration::from_us(18);
         let (mut now, mut cuts) = (us(100), Vec::new());
         for _ in 0..2_000 {
             now = now + Duration::from_ns(100);
-            let (before, average) = (nscc.cwnd(), nscc.avg_delay);
-            nscc.on_ack(&config, now, MTU, true, rtt);
-            if nscc.cwnd() < before {
+            let (before, average) = (sender.cwnd(), sender.nscc.state.avg_delay);
+            sender.ack(now, MTU, true, rtt);
+            if sender.cwnd() < before {
                 // the average the cut saw has this ACK's sample in it
                 let seen = (average.as_ps() as f64) * 0.9875 + 18e6 * 0.0125;
-                cuts.push((now, before, nscc.cwnd(), seen));
+                cuts.push((now, before, sender.cwnd(), seen));
             }
         }
         assert!(cuts.len() > 5, "{}", cuts.len());
@@ -490,22 +505,16 @@ mod tests {
         }
         // an average of 18 µs is twice the target: 1 - 0.8 / 2 = 0.6 of the window each
         // time, until one packet is left, and eta once a period
-        assert!(nscc.cwnd() <= MTU + config.eta, "{}", nscc.cwnd());
+        assert!(sender.cwnd() <= MTU + config().eta, "{}", sender.cwnd());
         // a delay of 900 µs: the first ACK puts the average at 900 / 80 = 11.25 µs, and
         // the window at 1 - 0.8 x 2.25 / 11.25 = 0.84. a base RTT later the average is
         // far above target, the share would be near 0.2, and half is kept
-        let mut far = Nscc::new(&config, Time::ZERO);
-        let rtt = Some(BASE + Duration::from_us(900));
+        let mut far = Sender::new(config());
+        let rtt = BASE + Duration::from_us(900);
         let mut cuts = Vec::new();
         for ack in 0..200 {
             let before = far.cwnd();
-            far.on_ack(
-                &config,
-                us(100) + Duration::from_ns(100) * ack,
-                0,
-                true,
-                rtt,
-            );
+            far.ack(us(100) + Duration::from_ns(100) * ack, 0, true, rtt);
             if far.cwnd() < before {
                 cuts.push((before, far.cwnd()));
             }
@@ -522,80 +531,63 @@ mod tests {
     /// the marks of what was in flight then are passed over
     #[test]
     fn quick_adapt_sets_the_window_to_what_arrived() {
-        let config = config();
-        let mut nscc = Nscc::new(&config, Time::ZERO);
-        for _ in 0..50 {
-            nscc.on_send(MTU);
-        }
-        let rtt = Some(BASE + Duration::from_us(30));
-        nscc.on_nack(&config, us(100), MTU, rtt, Nack::Trimmed);
+        let mut sender = Sender::new(config());
+        sender.in_flight = 50 * MTU;
+        let rtt = BASE + Duration::from_us(30);
+        sender.nack(us(100), Some(rtt), NackCause::Trimmed);
         // the first NACK only starts the interval: one packet off the window
-        assert_eq!((nscc.cwnd(), nscc.inflight()), (221_000, 196_000));
+        assert_eq!((sender.cwnd(), sender.in_flight), (221_000, 196_000));
         for _ in 0..5 {
-            nscc.on_ack(&config, us(110), MTU, true, rtt);
+            sender.ack(us(110), MTU, true, rtt);
         }
         // marked, but the average delay is still low: no decrease, and eta for the period
-        assert_eq!(nscc.cwnd(), 221_600);
+        assert_eq!(sender.cwnd(), 221_600);
         // 12 + 9 µs after the NACK. 6 ACKs make 24,000 bytes, under 225,000 / 8
-        nscc.on_ack(&config, us(121), MTU, true, rtt);
-        assert_eq!((nscc.cwnd(), nscc.inflight()), (24_000, 172_000));
+        sender.ack(us(121), MTU, true, rtt);
+        assert_eq!((sender.cwnd(), sender.in_flight), (24_000, 172_000));
         // 172,000 bytes were in flight: their marks do not shrink the window
         let mut later = us(200);
         for _ in 0..42 {
             later = later + Duration::from_us(1);
-            nscc.on_ack(&config, later, MTU, true, rtt);
-            assert_eq!(nscc.cwnd(), 24_000);
+            sender.ack(later, MTU, true, rtt);
+            assert_eq!(sender.cwnd(), 24_000);
         }
         for _ in 0..200 {
             later = later + Duration::from_us(1);
-            nscc.on_ack(&config, later, MTU, true, rtt);
+            sender.ack(later, MTU, true, rtt);
         }
-        assert!(nscc.cwnd() < 24_000);
+        assert!(sender.cwnd() < 24_000);
     }
 
     #[test]
     fn quick_adapt_leaves_a_window_that_delivers() {
-        let config = config();
-        let mut nscc = Nscc::new(&config, Time::ZERO);
-        let rtt = Some(BASE + Duration::from_us(1));
-        nscc.on_nack(&config, us(100), MTU, rtt, Nack::Trimmed);
+        let mut sender = Sender::new(config());
+        let rtt = BASE + Duration::from_us(1);
+        sender.nack(us(100), Some(rtt), NackCause::Trimmed);
         // one packet arrived in the interval: a window of one packet
-        nscc.on_ack(&config, us(121), MTU, false, rtt);
-        assert_eq!(nscc.cwnd(), 4_000);
+        sender.ack(us(121), MTU, false, rtt);
+        assert_eq!(sender.cwnd(), 4_000);
         // 9 ACKs make 36,000 bytes, over 225,000 / 8 = 28,125: the path delivers
-        let mut nscc = Nscc::new(&config, Time::ZERO);
-        nscc.on_nack(&config, us(100), MTU, rtt, Nack::Trimmed);
+        let mut sender = Sender::new(config());
+        sender.nack(us(100), Some(rtt), NackCause::Trimmed);
         for _ in 0..8 {
-            nscc.on_ack(&config, us(120), MTU, false, rtt);
+            sender.ack(us(120), MTU, false, rtt);
         }
-        nscc.on_ack(&config, us(121), MTU, false, rtt);
-        assert!(nscc.cwnd() > 200_000, "{}", nscc.cwnd());
+        sender.ack(us(121), MTU, false, rtt);
+        assert!(sender.cwnd() > 200_000, "{}", sender.cwnd());
     }
 
     /// what a NACK takes from the window by its cause (3.6.13.5, OnNACK)
     #[test]
     fn a_nack_counts_by_its_cause() {
-        let config = config();
         let after = |cause| {
-            let mut nscc = Nscc::new(&config, Time::ZERO);
-            nscc.on_send(MTU);
-            nscc.on_nack(&config, us(50), MTU, None, cause);
-            (
-                nscc.cwnd(),
-                nscc.inflight(),
-                nscc.avg_delay > Duration::ZERO,
-            )
+            let mut sender = Sender::new(config());
+            sender.nack(us(50), None, cause);
+            sender.cwnd()
         };
-        assert_eq!(after(Nack::Trimmed), (221_000, 0, true));
-        assert_eq!(
-            after(Nack::TrimmedLastHop { rccc: false }),
-            (221_000, 0, true)
-        );
-        assert_eq!(
-            after(Nack::TrimmedLastHop { rccc: true }),
-            (225_000, 0, true)
-        );
-        assert_eq!(after(Nack::Other), (225_000, 0, false));
+        assert_eq!(after(NackCause::Trimmed), 221_000);
+        assert_eq!(after(NackCause::TrimmedLastHop { rccc: false }), 221_000);
+        assert_eq!(after(NackCause::TrimmedLastHop { rccc: true }), 225_000);
     }
 
     /// once a window's worth has arrived with no delay, every byte that arrives adds a
@@ -606,13 +598,12 @@ mod tests {
     /// what 6 ACKs had left: 288,000,000 / 138,095 = 2,085
     #[test]
     fn with_no_delay_the_window_grows_fast() {
-        let config = config();
-        let ack = |nscc: &mut Nscc, delay| {
-            nscc.on_ack(&config, us(1), MTU, false, Some(BASE + delay));
-            nscc.cwnd()
+        let ack = |sender: &mut Sender, delay| {
+            sender.ack(us(1), MTU, false, BASE + delay);
+            sender.cwnd()
         };
-        let mut nscc = halved(&config);
-        let cwnd: Vec<u64> = (0..121).map(|_| ack(&mut nscc, Duration::ZERO)).collect();
+        let mut sender = halved();
+        let cwnd: Vec<u64> = (0..121).map(|_| ack(&mut sender, Duration::ZERO)).collect();
         assert_eq!(
             [cwnd[8], cwnd[17], cwnd[26], cwnd[32]],
             [128_455, 131_818, 135_095, 135_095]
@@ -622,22 +613,21 @@ mod tests {
             [136_095, 137_095, 140_180, 141_180]
         );
         assert_eq!([cwnd[119], cwnd[120]], [224_180, 225_000]);
-        let mut nscc = halved(&config);
-        let fast = (0..40).map(|_| ack(&mut nscc, Duration::ZERO)).last();
+        let mut sender = halved();
+        let fast = (0..40).map(|_| ack(&mut sender, Duration::ZERO)).last();
         assert_eq!(fast, Some(144_180));
-        assert_eq!(ack(&mut nscc, Duration::from_us(2)), 144_180);
-        assert_eq!(ack(&mut nscc, Duration::ZERO), 144_180);
+        assert_eq!(ack(&mut sender, Duration::from_us(2)), 144_180);
+        assert_eq!(ack(&mut sender, Duration::ZERO), 144_180);
     }
 
     /// a lower RTT lowers the base RTT, and the largest window with it
     #[test]
     fn the_largest_window_follows_the_base_rtt() {
-        let config = config();
-        let mut nscc = Nscc::new(&config, Time::ZERO);
-        nscc.on_ack(&config, us(1), MTU, false, Some(Duration::from_us(8)));
-        assert_eq!(nscc.base_rtt, Duration::from_us(8));
+        let mut sender = Sender::new(config());
+        sender.ack(us(1), MTU, false, Duration::from_us(8));
+        assert_eq!(sender.nscc.state.base_rtt, Duration::from_us(8));
         // 1.5 x 8 µs at 100 Gb/s
-        nscc.on_ack(&config, us(20), MTU, false, Some(Duration::from_us(8)));
-        assert_eq!(nscc.cwnd(), 150_000);
+        sender.ack(us(20), MTU, false, Duration::from_us(8));
+        assert_eq!(sender.cwnd(), 150_000);
     }
 }

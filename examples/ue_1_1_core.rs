@@ -11,6 +11,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::uet_htsim_65ea315::{self, DELAY, EVS, HEADER, MSS, SPRAYING};
 use margay::model::presets::{pfabric_2013, ue_1_1};
+use margay::model::uet::Nscc;
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
     FatTree, Flow, HostId, Link, Network, Queue, Random, Rate, Record, Speed, Trimming, Uet,
@@ -45,10 +46,11 @@ fn run(flows: &[Arrival], core: bool, threads: usize) -> Result<(Vec<u64>, u64),
     };
     let queues = [Queue::new(2 * bdp), data];
     let own = [Queue::new(u64::MAX); 2];
-    let config = uet_htsim_65ea315::uet(SPEED, base_rtt, bdp, true);
+    let config = uet_htsim_65ea315::uet(SPEED, bdp);
+    let control = Nscc::new(uet_htsim_65ea315::nscc(SPEED, base_rtt, true));
     let host = |number| {
         let spray = Spray::new(SPRAYING, EVS, Random::new(1, number, 0));
-        (Uet::new(config, spray), ())
+        (Uet::new(config, control.clone(), spray), ())
     };
     let mut network = Network::new(1);
     let slow = link(SPEED, DELAY);

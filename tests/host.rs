@@ -9,8 +9,9 @@ use margay::model::paths::Spray;
 use margay::model::presets::{
     csg_htsim_841d9e7, ns3_datacenter_4dd55d8, ue_1_1, uet_htsim_65ea315,
 };
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::tcp::{self, Algorithm, Tcp};
+use margay::model::uet::Nscc;
 use margay::model::{
     Application, Clock, Clocked, Device, Either, FatTree, Flow, Host, HostId, LeafSpine, Link,
     Loss, LossModel, LossReason, Ndp, Network, NetworkError, Nic, OpenLoop, Packet, PerPort, Queue,
@@ -441,11 +442,12 @@ fn a_flow_leaves_at_a_port_that_leads_to_its_receiver() {
     assert_eq!(two_fabrics(roce), [10, 50]);
     let speed = Speed::gbps(1_600);
     let rtt = Duration::from_us(2);
-    let config = uet_htsim_65ea315::uet(speed, rtt, ue_1_1::bdp(speed, rtt), true);
+    let config = uet_htsim_65ea315::uet(speed, ue_1_1::bdp(speed, rtt));
+    let control = Nscc::new(uet_htsim_65ea315::nscc(speed, rtt, true));
     let uet = |number| {
         let random = Random::new(1, number, 0);
         let spray = Spray::new(uet_htsim_65ea315::SPRAYING, uet_htsim_65ea315::EVS, random);
-        Uet::new(config, spray)
+        Uet::new(config, control.clone(), spray)
     };
     let [own, shared] = two_fabrics(uet);
     assert!(own > 0 && own < shared, "{own} and {shared}");

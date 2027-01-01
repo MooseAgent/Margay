@@ -2,7 +2,7 @@
 //! its arrival rate times what it holds, so it reacts to a queue and to its growth. from
 //! telemetry, or from the RTT alone (theta-PowerTCP)
 
-use super::control::{Feedback, RateControl, window};
+use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use crate::model::program::telemetry::PathMetadata;
@@ -100,7 +100,7 @@ impl PowerTcp {
     }
 }
 
-impl RateControl for PowerTcp {
+impl CongestionControl for PowerTcp {
     type Telemetry = PathMetadata;
 
     fn on_ack(&mut self, ack: &Feedback<PathMetadata>) {

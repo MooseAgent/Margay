@@ -45,7 +45,7 @@ fn switch(packets: u64) -> [Queue; 2] {
 const HOST: [Queue; 2] = [Queue::new(u64::MAX); 2];
 
 /// packets the switches trimmed, and packets they dropped
-fn lost<'a>(nodes: impl Iterator<Item = &'a Device<Uet>>) -> (u64, u64) {
+fn lost<'a>(nodes: impl Iterator<Item = &'a Device<Uet<()>>>) -> (u64, u64) {
     let ports = nodes
         .filter(|node| node.host().is_none())
         .flat_map(Device::ports);
@@ -76,7 +76,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let host = |number| {
         let random = Random::new(seed, number, 0);
         let spray = Spray::new(EQDS_SPRAYING, EQDS_EVS, random);
-        (Uet::new(config, spray), ())
+        (Uet::new(config, (), spray), ())
     };
     let queues = switch(queue);
     let k = k.parse()?;

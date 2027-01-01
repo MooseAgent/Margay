@@ -71,13 +71,12 @@ pub const fn rccc(speed: Speed, base_rtt: Duration) -> rccc::Config {
 }
 
 /// the transport as `main_uec.cpp` runs it by default, with queues of `queue` bytes
-pub const fn uet(speed: Speed, base_rtt: Duration, queue: u64, trimming: bool) -> Config {
+pub const fn uet(speed: Speed, queue: u64) -> Config {
     Config {
         mss: MSS,
         header: HEADER,
         class: 1,
         rtx_class: 1,
-        nscc: Some(nscc(speed, base_rtt, trimming)),
         rccc: None,
         start_psn: 0,
         // the sink counts whole packets against 16,384 bytes: every fourth full packet

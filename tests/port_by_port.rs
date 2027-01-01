@@ -10,6 +10,7 @@ use margay::model::paths::Spray;
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
+use margay::model::uet::Nscc;
 use margay::model::{
     Admission, Alpha, Asic, Buffer, Cbfc, CreditLimit, Descriptor, DeviceId, Events, ExpressPass,
     FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, Managed, MarkAt, Marking,
@@ -582,11 +583,12 @@ fn uet_on_two_planes() {
         network.cut_through(64);
         let speed = Speed::gbps(200);
         let rtt = Duration::from_us(10);
-        let config = uet_htsim_65ea315::uet(speed, rtt, 250_000, true);
+        let config = uet_htsim_65ea315::uet(speed, 250_000);
+        let control = Nscc::new(uet_htsim_65ea315::nscc(speed, rtt, true));
         let host = |number| {
             let random = Random::new(5, number, 0);
             let spray = Spray::new(uet_htsim_65ea315::SPRAYING, uet_htsim_65ea315::EVS, random);
-            (Uet::new(config, spray), ())
+            (Uet::new(config, control.clone(), spray), ())
         };
         let fabric = LeafSpine {
             leaves: 3,

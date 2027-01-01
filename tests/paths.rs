@@ -135,8 +135,7 @@ fn a_selection_hears_of_all_that_it_asked_for() {
     let arrived = Told::Feedback(Fate::Good);
     let tcp = tcp::Config::new(Duration::from_ms(1));
     let tcp = Tcp::with_paths(tcp, Algorithm::RENO, Diary::default());
-    let uet = uet(LINK.speed, Duration::from_us(5), 1 << 20, false);
-    let uet = Uet::new(uet, Diary::default());
+    let uet = Uet::new(uet(LINK.speed, 1 << 20), (), Diary::default());
     let first = [Begins, Connects, Next, Probed(true), arrived];
     for ([here, there], last) in [
         (

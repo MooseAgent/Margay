@@ -8,9 +8,9 @@ use margay::kernel::{Duration, Time};
 use margay::model::Rate;
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::telemetry::{HopMetadata, PathMetadata, Telemetry, TelemetryHeader};
-use margay::model::roce::control::{Feedback, FixedRate, RateControl};
 use margay::model::roce::swift::{self, FlowScaling, Hops, Swift};
 use margay::model::roce::{Config, Irn, Record, dcqcn, dctcp, hpcc, powertcp};
+use margay::model::roce::{CongestionControl, Feedback, FixedRate};
 use margay::model::{
     self, Alpha, Buffer, Device, Flow, HostId, Link, LossModel, Network, Pfc, Queue, Roce, Speed,
     Xoff,
@@ -27,7 +27,7 @@ const ACK: Duration = Duration::from_ps(60 * 80);
 /// a packet to the receiver and its ACK back, through one switch
 const RTT: Duration = Duration::from_ps(2 * (1_048 + 60) * 80 + 4_000_000);
 
-struct Ran<C: RateControl> {
+struct Ran<C: CongestionControl> {
     run: Both<Device<Roce<C>, (), Telemetry>>,
     hosts: Vec<margay::kernel::NodeId>,
     trace: Vec<(Time, Record)>,
@@ -35,7 +35,7 @@ struct Ran<C: RateControl> {
 
 /// senders 1.. to host 0 on one switch, `(start, bytes)` each. `loss`: on the links from
 /// host 0, which has the ACKs, and from the first sender
-fn run<C: RateControl + Send>(
+fn run<C: CongestionControl + Send>(
     (config, control): (Config, C),
     flows: &[(Duration, u64)],
     (queue, buffer, loss): (Queue, Option<Buffer>, [LossModel; 2]),
@@ -80,7 +80,7 @@ where
     }
 }
 
-impl<C: RateControl + Send> Ran<C>
+impl<C: CongestionControl + Send> Ran<C>
 where
     C::Telemetry: Send,
 {
@@ -131,7 +131,7 @@ const fn every(nth: u64) -> LossModel {
 #[derive(Clone)]
 struct Window(u64);
 
-impl RateControl for Window {
+impl CongestionControl for Window {
     type Telemetry = ();
 
     fn on_ack(&mut self, _: &Feedback<()>) {}
@@ -569,7 +569,7 @@ fn dctcp_keeps_its_queue_at_the_threshold() {
 
 /// an ACK whose packet left `port` of the one switch on its way after `us`, with twice what
 /// the link can do in a base RTT queued behind it. the port had sent `bytes` by then
-fn told<C: RateControl<Telemetry = PathMetadata>>(
+fn told<C: CongestionControl<Telemetry = PathMetadata>>(
     control: &mut C,
     (port, us, bytes): (u64, u64, u64),
 ) -> Rate {
@@ -586,7 +586,7 @@ fn told<C: RateControl<Telemetry = PathMetadata>>(
 
 /// what a link did is known from two ACKs of one path, in their order. the counters of
 /// another port say nothing beside those of the first
-fn learns_from_one_path<C: RateControl<Telemetry = PathMetadata>>(mut control: C) {
+fn learns_from_one_path<C: CongestionControl<Telemetry = PathMetadata>>(mut control: C) {
     let first = told(&mut control, (1, 100, 1_000_000));
     for other in [(2, 101, 10), (1, 102, 1_025_000), (2, 103, 25_010)] {
         assert_eq!(told(&mut control, other), first);

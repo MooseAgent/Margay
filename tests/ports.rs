@@ -7,8 +7,9 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::paths::{Spray, Spraying};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, hpcc_2019, mrc_2026, uet_htsim_65ea315};
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::tcp::{self, Algorithm};
+use margay::model::uet::Nscc;
 use margay::model::{
     Address, Application, Device, DeviceId, Flow, Forwarding, Homa, Host, HostId, Link, LinkState,
     Loss, LossReason, MessageHandler, Mptcp, Ndp, Network, NetworkError, NodeMap, OcsId, OpenLoop,
@@ -169,9 +170,10 @@ fn a_host_is_reached_at_the_port_it_has_in_a_network() {
     let roce = |_| Roce::new(hpcc_2019::roce(48, 60, false, false), FixedRate(line));
     let ndp = |number| Ndp::new(csg_htsim_841d9e7::ndp(LINK.speed), random(number));
     let uet = |number| {
-        let config = uet_htsim_65ea315::uet(LINK.speed, rtt, 1 << 30, false);
+        let config = uet_htsim_65ea315::uet(LINK.speed, 1 << 30);
+        let control = Nscc::new(uet_htsim_65ea315::nscc(LINK.speed, rtt, false));
         let spray = Spray::new(uet_htsim_65ea315::SPRAYING, 64, random(number));
-        Uet::new(config, spray)
+        Uet::new(config, control, spray)
     };
     let config = tcp::Config::new(Duration::from_ms(5));
     let tcp = |_| Tcp::new(config, Algorithm::RENO);
@@ -278,10 +280,12 @@ fn a_sender_knows_which_of_its_ports_the_receiver_means() {
     let sent = |order: [usize; 2]| {
         let mut network = Network::<Uet>::new(1);
         let switches = [(); 2].map(|()| network.switch(LATENCY));
-        let config = mrc_2026::mrc(2, LINK.speed, Duration::from_us(3));
+        let rtt = Duration::from_us(3);
+        let control = Nscc::new(mrc_2026::nscc(2, LINK.speed, rtt));
         let hosts = [[0, 1], order].map(|order| {
             let spray = Spray::new(Spraying::Oblivious, 64, Random::new(1, 0, 0));
-            let host = network.unattached_host(Uet::new(config, spray), ());
+            let uet = Uet::new(mrc_2026::mrc(rtt), control.clone(), spray);
+            let host = network.unattached_host(uet, ());
             for place in order {
                 (network.attach(host, switches[place], LINK, (&ROOMY, &ROOMY))).unwrap();
             }

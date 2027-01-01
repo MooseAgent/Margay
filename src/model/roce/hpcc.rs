@@ -3,7 +3,7 @@
 //! one rate for the path. what a link did is the difference between two ACKs, so the first
 //! one on another path only begins again
 
-use super::control::{Feedback, RateControl, window};
+use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use crate::model::program::telemetry::PathMetadata;
@@ -75,7 +75,7 @@ impl Hpcc {
     }
 }
 
-impl RateControl for Hpcc {
+impl CongestionControl for Hpcc {
     type Telemetry = PathMetadata;
 
     fn on_ack(&mut self, ack: &Feedback<PathMetadata>) {

@@ -6,7 +6,7 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::program::conweave::{ConWeave, Config, Counters};
-use margay::model::roce::control::FixedRate;
+use margay::model::roce::FixedRate;
 use margay::model::roce::{self, Roce};
 use margay::model::{
     Device, Flow, Link, LossModel, MarkAt, Marking, Network, OpenLoop, Queue, Rate, Record, Speed,

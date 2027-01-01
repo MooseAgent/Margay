@@ -14,8 +14,9 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::uet_htsim_65ea315::uet;
+use margay::model::presets::uet_htsim_65ea315::{nscc, uet};
 use margay::model::program::Forwarding;
+use margay::model::uet::Nscc;
 use margay::model::{
     Application, Connections, DeviceId, Either, Flow, Host, HostId, Link, MessageHandler, Network,
     OcsId, PerPort, Queue, ReceivedFlow, Record, Source, Speed, Uet, WhileDown,
@@ -139,7 +140,7 @@ enum Message {
 const BYTES: u32 = 64;
 
 /// an Ultra Ethernet NIC at every port
-type Nics = PerPort<Uet<()>>;
+type Nics = PerPort<Uet<Nscc, ()>>;
 
 impl MessageHandler<Message> for Nics {}
 
@@ -526,7 +527,8 @@ fn main() -> Result<(), Fail> {
     let queues = [Queue::new(1 << 30); 2];
     // for one phase at a time, or for each
     let fibers = if asks { 2 } else { 4 };
-    let nic = Uet::new(uet(speed, FIBER * 4, 1 << 20, false), ());
+    let control = Nscc::new(nscc(speed, FIBER * 4, false));
+    let nic = Uet::new(uet(speed, 1 << 20), control, ());
     let mut host = |app| {
         let nics = PerPort::new((0..=fibers).map(|_| nic.clone()));
         network.host(switch, MANAGEMENT, (&queues, &queues), nics, app)

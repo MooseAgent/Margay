@@ -7,7 +7,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ns3_datacenter_4dd55d8 as preset;
 use margay::model::presets::pfabric_2013::WEB_SEARCH;
 use margay::model::program::{Asic, Program};
-use margay::model::roce::{self, control::FixedRate};
+use margay::model::roce::{self, FixedRate};
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{

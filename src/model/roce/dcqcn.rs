@@ -3,7 +3,7 @@
 //! the paper's sender cuts as a CNP comes. the one in the HPCC authors' simulator, which
 //! they took from a NIC, looks every few microseconds whether one has come
 
-use super::control::{Feedback, RateControl, window};
+use super::congestion::{CongestionControl, Feedback, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 
@@ -202,7 +202,7 @@ impl Cut {
     }
 }
 
-impl RateControl for Dcqcn {
+impl CongestionControl for Dcqcn {
     type Telemetry = ();
 
     fn on_ack(&mut self, ack: &Feedback<()>) {

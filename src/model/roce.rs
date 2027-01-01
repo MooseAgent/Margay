@@ -4,13 +4,15 @@
 //! simplified: an ACK says that a packet arrived marked, where a NIC sends a CNP of its own
 
 pub mod bolt;
-pub mod control;
+mod congestion;
 pub mod dcqcn;
 pub mod dctcp;
 pub mod hpcc;
 pub mod powertcp;
 pub mod swift;
 pub mod timely;
+
+pub use congestion::{CongestionControl, Feedback, FixedRate, Progress};
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
@@ -20,7 +22,6 @@ use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
-use control::{Feedback, Progress, RateControl};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::hash::Hash;
@@ -72,7 +73,7 @@ pub struct Irn {
 
 /// `C`: congestion control. each flow has a clone
 #[derive(Clone)]
-pub struct Roce<C: RateControl> {
+pub struct Roce<C: CongestionControl> {
     config: Config,
     control: C,
     sending: BTreeMap<u32, Box<Sending<C>>>,
@@ -239,7 +240,7 @@ pub enum Record {
     GoBackN { flow: u32, to: u64 },
 }
 
-impl<C: RateControl> Roce<C> {
+impl<C: CongestionControl> Roce<C> {
     pub fn new(config: Config, control: C) -> Roce<C> {
         assert!(config.mss > 0 && config.ack_every > 0);
         let classes = usize::from(config.class) + usize::from(config.classes);
@@ -465,7 +466,7 @@ fn psn(at: u64, config: &Config) -> u64 {
     at / u64::from(config.mss)
 }
 
-impl<C: RateControl> Sending<C> {
+impl<C: CongestionControl> Sending<C> {
     /// when it may send its next packet
     fn schedule(&mut self, config: &Config, now: Time) -> Time {
         self.ready = self.next_packet(config);
@@ -581,7 +582,7 @@ impl<C: RateControl> Sending<C> {
     }
 }
 
-impl<C: RateControl> Transport for Roce<C> {
+impl<C: CongestionControl> Transport for Roce<C> {
     type Header = Header<C::Telemetry>;
     type Timer = Timer;
     type Record = Record;

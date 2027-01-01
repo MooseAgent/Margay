@@ -19,9 +19,10 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::dctcp_2010;
-use margay::model::presets::uet_htsim_65ea315::{HEADER, MSS, SPRAYING, uet};
+use margay::model::presets::uet_htsim_65ea315::{HEADER, MSS, SPRAYING, nscc, uet};
 use margay::model::program::Forwarding;
 use margay::model::tcp::{self, Algorithm, EcnMode, Tcp};
+use margay::model::uet::Nscc;
 use margay::model::{
     Application, Connections, Either, FatTree, Flow, Host, HostId, Link, MarkAt, Marking,
     MessageHandler, Network, OcsId, PerPort, Queue, Random, Record, Source, Speed, Transport,
@@ -566,7 +567,8 @@ fn main() -> Result<(), Fail> {
             ];
             scenario(queues).run(|speed, host| {
                 let paths = Spray::new(SPRAYING, 64, Random::new(seed, host, 0));
-                Uet::new(uet(speed, rtt, bdp, true), paths)
+                let control = Nscc::new(nscc(speed, rtt, true));
+                Uet::new(uet(speed, bdp), control, paths)
             })
         }
         Some(other) => Err(format!("no transport={other}").into()),

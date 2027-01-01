@@ -234,7 +234,7 @@ impl<N: Node> Parallel<N> {
     /// let switch = network.switch(Duration::from_ns(250));
     /// let queues = [Queue::new(1 << 24)];
     /// let hosts = [(); 3].map(|()| {
-    ///     let nic = OpenLoop::new(Config { mss: 4_096, header: 64, class: 0, spray: false });
+    ///     let nic = OpenLoop::new(Config { mss: 4_096, header_size: 64, class: 0, spray: false });
     ///     let link = ethernet(800, cable(2));
     ///     network.host(switch, link, (&queues, &queues), nic, ()).unwrap()
     /// });

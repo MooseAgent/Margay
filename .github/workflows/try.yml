@@ -1,4 +1,4 @@
-# experiments, on this branch alone. runners of one kind differ, so each has several copies
+# experiments, on this branch alone: instructions of several versions on Arm
 name: try
 
 on:
@@ -13,19 +13,19 @@ defaults:
     shell: bash
 
 jobs:
-  try:
-    name: ${{ matrix.machine }} ${{ matrix.copy }}
+  arm:
     runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        copy: [1, 2, 3, 4]
-    timeout-minutes: 120
+        version: [before=f131bf3, paths=ecee71b]
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # the first version may be one of main
-      - run: git fetch -q origin main
-      - run: try/seeds.sh ${{ matrix.machine }} ${{ matrix.copy }}
+      - run: git fetch -q origin main try
+      - env:
+          VERSION: ${{ matrix.version }}
+        run: try/arm.sh "${VERSION%%=*}" "${VERSION#*=}"

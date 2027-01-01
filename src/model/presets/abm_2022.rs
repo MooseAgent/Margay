@@ -45,7 +45,7 @@ pub fn abm() -> Config<Header> {
         alphas: Arc::new([Alpha(1, 2); 2]),
         is_unscheduled: |segment| match segment {
             Header::Data { seq, .. } => *seq < 100_000,
-            Header::Ack { .. } => true,
+            Header::Ack { .. } | Header::Paths(_) => true,
         },
         unscheduled_alpha: Alpha(64, 1),
         interval: BASE_RTT,

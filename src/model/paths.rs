@@ -3,8 +3,10 @@
 //! (`Multipath::SourceRouting`). a transport asks its `PathSelection` for the value of each
 //! packet, and tells it what has become of those before
 
+mod repath;
 mod spray;
 
+pub use repath::{Moving, Repathing};
 pub use spray::{EvSet, Spray, Spraying};
 
 use super::directory::{Directory, HostId};

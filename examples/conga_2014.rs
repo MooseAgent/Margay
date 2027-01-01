@@ -13,13 +13,14 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
+use margay::model::paths::Repathing;
 use margay::model::presets::flowbender_2014::FLOWBENDER;
 use margay::model::presets::ns3_load_balance_41a1350::{self as preset, DELAY, SPEED};
 use margay::model::program::Program;
 use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
-use margay::model::tcp::{self, Header, Repathing, Tcp};
+use margay::model::tcp::{Header, Tcp};
 use margay::model::{
     Application, Flow, Host, Link, LossModel, Match, Network, PacketLoss, ReceivedFlow, Record,
     Speed, SwitchId,
@@ -96,11 +97,7 @@ impl Scenario {
                 network.link(*at, *above, link(speed), &preset::QUEUES)?;
             }
             for _ in 0..self.hosts {
-                let config = tcp::Config {
-                    repathing: self.repathing,
-                    ..preset::TCP
-                };
-                let tcp = Tcp::new(config, preset::RENO);
+                let tcp = Tcp::with_paths(preset::TCP, preset::RENO, self.repathing);
                 let queues = (&preset::QUEUES[..], &preset::QUEUES[..]);
                 hosts.push(network.host(*at, link(SPEED), queues, tcp, Receive)?);
             }

@@ -176,6 +176,11 @@ impl Board {
         self.lane.news
     }
 
+    /// the same of every TDN
+    pub fn news_of_all(&self) -> u64 {
+        self.news() + self.others.iter().map(|lane| lane.news).sum::<u64>()
+    }
+
     /// when the next segment of any TDN is due to be taken for lost
     pub fn due(&self) -> Option<Time> {
         let others = self.others.iter().filter_map(|lane| lane.due);
@@ -505,6 +510,7 @@ impl Board {
             lost: self.lost_bytes - sent.lost_bytes,
             app_limited: sent.app_limited,
             delivered: self.delivered,
+            sent: sent.at,
         });
         bytes
     }

@@ -1179,13 +1179,18 @@ impl<G: Copy> Port<G> {
     }
 
     /// at a time that `due` or `Wire::due` said: transmits the next packet. false if the port may
-    /// not send yet, as after an outage that has moved the time since
+    /// not send yet, or if a pause or an outage has moved the time since
     #[inline(always)]
     pub(super) fn tx_done(&mut self, now: Time, out: &mut impl Wire<Shim = G>) -> bool {
-        if now < self.tx.free_at {
-            if self.has_next() {
-                self.arm(now, out);
+        if now < self.due() {
+            if !self.tx.armed {
+                self.wait(now, out);
             }
+            return false;
+        }
+        // a packet may leave its shaper, and the wire is not free
+        if now < self.tx.free_at {
+            self.arm(now, out);
             return false;
         }
         self.tx.armed = false;
@@ -1268,7 +1273,7 @@ impl<G: Copy> Port<G> {
         (self.scheduler()).is_some_and(|scheduler| empty && scheduler.passes(now, class, bytes))
     }
 
-    /// the port is idle, and a packet that waits may have to wait for its shaper
+    /// nothing is to be sent once the wire is free, and a packet may have to wait for its shaper
     #[inline(always)]
     fn wait(&self, now: Time, out: &mut impl Wire<Shim = G>) {
         if let Some(slow_path) = self.slow_path()

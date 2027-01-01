@@ -47,6 +47,7 @@ pub fn homa(scheduled: u8) -> Config {
         mss: 1_442,
         header: 76,
         control_size: 64,
+        unscheduled: 9_328,
         rtt_bytes: 9_328,
         cutoffs: Arc::default(),
         by_bytes_left: false,

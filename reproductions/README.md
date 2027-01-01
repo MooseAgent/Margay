@@ -52,9 +52,10 @@ Each page takes published results, runs their scenario in margay, and compares. 
 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
-| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT of ns-3 in margay's range over 10 seeds in 9 of 14 cases, up to 4% below it in 3, and 5% and 9% above it in the 2 with DRILL |
+| [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT over 10 runs: with ECMP, LetFlow and CONGA the ranges overlap in all 12 cases, and averages are within 5%. With DRILL it is 6% and 10% lower |
+| [Silent failures](hermes-2017/README.md) as in Hermes, SIGCOMM 2017, under ECMP, LetFlow and CONGA | the Hermes authors' ns-3, 128 hosts | mean FCT over 10 runs: ranges overlap in all 27 cases, and averages are within 6%. At 50% load a black hole keeps 14% to 16% of flows from completing under CONGA, and 16% to 17% in ns-3 |
 | [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.4% for ConWeave and ECMP, and 2.6% for LetFlow |
-| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT of ns-3 in margay's range over 10 seeds in 3 of 4 cases, and 2% above it in 1 |
+| [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT over 10 runs: ranges overlap in 3 of 4 cases, and it is 4% lower in 1 |
 | | the paper, 8 to 24 flows between 2 racks | mean FCT within 10% |
 | [Protective ReRoute](protective-reroute-2023/README.md), SIGCOMM 2023 | the paper's model, 20,000 connections | the share of connections that have failed is within 0.5 points at all times |
 | [LinkGuardian](linkguardian-2023/README.md), SIGCOMM 2023 | testbed of 2 Tofino switches | speed of a link that corrupts packets within 2% at 100 Gb/s, goodput of CUBIC over it within 0.1% |

@@ -692,36 +692,22 @@ impl<P: PathSelection> Sender<P> {
         }
     }
 
-    /// the path of a packet that leaves at `port`, if there is one
-    #[inline(always)]
-    fn path<N: Nic<Uet<P>>>(
-        &mut self,
-        port: u32,
-        (flow, bytes, kind): (u32, u32, Kind),
-        (config, paths): (&Config, &mut P),
-        nic: &mut N,
-    ) -> Option<paths::Path> {
-        let of = Some(self.at(port));
-        let packet = Outgoing {
-            flow,
-            bytes,
-            kind,
-            alone: self.sent.is_empty(),
-        };
-        let connection = self.planes[port as usize].connection.as_mut()?;
-        paths.next(connection, packet, &mut HostEdge { nic, config, of })
-    }
-
-    /// that of a packet without data
+    /// the path of a packet without data that leaves at `port`, if there is one
     fn control_path<N: Nic<Uet<P>>>(
         &mut self,
         port: u32,
         (config, paths): (&Config, &mut P),
         nic: &mut N,
     ) -> Option<paths::Path> {
-        let flow = self.flows.front().map_or(0, |sending| sending.flow.id);
-        let packet = (flow, config.header, Kind::Control);
-        self.path(port, packet, (config, paths), nic)
+        let of = Some(self.at(port));
+        let packet = Outgoing {
+            flow: self.flows.front().map_or(0, |sending| sending.flow.id),
+            bytes: config.header,
+            kind: Kind::Control,
+            alone: self.sent.is_empty(),
+        };
+        let connection = self.planes[port as usize].connection.as_mut()?;
+        paths.next(connection, packet, &mut HostEdge { nic, config, of })
     }
 
     /// one packet on plane `port`: the lowest to send again, else the next of the flow
@@ -734,43 +720,44 @@ impl<P: PathSelection> Sender<P> {
         (config, paths): (&Config, &mut P),
         nic: &mut N,
     ) -> Option<bool> {
-        let now = nic.now();
-        let again = self.rtx.first().copied();
+        let (now, again) = (nic.now(), self.rtx.first().copied());
         let retx = again.is_some();
-        let (flow, bytes) = match again {
+        let (of, alone) = (Some(self.at(port)), self.sent.is_empty());
+        let plane = &mut self.planes[port as usize];
+        let (dst, connection) = (plane.to, plane.connection.as_mut()?);
+        let mut pick = |flow, bytes| {
+            let kind = match retx {
+                true => Kind::Retransmission,
+                false => Kind::Data,
+            };
+            let packet = Outgoing {
+                flow,
+                bytes,
+                kind,
+                alone,
+            };
+            let paths::Path { index: ev, entropy } =
+                paths.next(connection, packet, &mut HostEdge { nic, config, of })?;
+            let port = port as u8;
+            Some((Path { port, ev }, entropy))
+        };
+        let (psn, flow, bytes, last, path, entropy) = match again {
             Some(psn) => {
-                let sent = self.slot(psn).expect("what is to send again was sent");
-                (sent.flow, sent.bytes)
-            }
-            None => {
-                let sending = self.flows.get(self.begun).expect("asked by `can_send`");
-                let before = u64::from(sending.sent) * u64::from(config.mss);
-                let payload = (sending.flow.size - before).min(config.mss.into());
-                (sending.flow.id, config.header + payload as u32)
-            }
-        };
-        let kind = match retx {
-            true => Kind::Retransmission,
-            false => Kind::Data,
-        };
-        let paths::Path { index, entropy } =
-            self.path(port, (flow, bytes, kind), (config, paths), nic)?;
-        let dst = self.planes[port as usize].to;
-        let path = Path {
-            port: port as u8,
-            ev: index,
-        };
-        let (psn, last) = match again {
-            Some(psn) => {
+                let sent = &mut self.sent[(psn - self.una) as usize];
+                let (path, entropy) = pick(sent.flow, sent.bytes)?;
                 self.rtx.pop_first();
-                let sent = self.slot(psn).expect("what is to send again was sent");
                 (sent.at, sent.path, sent.lost) = (now, path, false);
                 sent.again = (sent.again + 1).min(2);
-                (psn, false)
+                (psn, sent.flow, sent.bytes, false, path, entropy)
             }
             None => {
                 let psn = self.una + self.sent.len() as u64;
-                let sending = &mut self.flows[self.begun];
+                let sending = (self.flows.get_mut(self.begun)).expect("asked by `can_send`");
+                let flow = sending.flow.id;
+                let before = u64::from(sending.sent) * u64::from(config.mss);
+                let payload = (sending.flow.size - before).min(config.mss.into());
+                let bytes = config.header + payload as u32;
+                let (path, entropy) = pick(flow, bytes)?;
                 sending.sent += 1;
                 let last = sending.sent == sending.packets;
                 self.begun += usize::from(last);
@@ -782,7 +769,7 @@ impl<P: PathSelection> Sender<P> {
                     again: 0,
                     lost: false,
                 });
-                (psn, last)
+                (psn, flow, bytes, last, path, entropy)
             }
         };
         if retx {
@@ -1179,8 +1166,11 @@ impl<P: PathSelection> Uet<P> {
     /// `MORE`: than one class
     fn serve<const MORE: bool, N: Nic<Uet<P>>>(&mut self, at: usize, nic: &mut N) {
         let ports = nic.ports();
+        // a division takes as long as all the rest of it
+        let wrap = |port| if port < ports { port } else { port - ports };
         let turn = self.serving[at].turn;
-        for port in (turn..ports).chain(0..turn) {
+        for step in 0..ports {
+            let port = wrap(turn + step);
             let serving = &mut self.serving[at];
             if (serving.busy | self.down) & bit(port) != 0 {
                 continue;
@@ -1210,7 +1200,7 @@ impl<P: PathSelection> Uet<P> {
                 }
                 if sent.is_some() {
                     serving.busy |= bit(port);
-                    serving.turn = (port + 1) % ports;
+                    serving.turn = wrap(port + 1);
                     match MORE {
                         true => self.listen(port, nic),
                         false => nic.notify_idle(port),

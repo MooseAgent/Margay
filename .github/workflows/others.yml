@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        group: [opus, astra-sim]
+        group: [ns3-datacenter, infiniflow, ns-3]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7

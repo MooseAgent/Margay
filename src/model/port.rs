@@ -57,6 +57,7 @@ impl Speed {
 
     /// the same, and 8 times as fine
     pub const fn per_8_bytes(time: Duration) -> Speed {
+        assert!(time.as_ps() > 0, "a byte takes some time");
         Speed(time)
     }
 
@@ -389,25 +390,51 @@ impl Limits {
     }
 }
 
+/// why a port cannot have these queues. what has no meaning is refused before the run
+pub(super) fn check_queues(queues: &[Queue]) -> Result<(), &'static str> {
+    let is_plain = |queue: &Queue| queue.round_robin.is_none() && queue.shaper.is_none();
+    let runs = queues.chunk_by(|a, b| a.round_robin.is_some() == b.round_robin.is_some());
+    let in_turn = runs.filter(|run| run[0].round_robin.is_some()).count();
+    let is_right =
+        |marking: Marking| marking.kmin <= marking.kmax && marking.pmax <= Marking::ALWAYS;
+    let rules = [
+        (!queues.is_empty(), "a port has a queue at least"),
+        (queues.len() <= CLASSES, "a port has 32 classes at most"),
+        (
+            (queues.iter().filter_map(|queue| queue.trimming))
+                .all(|trimming| usize::from(trimming.class) < queues.len()),
+            "trimmed packets need a queue of their class",
+        ),
+        (
+            (queues.iter())
+                .all(|queue| is_plain(queue) || queue.discipline == QueueDiscipline::Fifo),
+            "a class that takes turns or has a shaper is first in, first out",
+        ),
+        (
+            (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),
+            "a class with a shaper does not trim",
+        ),
+        (
+            in_turn <= 1,
+            "classes that take turns are next to each other",
+        ),
+        (
+            (queues.iter()).all(|queue| queue.round_robin != Some(RoundRobin::Deficit(0))),
+            "a class with a quantum of 0 never sends",
+        ),
+        (
+            queues
+                .iter()
+                .all(|queue| queue.marking.is_none_or(is_right)),
+            "marking begins no later than it is certain, with a probability of 1 at most",
+        ),
+    ];
+    let broken = rules.iter().find(|(holds, _)| !holds);
+    broken.map_or(Ok(()), |(_, rule)| Err(rule))
+}
+
 impl Profile {
     pub(super) fn new(link: Link, queues: &[Queue]) -> Profile {
-        let mut trims = queues.iter().filter_map(|queue| queue.trimming);
-        assert!(
-            trims.all(|trimming| usize::from(trimming.class) < queues.len()),
-            "trimmed packets need a queue of their class"
-        );
-        assert!(queues.len() <= CLASSES, "a port has 32 classes at most");
-        assert!(
-            queues.iter().all(|queue| {
-                let strict = queue.round_robin.is_none() && queue.shaper.is_none();
-                strict || queue.discipline == QueueDiscipline::Fifo
-            }),
-            "a class that takes turns or has a shaper is first in, first out"
-        );
-        assert!(
-            (queues.iter()).all(|queue| queue.shaper.is_none() || queue.trimming.is_none()),
-            "a class with a shaper does not trim"
-        );
         let limits: Box<[_]> = queues.iter().map(Limits::new).collect();
         Profile {
             link,

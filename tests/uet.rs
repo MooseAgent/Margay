@@ -1028,3 +1028,56 @@ fn a_congestion_control_reads_what_switches_write() {
     });
     assert!(told.contains(&0), "{told:?}");
 }
+
+/// of a fixed size
+#[derive(Clone)]
+struct Window(Option<u64>);
+
+impl CongestionControl for Window {
+    type Telemetry = ();
+
+    fn window(&self) -> Option<u64> {
+        self.0
+    }
+
+    fn on_ack(&mut self, _: &Feedback<()>) {}
+
+    fn on_nack(&mut self, _: &Feedback<()>, _: NackCause) {}
+
+    fn on_loss(&mut self, _: Time, _: u64) {}
+}
+
+/// one that never fills is as good as none, up to the largest number that there is, also where the
+/// receiver gives credit. with one below a packet nothing leaves
+#[test]
+fn a_window_is_any_number_of_bytes() {
+    for config in [config(), half_rate().0] {
+        let packet = u64::from(config.mss + config.header);
+        let fct = |window| {
+            let mut network = Network::new(1);
+            let switch = network.switch(Duration::ZERO);
+            let hosts = [0, 1].map(|number| {
+                let spray = Spray::new(Spraying::Oblivious, 1, Random::new(1, number, 0));
+                let transport = margay::model::Uet::new(config, Window(window), spray);
+                let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
+                host.unwrap()
+            });
+            let flow = Flow::new(hosts[0], 0, 100 * u64::from(config.mss));
+            network.start(Time::ZERO, hosts[1], flow).unwrap();
+            let (inputs, _) = network.build().unwrap();
+            let (mut run, mut trace) = (Both::with_checksum(inputs), Vec::new());
+            let end = Time::ZERO + Duration::from_ms(1);
+            run.run(end, &mut trace).unwrap();
+            trace.into_iter().find_map(|(.., record)| match record {
+                Record::Transport(Completion { fct, .. }) => Some(fct),
+                _ => None,
+            })
+        };
+        let without = fct(None);
+        assert!(without.is_some());
+        for window in [1 << 40, (1 << 63) - 1, 1 << 63, u64::MAX] {
+            assert_eq!(fct(Some(window)), without, "{window}");
+        }
+        assert_eq!([0, packet - 1].map(|window| fct(Some(window))), [None; 2]);
+    }
+}

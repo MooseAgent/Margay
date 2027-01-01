@@ -10,7 +10,7 @@ use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Rule, Violation};
 use super::inbox::{Inbox, Order as InOrder};
-use super::inputs::{Inputs, instant, meant, own_parts};
+use super::inputs::{Inputs, Settled, meant, own_parts};
 use super::mailboxes::{Mail, Mailboxes, NEVER, Visit};
 use super::node::{At, Entry, Node, NodeId, Outbox, OutboxOf, Part};
 use super::plan::{Plan, plan};
@@ -32,8 +32,7 @@ pub struct Parallel<N: Node> {
     first: Arc<[u32]>,
     phases: usize,
     step: u64,
-    /// the run has done all that was due before this time
-    done_before: u64,
+    settled: Settled,
     stopped: Option<Violation>,
 }
 
@@ -216,13 +215,13 @@ impl<N: Node> Parallel<N> {
             first: first.into(),
             phases,
             step,
-            done_before: 0,
+            settled: Settled::NOTHING,
             stopped: None,
         }
     }
 
-    /// one more input, later than all that has happened. the same as if it had been given at
-    /// the start, after the others of its node at that time.
+    /// one more input, later than `now`. the same as if it had been given at the start, after the
+    /// others of its node at that time.
     ///
     /// a fabric is brought up to 10 us once, and copied for what follows:
     /// ```
@@ -256,10 +255,7 @@ impl<N: Node> Parallel<N> {
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         let parts = own_parts(&self.first, self.placement.len(), node)?;
         let parts = meant(parts, (node, self.node(node)), &input)?;
-        if self.events() > 0 && time <= self.now() {
-            return Err(InputError::Past(time));
-        }
-        let time = instant(time)?;
+        let time = self.settled.instant(time)?;
         for part in parts {
             let (thread, place) = self.placement[part];
             if self.workers[thread as usize]
@@ -273,7 +269,6 @@ impl<N: Node> Parallel<N> {
             worker.states[place as usize].expect(time, input.clone());
             worker.out.mailboxes.expect_input(place, time);
         }
-        self.done_before = self.done_before.min(time);
         Ok(())
     }
 
@@ -284,13 +279,12 @@ impl<N: Node> Parallel<N> {
         }
     }
 
-    /// time of the last event
+    /// all up to and including this has happened
     pub fn now(&self) -> Time {
-        let latest = self.workers.iter().map(|worker| worker.out.last).max();
-        Time::from_ps(latest.unwrap_or(0))
+        self.settled.now()
     }
 
-    /// time of the next event
+    /// nothing happens before this, and nothing at all without one
     pub fn next_event(&self) -> Option<Time> {
         let least = self.workers.iter().filter_map(Worker::next_time).min();
         least.map(Time::from_ps)
@@ -350,21 +344,29 @@ where
     N::Input: Send,
     N::Record: Send,
 {
-    /// does all that is due up to and including `until`
+    /// does all that is due up to and including `until`, and that is settled then: `now` is
+    /// `until`, and an input has to come later. with `Time::MAX` it goes on until nothing is left,
+    /// and `now` is the time of the last event
     pub fn run(&mut self, until: Time, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         if let Some(violation) = self.stopped {
             return Err(violation);
         }
-        let until = until.as_ps().min(END - 1);
-        if until < self.done_before {
+        if until.as_ps() < self.settled.before {
             return Ok(());
         }
-        let done_before = std::mem::replace(&mut self.done_before, until + 1);
+        self.advance(until.as_ps().min(END - 1), sink)?;
+        let last = self.workers.iter().map(|worker| worker.out.last).max();
+        self.settled
+            .reach(until, last.filter(|_| self.events() > 0));
+        Ok(())
+    }
+
+    fn advance(&mut self, until: u64, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         let mut next_pass = None;
         for worker in &mut self.workers {
             let out = &mut worker.out;
             out.recording = sink.keeps();
-            let pass = out.mailboxes.resume(done_before);
+            let pass = out.mailboxes.resume(self.settled.before);
             next_pass = next_pass.into_iter().chain(pass).min();
         }
         let progress = Progress::new(
@@ -425,7 +427,7 @@ where
             first: self.first.clone(),
             phases: self.phases,
             step: self.step,
-            done_before: self.done_before,
+            settled: self.settled,
             stopped: self.stopped,
         }
     }

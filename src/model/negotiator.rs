@@ -481,6 +481,7 @@ impl Transport for Negotiator {
     type Record = Completion;
 
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Negotiator>>(&mut self, flow: Flow, nic: &mut N) {
         let now = nic.now();

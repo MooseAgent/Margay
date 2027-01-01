@@ -45,7 +45,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - The program `DemandAware` supports one circuit switch with one fiber per rack, and a circuit only carries traffic between its 2 racks.
 - A class cannot be lossless (PFC or CBFC) at a switch with a fiber to a circuit switch, and credits cannot be used if a host has one.
 - A circuit switch passes a packet on at its last bit, so a cut-through switch behind it sees the packet 1 serialization delay late.
-- A circuit joins 2 fibers of the same speed. Ports that agree on a lower speed when a circuit changes are not modeled. A schedule that joins 2 speeds is refused, and a circuit that a program sets up between them never locks.
+- A circuit joins 2 fibers of the same speed. Ports that agree on a lower speed when a circuit changes are not modeled. A schedule that joins 2 speeds is refused, and a circuit that a command sets up between them never locks.
 - Link layer retry across a circuit recovers only what the sender's fiber loses.
 
 ## Clocks

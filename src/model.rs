@@ -323,9 +323,7 @@ where
             | (Device::Ocs(_), Input::Rotate) => true,
             (Device::Switch(switch), Input::Reroute(routes)) => switch.can_reroute(routes),
             (Device::Switch(_), Input::SwitchLoss { port, .. }) => at(*port).is_some(),
-            (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
-                ocs.has(*port) && peer.is_none_or(|peer| ocs.has(peer))
-            }
+            (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => ocs.can_connect(*port, *peer),
             (Device::Ocs(ocs), Input::CableCut { port, .. }) => ocs.has(*port),
             (
                 _,

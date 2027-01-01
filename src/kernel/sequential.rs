@@ -5,7 +5,7 @@ use super::checksum::{Checksum, Checksums};
 use super::edges::Edges;
 use super::error::{InputError, Violation};
 use super::inbox::{Inbox, Item, Order};
-use super::inputs::{Inputs, instant, meant, own_parts};
+use super::inputs::{Inputs, Settled, meant, own_parts};
 use super::mailboxes::{EventQueue, Mailboxes, NEVER};
 use super::node::{At, Node, NodeId, Outbox, OutboxOf};
 use super::ties::Codes;
@@ -31,6 +31,7 @@ pub struct Sequential<N: Node> {
     /// of a visit, for their memory
     items: Vec<Item<N::Message>>,
     order: Order,
+    settled: Settled,
     stopped: Option<Violation>,
 }
 
@@ -71,6 +72,7 @@ impl<N: Node> Sequential<N> {
             next: vec![NEVER; count],
             items: Vec::new(),
             order: Order::default(),
+            settled: Settled::NOTHING,
             stopped: None,
         };
         for (time, part, input) in sealed.events {
@@ -95,7 +97,9 @@ impl<N: Node> Sequential<N> {
         self.out.queue.as_ref()?.peek()
     }
 
-    /// does all that is due up to and including `until`
+    /// does all that is due up to and including `until`, and that is settled then: `now` is
+    /// `until`, and an input has to come later. with `Time::MAX` it goes on until nothing is left,
+    /// and `now` is the time of the last event
     pub fn run(&mut self, until: Time, sink: &mut impl Sink<N::Record>) -> Result<(), Violation> {
         self.out.recording = sink.keeps();
         while self.stopped.is_none() {
@@ -108,7 +112,12 @@ impl<N: Node> Sequential<N> {
                 sink.record(Time::from_ps(time), part.node, record);
             }
         }
-        self.stopped.map_or(Ok(()), Err)
+        if let Some(violation) = self.stopped {
+            return Err(violation);
+        }
+        let last = (self.events() > 0).then_some(self.out.last);
+        self.settled.reach(until, last);
+        Ok(())
     }
 
     fn visit(&mut self, time: u64, part: u32) {
@@ -161,15 +170,12 @@ impl<N: Node> Sequential<N> {
         self.wake(part, next.min(input));
     }
 
-    /// one more input, later than all that has happened. the same as if it had been given at
-    /// the start, after the others of its node at that time
+    /// one more input, later than `now`. the same as if it had been given at the start, after the
+    /// others of its node at that time
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         let parts = own_parts(&self.first, self.parts.len(), node)?;
         let parts = meant(parts, (node, &self.nodes[node.0 as usize]), &input)?;
-        if self.events() > 0 && time <= self.now() {
-            return Err(InputError::Past(time));
-        }
-        let time = instant(time)?;
+        let time = self.settled.instant(time)?;
         for part in parts {
             let inputs = &mut self.inputs[part];
             let at = inputs.partition_point(|(other, _)| *other <= time);
@@ -179,12 +185,12 @@ impl<N: Node> Sequential<N> {
         Ok(())
     }
 
-    /// time of the last event
+    /// all up to and including this has happened
     pub fn now(&self) -> Time {
-        Time::from_ps(self.out.last)
+        self.settled.now()
     }
 
-    /// time of the next
+    /// nothing happens before this, and nothing at all without one
     pub fn next_event(&self) -> Option<Time> {
         self.least().map(|(time, _)| Time::from_ps(time))
     }
@@ -228,6 +234,7 @@ where
             checksums: self.checksums.clone(),
             items: Vec::new(),
             order: Order::default(),
+            settled: self.settled,
             stopped: self.stopped,
         }
     }

@@ -1,0 +1,32 @@
+# experiments, on this branch alone: this state against 0.0.18 and 0.0.28, over layouts of the code
+name: try
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  drift:
+    name: ${{ matrix.before }} ${{ matrix.machine }} ${{ matrix.copy }}
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        before: ["d4f74626cfc056b98fbf884f908712a71a48e958", "1f2e3edfa5115c1910e27554825683317edeb092"]
+        copy: [1, 2]
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: lscpu | sed -n 's/^Model name: */@cpu /p'
+      - run: sudo apt-get install -y -q valgrind >/dev/null
+      - run: benches/compare.py ${{ matrix.before }} HEAD layouts=6 forwarding forwarding-2048 forwarding-4-threads ultra-ethernet | sed 's/^/@/'

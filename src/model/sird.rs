@@ -9,7 +9,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::pieces::Pieces;
 use super::port::Speed;
@@ -275,9 +275,10 @@ struct Receiving {
 
 impl Sird {
     pub fn new(config: Config) -> Sird {
+        check_sizes(config.mss, config.header);
         let packet = config.cost(config.mss.into());
         assert!(
-            config.mss > 0 && packet <= config.bdp.min(config.credit),
+            packet <= config.bdp.min(config.credit),
             "credit must be enough for a packet"
         );
         Sird {
@@ -563,6 +564,8 @@ impl Transport for Sird {
     type Header = Header;
     type Timer = Timer;
     type Record = Completion;
+
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Sird>>(&mut self, flow: Flow, nic: &mut N) {
         let address = resolve(nic, 0, flow.dst);

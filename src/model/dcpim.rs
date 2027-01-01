@@ -11,7 +11,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use super::random::Random;
@@ -211,6 +211,7 @@ pub enum Timer {
 impl Dcpim {
     /// `random` is this host's own
     pub fn new(config: Config, random: Random) -> Dcpim {
+        check_sizes(config.mss, config.header);
         assert!(
             config.channels > 0 && config.rounds > 0,
             "nothing would match"
@@ -593,6 +594,8 @@ impl Transport for Dcpim {
     type Header = Header;
     type Timer = Timer;
     type Record = Completion;
+
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Dcpim>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);

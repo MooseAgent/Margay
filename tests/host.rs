@@ -358,6 +358,26 @@ fn a_flow_id_is_used_once() {
     let _ = run.run(Time::MAX, &mut ());
 }
 
+/// it does not leave at another one without a word
+#[test]
+#[should_panic(expected = "host 0 starts flow 0 at port 1, and has 1 of them")]
+fn a_flow_leaves_at_a_port_that_is_there() {
+    let mut network = Network::new(1);
+    let switch = network.switch(LATENCY);
+    let hosts = [(); 2].map(|()| {
+        let transport = OpenLoop::new(OPEN_LOOP);
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), transport, ());
+        host.unwrap()
+    });
+    let flow = Flow {
+        port: Some(1),
+        ..Flow::new(hosts[1], 0, PAYLOAD)
+    };
+    network.start(Time::ZERO, hosts[0], flow).unwrap();
+    let (inputs, _) = network.build().unwrap();
+    let _ = Sequential::new(inputs).run(Time::MAX, &mut ());
+}
+
 #[test]
 #[should_panic(expected = "host 0 starts flow 3, which has no bytes")]
 fn a_flow_has_a_byte_at_least() {

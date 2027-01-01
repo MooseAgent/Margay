@@ -29,6 +29,40 @@ pub(super) struct Edge {
     pub(super) minimum: u64,
 }
 
+/// what has happened in a run up to now stays as it is. one definition for both executors, so that
+/// it depends on how far a run was told to go and not on the events that it happened to have
+#[derive(Clone, Copy)]
+pub(super) struct Settled {
+    /// all before this is done
+    pub before: u64,
+}
+
+impl Settled {
+    pub const NOTHING: Settled = Settled { before: 0 };
+
+    /// after a call of `run`. `last`: of its events so far, if it had any
+    pub fn reach(&mut self, until: Time, last: Option<u64>) {
+        let done = match until < Time::MAX {
+            true => Some(until.as_ps()),
+            // nothing is left. what comes next can come right after the last event
+            false => last,
+        };
+        self.before = self.before.max(done.map_or(0, |done| done + 1));
+    }
+
+    pub fn now(self) -> Time {
+        Time::from_ps(self.before.saturating_sub(1))
+    }
+
+    /// picoseconds of an input that is given now
+    pub fn instant(self, time: Time) -> Result<u64, InputError> {
+        match time.as_ps() < self.before {
+            true => Err(InputError::Past(time)),
+            false => instant(time),
+        }
+    }
+}
+
 /// picoseconds of a time that an event can be at
 pub(super) fn instant(time: Time) -> Result<u64, InputError> {
     let time = (time < Time::MAX).then_some(time.as_ps());

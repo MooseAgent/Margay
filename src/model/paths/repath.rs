@@ -56,6 +56,8 @@ impl PathSelection for Option<Repathing> {
     type Message = Infallible;
     type Timer = Infallible;
 
+    const BEGINS: bool = false;
+
     fn connect<E: Edge<Self>>(&mut self, route: Route, _: &mut E) -> Moving {
         Moving::new(route.flow)
     }

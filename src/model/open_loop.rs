@@ -9,7 +9,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
@@ -122,11 +122,7 @@ const NO_FLOW: u64 = u64::MAX;
 
 impl OpenLoop {
     pub fn new(config: Config) -> OpenLoop {
-        assert!(config.mss > 0, "a full packet has payload");
-        assert!(
-            config.mss <= u16::MAX.into(),
-            "a packet has 65,535 bytes at most"
-        );
+        check_sizes(config.mss, config.header);
         OpenLoop {
             config,
             current: None,
@@ -275,6 +271,7 @@ impl Transport for OpenLoop {
     const FLOW_CLASSES: bool = true;
     const FLOW_PORTS: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
         assert!(nic.ports() <= 64, "at most 64 ports");

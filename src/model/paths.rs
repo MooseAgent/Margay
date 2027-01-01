@@ -27,8 +27,8 @@ pub trait PathSelection: Clone + Send {
     type Message: Copy + Eq + Hash + Debug + Send;
     type Timer: Copy + Eq + Hash + Debug + Send;
 
-    /// `begin` is called
-    const BEGINS: bool = false;
+    /// `false`: there is no `begin`, as with `Transport::BEGINS`
+    const BEGINS: bool = true;
     /// false: a connection keeps its first path whatever becomes of its packets, so a transport
     /// need not ask or tell
     const CHOOSES: bool = true;
@@ -111,6 +111,7 @@ impl PathSelection for () {
     type Timer = Infallible;
 
     const CHOOSES: bool = false;
+    const BEGINS: bool = false;
 
     fn connect<E: Edge<()>>(&mut self, route: Route, _: &mut E) -> u32 {
         route.flow

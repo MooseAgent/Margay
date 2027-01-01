@@ -31,7 +31,7 @@ pub use vegas::Vegas;
 
 use super::app::ReceivedFlow;
 use super::directory::{HostId, Source};
-use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
+use super::host::{Flow, MessageHandler, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::paths::{self, PathSelection, Probed, Reply};
 use crate::kernel::{Duration, Time};
@@ -498,14 +498,8 @@ impl<C: CongestionControl> Tcp<C> {
 impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
     /// `paths` picks the path of each segment
     pub fn with_paths(config: Config, congestion: C, paths: P) -> Tcp<C, P> {
-        assert!(
-            config.mss > 0 && config.initial_window > 0,
-            "a flow must send at once"
-        );
-        assert!(
-            config.mss <= u16::MAX.into(),
-            "a packet has 65,535 bytes at most"
-        );
+        check_sizes(config.mss, config.header);
+        assert!(config.initial_window > 0, "a flow must send at once");
         assert!(
             config.tdns == 1 || config.tdns > 1 && config.recovery == Recovery::Rack,
             "a flow has one TDN, or with Recovery::Rack more"

@@ -16,7 +16,7 @@ pub use congestion::{CongestionControl, Feedback, FixedRate, Progress};
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, port_of, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, port_of, resolve};
 use super::packet::{Address, Ecn, Packet};
 use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
@@ -242,7 +242,8 @@ pub enum Record {
 
 impl<C: CongestionControl> Roce<C> {
     pub fn new(config: Config, congestion: C) -> Roce<C> {
-        assert!(config.mss > 0 && config.ack_every > 0);
+        check_sizes(config.mss, config.header);
+        assert!(config.ack_every > 0);
         let classes = usize::from(config.class) + usize::from(config.classes);
         assert!(config.classes > 0 && classes <= CLASSES);
         Roce {
@@ -590,6 +591,7 @@ impl<C: CongestionControl> Transport for Roce<C> {
     const FLOW_CLASSES: bool = true;
     const FLOW_PORTS: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them

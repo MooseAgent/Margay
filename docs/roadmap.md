@@ -4,14 +4,25 @@ Items are in order of work, without dates.
 
 ## Versions
 
-0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
+0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1, and means the same there.
 
 1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [51 are done](../reproductions/README.md).
 
+## Before 0.1.0
+
+Much can change after 0.1.0 without breaking a study: a rule can be relaxed, an error can take the place of a panic, and a field, a method with a default or a faster executor can be added. What cannot change is what margay accepts and [what that means](design.md#what-a-run-means). So only that has to be right before, and the rest can wait.
+
+1. Every input that has no meaning is refused. Flows, queues, connection matrices and the commands of circuit switches are done. Still to go through, field by field: the configuration of each transport and switch program, the readers of topologies and of GOAL, and routes that were computed for another network, which a switch takes if that has as many switches.
+2. Someone who has not worked on margay reads every public name, and writes a small study of their own against the interfaces. What they stumble over is changed.
+3. No path is slower than in 0.0.18. Each version is compared with the one before, and steps too small to see there add up: plain forwarding takes 1.6% more instructions than in 0.0.18, and Ultra Ethernet 2.3%.
+
+These can come after it, and are left out on purpose: a pacing rate from the congestion control of Ultra Ethernet, flows that an application cancels, news of a flow that has arrived in part, and errors before the run where a transport now panics in it.
+
 ## Reproductions
 
-1. Short and bulk flows at the same time on Opera.
+1. Shoal (NSDI 2019), a rack whose circuits change after every cell. The model is written and agrees with its authors' simulator.
 2. Collectives on the tori of TPU v4, whose circuit switches also twist a torus and go around a failure. Google has published what it measured.
+3. Short and bulk flows at the same time on Opera.
 
 ## Models
 
@@ -27,7 +38,16 @@ Items are in order of work, without dates.
 3. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
 4. Hosts that touch less memory. With Ultra Ethernet a packet takes about 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
 5. Runs on more than 4 cores, which we have not measured.
-6. The candidates in [acceleration.md](acceleration.md#open-questions).
+
+## Executors
+
+An executor can be replaced without a change to any study, so this has no place before 0.1.0.
+
+1. Fewer meetings of threads. In a leaf-spine network they meet twice in a pass. If a leaf is visited in 2 parts, first the ports to its hosts and after the hosts those to the spines, they need to meet only once, and a pass is as long as before. Today a switch is divided only where that makes the pass longer.
+2. Threads that hand over messages only to those that they have some for. Now each looks at the lists of all others, which takes P<sup>2</sup> steps with P threads.
+3. Work that is not done per packet. The packets of a first-in first-out queue leave at times that follow from their arrivals by a formula, and whether any of them is marked or dropped can be found out for a whole batch. So a batch could cross a port as one. That pays only if the check costs less than what it saves, which has to be measured for short batches too.
+4. Many runs of one network that share its topology, routes and plan.
+5. The candidates in [acceleration.md](acceleration.md#open-questions).
 
 ## Proofs
 

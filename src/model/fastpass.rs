@@ -9,7 +9,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
@@ -181,6 +181,7 @@ impl Fastpass {
     }
 
     fn new(config: Config, role: Role) -> Fastpass {
+        check_sizes(config.mss, config.header);
         let batch = config.batch as usize;
         assert!((1..=TIMESLOTS).contains(&batch), "a batch of {batch}");
         Fastpass {
@@ -270,6 +271,8 @@ impl Transport for Fastpass {
     type Header = Header;
     type Timer = Timer;
     type Record = Completion;
+
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Fastpass>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);

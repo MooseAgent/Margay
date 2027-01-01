@@ -132,14 +132,14 @@ Hosts can run different applications. In a network of `Either<RingAllReduce, ()>
 
 ## Running
 
-`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1. `run(until, &mut trace)` stops at a time and can be called again. A sink of `()` keeps no trace.
+`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1. `run(until, &mut trace)` does everything up to and including `until`, and can be called again. With `Time::MAX` it goes on until nothing is left. A sink of `()` keeps no trace.
 
 - The trace has a record for every completed flow, dropped or trimmed packet and window reduction, in order of time.
 - `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops, losses and pauses.
 - `HostNode::unfinished_flows` counts flows that did not complete.
 - `Parallel::with_checksum` computes a checksum over all inputs and messages, to compare 2 runs. Timers and records are not part of it.
 
-A run can be copied at any time. This starts a burst in a copy of a warm network:
+A run can be copied at any time, and given inputs that it did not have before. They have to come later than `until`, and have the same effect as if they had been there from the start. This starts a burst in a copy of a warm network:
 
 ```rust
 let (inputs, map) = network.build()?;
@@ -257,6 +257,8 @@ From 0.1.0 on, a study that builds against 0.1.0 builds against every 0.1 if it 
 - A `match` on one of margay's enums has an arm for new variants.
 - A pattern for a record ends in `..`.
 
-The promise covers the trait `Handler` but not `Node` with its `Inbox` and `Outbox`, which may change with the way that switches work through their packets.
+The promise covers `model`, and of `kernel` what a study of a network uses: times, the executors, the trace and the errors. It does not cover `Handler` and `Node`, with which one writes models of something else, because a faster executor may hand over events in another form.
+
+One version gives the same results on every machine. A later one can differ where a model was wrong, and its release notes name the reproductions that changed. The number of events, the checksum, and the passes of a run may differ between any 2 versions.
 
 Results can change when a model is corrected, and the release notes say so. To repeat a result, give the version and pin it with `margay = "=0.1.0"`.

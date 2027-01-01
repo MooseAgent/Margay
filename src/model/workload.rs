@@ -212,9 +212,10 @@ pub fn poisson(
 
 /// the flows of a connection matrix, htsim's file format, by their starts and then in the order
 /// of the file: `7->5 id 1 start 0 size 2000000`, with the start in us. an id is read and not
-/// kept. anything else on a line, a trigger for one, is an error
+/// kept. anything else on a line, a trigger for one, is an error, and so is what is said twice
 pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
-    let (mut arrivals, mut nodes, mut connections) = (Vec::new(), None, None);
+    let (mut arrivals, mut lines) = (Vec::new(), Vec::new());
+    let (mut nodes, mut connections) = (None, None);
     for (number, line) in text.lines().enumerate() {
         let wrong = |word: &str| FormatError::at(number, word);
         let mut words = line.split_whitespace();
@@ -224,31 +225,41 @@ pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
         };
         let mut value = |name: &str| words.next().ok_or_else(|| wrong(name));
         let count = |word: &str| word.parse::<u32>().map_err(|_| wrong(word));
-        if first == "Nodes" {
-            nodes = Some(count(value(first)?)?);
-            continue;
-        }
-        if first == "Connections" {
-            connections = Some(count(value(first)?)?);
+        let header = match first {
+            "Nodes" => Some(&mut nodes),
+            "Connections" => Some(&mut connections),
+            _ => None,
+        };
+        if let Some(header) = header {
+            let before = header.replace(count(value(first)?)?);
+            if before.is_some() || value("").is_ok() {
+                return Err(wrong(first));
+            }
             continue;
         }
         let (src, dst) = first.split_once("->").ok_or_else(|| wrong(first))?;
         let (src, dst) = (count(src)?, count(dst)?);
-        if nodes.is_some_and(|nodes| src >= nodes || dst >= nodes) {
-            return Err(wrong(first));
-        }
-        let (mut at, mut size) = (None, None);
+        let (mut id, mut at, mut size) = (None, None, None);
         while let Ok(name) = value("") {
             let word = value(name)?;
-            match name {
-                "id" => _ = count(word)?,
-                "size" => size = Some(word.parse().map_err(|_| wrong(word))?),
-                "start" => {
-                    let us = word.parse::<f64>().ok().filter(|us| *us >= 0.0);
-                    let ps = us.ok_or_else(|| wrong(word))? * 1e6;
-                    at = Some(Time::ZERO + Duration::from_ps(ps as u64));
+            let is_second = match name {
+                "id" => id.replace(count(word)?).is_some(),
+                "size" => {
+                    let bytes = word.parse().ok().filter(|bytes| *bytes > 0u64);
+                    size.replace(bytes.ok_or_else(|| wrong(word))?).is_some()
                 }
-                _ => return Err(wrong(name)),
+                "start" => {
+                    // infinity parses too
+                    let times = 0.0..Time::MAX.as_ps() as f64;
+                    let ps = word.parse::<f64>().ok().map(|us| us * 1e6);
+                    let ps = ps.filter(|ps| times.contains(ps));
+                    let ps = ps.ok_or_else(|| wrong(word))? as u64;
+                    at.replace(Time::from_ps(ps)).is_some()
+                }
+                _ => true,
+            };
+            if is_second {
+                return Err(wrong(name));
             }
         }
         arrivals.push(Arrival {
@@ -257,6 +268,14 @@ pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
             dst,
             size: size.ok_or_else(|| wrong("no size"))?,
         });
+        lines.push((number, first));
+    }
+    // it can come after them
+    if let Some(nodes) = nodes {
+        let is_none = |flow: &Arrival| flow.src >= nodes || flow.dst >= nodes;
+        if let Some(at) = arrivals.iter().position(is_none) {
+            return Err(FormatError::at(lines[at].0, lines[at].1));
+        }
     }
     if connections.is_some_and(|given| given as usize != arrivals.len()) {
         let word = format!("{} connections, not as many as it says", arrivals.len());
@@ -312,12 +331,20 @@ mod tests {
             read(text),
             Ok(vec![flow(0.5, 3, 1, 2_000), flow(12.0, 0, 3, 1)])
         );
-        let stops = |text, line, word: &str| assert_eq!(read(text), Err((line, word.to_owned())));
+        let stops =
+            |text: &str, line, word: &str| assert_eq!(read(text), Err((line, word.to_owned())));
         stops("Nodes 4\n4->1 start 0 size 1", Some(2), "4->1");
         stops("0->1 start 0", Some(1), "no size");
         stops("0->1 size 1", Some(1), "no start");
         stops("0->1 size", Some(1), "size");
-        stops("0->1 start -1 size 1", Some(1), "-1");
+        stops("0->1 start 0 size 0", Some(1), "0");
+        for start in ["-1", "inf", "NaN", "18446744073710"] {
+            stops(&format!("0->1 start {start} size 1"), Some(1), start);
+        }
+        stops("0->1 start 0 size 1 size 2", Some(1), "size");
+        stops("0->4 start 0 size 1\nNodes 4", Some(1), "0->4");
+        stops("Nodes 4\nNodes 5", Some(2), "Nodes");
+        stops("Nodes 4 5", Some(1), "Nodes");
         stops("0->1 id 1 trigger 1 size 1", Some(1), "trigger");
         stops("trigger id 1 oneshot", Some(1), "trigger");
         stops(

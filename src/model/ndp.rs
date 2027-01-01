@@ -6,7 +6,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Packet, Trim};
 use super::random::Random;
 use crate::kernel::{Duration, Time};
@@ -162,10 +162,8 @@ impl Permutation {
 impl Ndp {
     /// `random`: the stream this host shuffles its paths with
     pub fn new(config: Config, random: Random) -> Ndp {
-        assert!(
-            config.mss > 0 && config.initial_window > 0,
-            "a flow must send at once"
-        );
+        check_sizes(config.mss, config.header);
+        assert!(config.initial_window > 0, "a flow must send at once");
         let pacer = Pacer {
             last: Time::ZERO,
             armed: false,
@@ -277,6 +275,8 @@ impl Transport for Ndp {
     type Header = Header;
     type Timer = ();
     type Record = Completion;
+
+    const BEGINS: bool = false;
 
     /// its packets take every shortest path to `flow.dst` in turn
     fn start<N: Nic<Ndp>>(&mut self, flow: Flow, nic: &mut N) {

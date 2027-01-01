@@ -9,7 +9,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Packet};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
@@ -152,6 +152,7 @@ struct Receiving {
 
 impl Phost {
     pub fn new(config: Config) -> Phost {
+        check_sizes(config.mss, config.header);
         assert!(config.slot > Duration::ZERO, "tokens would not end");
         assert!(config.window > 0, "a flow would not get a token");
         Phost {
@@ -369,6 +370,8 @@ impl Transport for Phost {
     /// the time of a token
     type Timer = ();
     type Record = Completion;
+
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Phost>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);

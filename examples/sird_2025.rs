@@ -1,6 +1,6 @@
 //! message slowdown, goodput and queues under SIRD (Prasopoulos et al., NSDI 2025), and under what
 //! its paper compares it with, on the paper's 144 hosts:
-//!   cargo run --release --features mimalloc --example sird_2025 -- SIZES [scheme=sird] [workload=b] [load=50] [fabric=balanced] [incast=0] [independent=0] [us=10000] [warm=us/2] [seed=1] [threads=1] [write=FILE] [flows=FILE] [each=0]
+//!   cargo run --release --features mimalloc --example sird_2025 -- SIZES [scheme=sird] [workload=b] [load=50] [fabric=balanced] [incast=0] [independent=0] [us=10000] [warm=us/2] [seed=1] [threads=1] [unscheduled=100000] [write=FILE] [flows=FILE] [each=0]
 //! SIZES is the directory `homa-size-distributions` of github.com/epfl-dcsl/SIRD-Simulator, whose
 //! files have the sizes of workloads a, b and c. `scheme` is sird, homa, dcpim or expresspass.
 //! messages start for `us` microseconds as a Poisson process at every host, each to another host,
@@ -8,7 +8,7 @@
 //! from one random number, as in the runs of the paper, so a long message follows a long pause:
 //! `independent=1` draws two. `fabric=core` has 200 Gb/s to each spine in place of 400. `incast`
 //! percent of the load are messages of 500 kB from 30 hosts at once to one. a receiver answers each
-//! message with 4 bytes.
+//! message with 4 bytes. Homa sends `unscheduled` bytes of a message without a grant.
 //! prints for the messages that start after `warm` microseconds, without those of incasts and in
 //! the paper's 4 groups by size, the median and the 99th percentile of the slowdown: the time over
 //! that of propagation and of the payload on the link of a host. then the goodput of a host, and
@@ -345,8 +345,8 @@ fn main() -> Result<(), Fail> {
     let (directory, rest) = words
         .split_first()
         .ok_or("the directory of the size files?")?;
-    let names =
-        "scheme workload load fabric incast independent us warm seed threads write flows each";
+    let names = "scheme workload load fabric incast independent us warm seed threads unscheduled \
+                 write flows each";
     let options = Options::new(rest, names)?;
     let letter = options.word("workload").unwrap_or("b");
     let (_, name, unit, mean) =
@@ -429,7 +429,7 @@ fn main() -> Result<(), Fail> {
             let mut config = homa::Config {
                 // that simulator counts the payload of what goes without a grant, and the bytes on
                 // the wire of what it grants
-                unscheduled: BDP,
+                unscheduled: options.number("unscheduled", BDP)?,
                 rtt_bytes: BDP * 1_442 / 1_538,
                 resend: None,
                 ..homa_2018::homa(scheduled)

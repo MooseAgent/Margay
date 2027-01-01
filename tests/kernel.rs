@@ -250,6 +250,34 @@ fn a_run_stops_at_its_limit_and_goes_on() {
     );
 }
 
+/// how far a run is depends on how far it was told to go, and not on the events that it had: what
+/// can still be given to it is the same for every seed
+#[test]
+fn a_run_is_where_it_was_told_to_go() {
+    let (mut inputs, n) = scripted(1);
+    inputs.event(at(10), n[0], Told::Tag(0)).unwrap();
+    let mut run = Both::new(inputs);
+    let give = |run: &mut Both<_>, ns| run.event(at(ns), n[0], Told::Tag(0));
+    let past = |ns| Err(InputError::Past(at(ns)));
+    assert_eq!((run.now(), give(&mut run, 0)), (at(0), Ok(())));
+    run.run(at(100), &mut ()).unwrap();
+    assert_eq!((run.events(), run.now()), (2, at(100)));
+    assert_eq!(give(&mut run, 50), past(50));
+    assert_eq!(give(&mut run, 100), past(100));
+    // it does not go back
+    run.run(at(20), &mut ()).unwrap();
+    assert_eq!((run.now(), give(&mut run, 101)), (at(100), Ok(())));
+    // until nothing is left: what follows can come right after the last event
+    for last in [101, 102] {
+        run.run(Time::MAX, &mut ()).unwrap();
+        assert_eq!((run.now(), give(&mut run, last)), (at(last), past(last)));
+        assert_eq!(give(&mut run, last + 1), Ok(()));
+    }
+    run.run(at(200), &mut ()).unwrap();
+    run.run(Time::MAX, &mut ()).unwrap();
+    assert_eq!((run.events(), run.now()), (5, at(200)));
+}
+
 #[test]
 fn no_trace_no_records() {
     #[derive(Clone)]

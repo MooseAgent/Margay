@@ -34,9 +34,19 @@ This order matters because such ties are common. Behind a full queue every depar
 
 A message has 2 parts. What a switch reads of a packet (addresses, size, class, ECN) is 20 bytes. With its time and its edge that is 32 bytes, half a cache line, and it moves from node to node by copying. If the program of the switches adds a shim, that moves with it, because the next switch reads it. The header of the transport stays in one place, and the message carries a number that says where. A header is read twice, by the 2 hosts, unless a program at a switch asks for it. So a hop touches no memory but that of the switch, and a transport can have a header of any size at no cost to the fabric. Only when a packet goes to a node of another thread are its headers copied, together with those of all packets for that node.
 
-### A run is a value
+### What a run means
 
-Between 2 calls of `run`, a run is plain data. `clone` copies it, and `event` adds an input event to the copy. To compare how a fabric reacts to different events, warm it up once, copy the run, and give each copy its own event. A copy taken before an interesting interval can also repeat that interval with a full trace. The outcome is the same as if the event had been given at the start.
+The meaning of a run does not depend on the executor. A node has a history: the inputs and messages that it gets, in order of time, and those of one time in the order above. What it has done by time t follows from its history up to t and from nothing else, and what it sends to another node arrives at least 1 ps later. So there is one outcome. `Sequential` computes it event by event, and that is its definition. Any other way to the same states, messages and records is as good.
+
+`run(until)` settles everything up to and including `until`. Every node is then in its state at that time, `now` is `until`, and an input can only come later. This depends on `until` alone and not on the events that a run happens to have, so what a study may do does not change with the seed. After `run(Time::MAX)` nothing is left, and the time is that of the last event.
+
+Between 2 calls of `run`, a run is plain data. `clone` copies it, and `event` adds an input to the copy, with the same effect as if it had been there from the start. To compare how a fabric reacts to different events, warm it up once, copy the run, and give each copy its own event. A copy taken before an interesting interval can also repeat that interval with a full trace.
+
+How many events and passes a run takes is not part of its meaning. So another executor can handle a train of packets as one, compute a queue by a formula, or skip a stretch of time, as long as it can stop at any `until` in the right state.
+
+What may be left out is for the model to say. A switch program names the events that it handles, and a transport says whether a flow can choose its port. These are constants of a trait. The compiler knows them, so what a model does not use costs nothing. What a part does not say is assumed: a program that names no events gets them all.
+
+What has no meaning is refused as soon as it can be known: a flow at a port that its host does not have, a queue of a class that is not there, a command that joins a port to itself. What has a meaning is simulated, however bad it is: a queue without room, a network in 2 halves, a window that never opens.
 
 ## Parallel execution
 

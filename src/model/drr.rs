@@ -33,20 +33,11 @@ impl RoundRobin {
 }
 
 impl Drr {
-    /// `None` if no class takes turns
+    /// `None` if no class takes turns. those that do are next to each other (`check_queues`)
     pub(super) fn new(queues: &[Queue]) -> Option<Drr> {
         let first = (queues.iter()).position(|queue| queue.round_robin.is_some())?;
         let turns = queues[first..].iter().map_while(|queue| queue.round_robin);
         let mut classes: Box<[_]> = turns.map(|turn| (turn, 0)).collect();
-        let mut rest = queues[first + classes.len()..].iter();
-        assert!(
-            rest.all(|queue| queue.round_robin.is_none()),
-            "classes that take turns are next to each other"
-        );
-        assert!(
-            classes.iter().all(|(turn, _)| turn.quantum() > 0),
-            "a class with a quantum of 0 never sends"
-        );
         classes[0].1 = classes[0].0.quantum();
         Some(Drr {
             first,
@@ -211,11 +202,5 @@ mod tests {
                 assert_eq!(class, by_steps(&mut steps, is_ready));
             }
         }
-    }
-
-    #[test]
-    #[should_panic = "next to each other"]
-    fn classes_that_take_turns_are_neighbours() {
-        drr(&[1_000, 0, 1_000]);
     }
 }

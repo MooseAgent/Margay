@@ -120,6 +120,10 @@ impl Spray {
     /// each connection uses `evs` EVs at a time on each plane, and draws them from `random`
     pub fn new(spraying: Spraying, evs: u16, random: Random) -> Spray {
         assert!(evs > 0, "a sender uses one EV at least");
+        assert!(
+            !matches!(spraying, Spraying::Reps { kept: 0, .. }),
+            "REPS keeps one EV at least"
+        );
         Spray {
             spraying,
             evs,
@@ -132,6 +136,8 @@ impl PathSelection for Spray {
     type Connection = EvSet;
     type Message = Infallible;
     type Timer = ();
+
+    const BEGINS: bool = false;
 
     fn connect<E: Edge<Spray>>(&mut self, route: Route, edge: &mut E) -> EvSet {
         let directory = edge.directory();

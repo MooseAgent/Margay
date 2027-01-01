@@ -11,7 +11,7 @@
 
 use super::app::ReceivedFlow;
 use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, resolve};
+use super::host::{Flow, Nic, Transport, check_sizes, resolve};
 use super::packet::{Address, Packet};
 use super::random::Random;
 use super::rate::Rate;
@@ -233,9 +233,10 @@ impl Feedback {
 impl ExpressPass {
     /// `random`: the stream this host draws the sizes of credits and their jitter from
     pub fn new(config: Config, random: Random) -> ExpressPass {
+        check_sizes(config.mss, config.header);
         assert!(
-            config.mss > 0 && config.credit_size > config.credit_spread,
-            "data and credits have bytes"
+            config.credit_size > config.credit_spread,
+            "a credit has bytes"
         );
         assert!(config.max_rate.0 > 0, "credits have a rate");
         ExpressPass {
@@ -494,6 +495,7 @@ impl Transport for ExpressPass {
     type Record = Completion;
 
     const SYMMETRIC_ROUTING: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<ExpressPass>>(&mut self, flow: Flow, nic: &mut N) {
         let dst = resolve(nic, 0, flow.dst);

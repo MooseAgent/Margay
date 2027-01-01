@@ -541,6 +541,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
 
     const FLOW_CLASSES: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = false;
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));

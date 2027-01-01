@@ -262,6 +262,12 @@ impl Ocs {
         (port as usize) < self.circuits.ports.len()
     }
 
+    /// a command can connect these, or `port` to nothing
+    pub(super) fn can_connect(&self, port: u32, peer: Option<u32>) -> bool {
+        let is_data = |port| self.circuits.is_data(port);
+        is_data(port) && peer.is_none_or(|peer| peer != port && is_data(peer))
+    }
+
     /// the same switch with `a` and `b` connected before the run: lit, and locked
     pub(super) fn connected(mut self, a: u32, b: u32) -> Ocs {
         self.circuits.connect(Time::ZERO, (a, b), None);
@@ -436,13 +442,16 @@ impl Circuits {
         }
     }
 
+    fn is_data(&self, port: u32) -> bool {
+        (self.ports.get(port as usize)).is_some_and(|at| !at.fiber.management)
+    }
+
     /// each of `a` and `b` leaves the peer it had. light returns at `lit`. connected
     /// already, they stay as they are
     fn connect(&mut self, now: Time, (a, b): (u32, u32), lit: Option<Time>) {
         // the commands of a program are not checked before
-        let data = |port| (self.ports.get(port as usize)).is_some_and(|at| !at.fiber.management);
         assert!(
-            a != b && data(a) && data(b),
+            a != b && self.is_data(a) && self.is_data(b),
             "a circuit between ports {a} and {b}, which are not two data ports"
         );
         if self.peer(a) == Some(b) {

@@ -66,7 +66,8 @@ pub trait CongestionControl: Clone + Send {
     /// what a data packet collects on its way and its ACK or NACK brings back
     type Telemetry: Copy + Eq + Hash + Debug + Default + Send + TelemetryHeader;
 
-    /// most bytes in flight, headers included. none: as many as there are
+    /// most bytes in flight, headers included. none: as many as there are. asked for after each of
+    /// the calls below, as nothing else can change it
     fn window(&self) -> Option<u64>;
 
     /// there is something to send, for the first time or after a time without

@@ -8,8 +8,8 @@ use margay::model::presets::ieee_802_3dj_2026::{SPEEDS, ethernet};
 use margay::model::presets::tomahawk_ultra_bcm78920;
 use margay::model::{
     Address, Device, FatTree, Flow, HostId, Link, LinkState, Loss, LossModel, LossReason, MarkAt,
-    Marking, Network, NetworkError, NodeMap, OpenLoop, PortCounters, Queue, Record, Speed,
-    SwitchId, Trimming, cable, open_loop,
+    Marking, Network, NetworkError, NodeMap, OpenLoop, PortCounters, PortId, Queue, Record,
+    RoundRobin, Speed, SwitchId, Trimming, cable, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -778,21 +778,69 @@ fn a_class_needs_a_queue() {
     run(network);
 }
 
+/// what has no meaning is an error before the run that names the port. a queue without room and a
+/// step that marks everything have one
 #[test]
-#[should_panic(expected = "trimmed packets need a queue of their class")]
-fn a_trimmed_packet_needs_a_queue() {
-    let trimming = Some(Trimming {
-        bytes: 64,
-        class: 2,
-        newest: false,
-        last_hop: false,
-    });
-    let queue = Queue {
-        trimming,
-        ..data(1 << 20)
+fn queues_that_cannot_be_are_refused() {
+    let refused = |queues: &[Queue]| match star(1, queues).0.build() {
+        Err(NetworkError::Queues(PortId::Switch(SwitchId(0), 0), why)) => Some(why),
+        Err(other) => panic!("{other}"),
+        Ok(_) => None,
     };
-    let (network, _) = star(2, &[CONTROL, queue]);
-    let _ = network.build();
+    let plain = data(1 << 20);
+    let marking = |kmin, kmax, pmax| Queue {
+        marking: Some(Marking {
+            kmin,
+            kmax,
+            pmax,
+            at: MarkAt::Enqueue,
+            last_hop: true,
+        }),
+        ..plain
+    };
+    let trimming = |class| Queue {
+        trimming: Some(Trimming {
+            bytes: 64,
+            class,
+            newest: false,
+            last_hop: false,
+        }),
+        ..plain
+    };
+    let takes_turns = |quantum| Queue {
+        round_robin: Some(RoundRobin::Deficit(quantum)),
+        ..plain
+    };
+    let always = Marking::ALWAYS;
+    for right in [
+        vec![data(0)],
+        vec![marking(0, 0, always), plain],
+        vec![trimming(1), plain],
+        vec![plain, takes_turns(1), takes_turns(9_000), plain],
+    ] {
+        assert_eq!(refused(&right), None, "{right:?}");
+    }
+    let in_order = "marking begins no later than it is certain, with a probability of 1 at most";
+    for (wrong, why) in [
+        (vec![], "a port has a queue at least"),
+        (vec![plain; 33], "a port has 32 classes at most"),
+        (
+            vec![plain, trimming(2)],
+            "trimmed packets need a queue of their class",
+        ),
+        (vec![marking(2, 1, always)], in_order),
+        (vec![marking(1, 2, always + 1)], in_order),
+        (
+            vec![takes_turns(0)],
+            "a class with a quantum of 0 never sends",
+        ),
+        (
+            vec![takes_turns(9), plain, takes_turns(9)],
+            "classes that take turns are next to each other",
+        ),
+    ] {
+        assert_eq!(refused(&wrong), Some(why));
+    }
 }
 
 #[test]

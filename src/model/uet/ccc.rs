@@ -6,9 +6,14 @@ use super::congestion::{CongestionControl, Feedback, NackCause};
 use super::rccc::Credit;
 use crate::kernel::{Duration, Time};
 
+/// a window that no PDC can fill, as good as none. larger ones are this
+const ENDLESS: u64 = 1 << 62;
+
 #[derive(Clone)]
 pub(super) struct Ccc<C> {
     congestion: C,
+    /// its window, which only what it is told can change
+    window: u64,
     /// bytes that left and have not arrived, were not NACKed and are not taken for lost. below zero
     /// at times: the receiver rounds what it counts up to 256 bytes
     in_flight: i64,
@@ -23,14 +28,22 @@ pub(super) struct Ccc<C> {
 
 impl<C: CongestionControl> Ccc<C> {
     pub fn new(config: &Config, congestion: C) -> Ccc<C> {
-        Ccc {
+        let mut ccc = Ccc {
             congestion,
+            window: 0,
             in_flight: 0,
             credit: config.rccc.as_ref().map(Credit::new),
             backlog: 0,
             dry: None,
             again: 0,
-        }
+        };
+        ccc.look();
+        ccc
+    }
+
+    fn look(&mut self) {
+        let window = self.congestion.window();
+        self.window = window.map_or(ENDLESS, |window| window.min(ENDLESS));
     }
 
     pub fn congestion(&self) -> &C {
@@ -47,6 +60,7 @@ impl<C: CongestionControl> Ccc<C> {
     pub fn restart(&mut self, now: Time) {
         self.again = 0;
         self.congestion.start(now);
+        self.look();
     }
 
     /// `bytes` more to send
@@ -59,14 +73,14 @@ impl<C: CongestionControl> Ccc<C> {
         self.backlog -= bytes;
     }
 
-    /// of the window, below zero if more is in flight
-    fn room(&self) -> Option<i64> {
-        Some(self.congestion.window()? as i64 - self.in_flight)
+    /// the window has room for one more packet
+    fn has_room(&self, config: &Config) -> bool {
+        self.window as i64 - self.in_flight >= config.packet() as i64
     }
 
     pub fn can_send(&self, config: &Config) -> bool {
         self.backlog > 0
-            && (self.room()).is_none_or(|room| room >= config.packet() as i64)
+            && self.has_room(config)
             && self.credit.as_ref().is_none_or(Credit::has_some)
     }
 
@@ -77,10 +91,7 @@ impl<C: CongestionControl> Ccc<C> {
         self.backlog -= bytes;
         self.in_flight += bytes as i64;
         // the window is full, or too small for the receiver to ACK on its own account
-        let mut ask = (self.congestion.window()).is_some_and(|window| {
-            window as i64 - self.in_flight < config.packet() as i64
-                || window < config.ack_gen_trigger.into()
-        });
+        let mut ask = !self.has_room(config) || self.window < config.ack_gen_trigger.into();
         let Some(limits) = &config.rccc else {
             return (ask, 0);
         };
@@ -97,15 +108,14 @@ impl<C: CongestionControl> Ccc<C> {
 
     /// the backlog as far as the window lets it go
     fn useful(&self, config: &Config) -> u64 {
-        (self.congestion.window()).map_or(self.backlog, |window| {
-            self.backlog.min(window + config.packet())
-        })
+        self.backlog.min(self.window + config.packet())
     }
 
     #[inline(always)]
     pub fn on_ack(&mut self, feedback: Feedback<C::Telemetry>) {
         let feedback = self.arrived(feedback);
         self.congestion.on_ack(&feedback);
+        self.look();
         self.answered();
     }
 
@@ -118,6 +128,7 @@ impl<C: CongestionControl> Ccc<C> {
         };
         let feedback = self.arrived(feedback);
         self.congestion.on_nack(&feedback, cause);
+        self.look();
         self.answered();
     }
 
@@ -134,6 +145,7 @@ impl<C: CongestionControl> Ccc<C> {
     pub fn on_loss(&mut self, now: Time, bytes: u64) {
         self.in_flight -= bytes as i64;
         self.congestion.on_loss(now, bytes);
+        self.look();
         self.answered();
     }
 

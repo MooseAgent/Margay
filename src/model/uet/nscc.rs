@@ -68,6 +68,15 @@ pub struct Nscc {
 
 impl Nscc {
     pub fn new(config: Config) -> Nscc {
+        let shares = [config.delay_gain, config.max_md_jump];
+        assert!(
+            config.mtu > 0 && config.qa_gate < u64::BITS,
+            "a window has bytes"
+        );
+        assert!(
+            shares.iter().all(|share| u128::from(*share) <= PPM),
+            "a share is a million at most"
+        );
         Nscc {
             state: State::new(&config),
             config: Arc::new(config),

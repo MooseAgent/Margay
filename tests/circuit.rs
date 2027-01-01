@@ -3,10 +3,10 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, NodeId, Time};
+use margay::kernel::{Duration, InputError, NodeId, Time};
 use margay::model::program::scheduled::ScheduledRouting;
 use margay::model::{
-    Device, Flow, HostId, Link, Loss, LossModel, LossReason, Network, NetworkError, OcsId,
+    Device, Flow, HostId, Input, Link, Loss, LossModel, LossReason, Network, NetworkError, OcsId,
     OpenLoop, Queue, Record, RotorSchedule, Speed, SwitchId, WhileDown, open_loop,
 };
 use std::num::NonZeroU64;
@@ -478,8 +478,8 @@ fn a_packet_can_be_lost_on_both_fibers_of_its_circuit() {
     }
 }
 
-/// a receiver does not lock onto light of another speed. a network that asks for that before
-/// the run, in whatever way, is not built
+/// a receiver does not lock onto light of another speed. a network whose routes would lead over
+/// such a circuit is not built
 #[test]
 fn a_circuit_joins_fibers_of_one_speed() {
     type Asks = fn(&mut Network<OpenLoop>, OcsId);
@@ -499,33 +499,75 @@ fn a_circuit_joins_fibers_of_one_speed() {
         ask(&mut network, ocs);
         network.build().map(|_| ()).err()
     };
-    let same: Asks = |network, ocs| {
-        network.connect(ocs, 0, 1).unwrap();
-        network
-            .reconfigure(Time::ZERO + SLOT, ocs, 2, None)
-            .unwrap();
-    };
-    assert_eq!(build(&same), None);
+    for peer in [None, Some(1)] {
+        let same = |network: &mut Network<OpenLoop>, ocs| {
+            network.connect(ocs, 0, 1).unwrap();
+            network
+                .reconfigure(Time::ZERO + SLOT, ocs, 2, peer)
+                .unwrap();
+        };
+        assert_eq!(build(&same), None);
+    }
     assert_eq!(
         build(&|network, ocs| network.rotate(ocs, rotation([None; 3])).unwrap()),
         None
     );
     let connect: Asks = |network, ocs| network.connect(ocs, 0, 2).unwrap();
-    let change: Asks = |network, ocs| {
-        network
-            .reconfigure(Time::ZERO + SLOT, ocs, 0, Some(2))
-            .unwrap();
-    };
     let rotate = |network: &mut Network<OpenLoop>, ocs| {
         network
             .rotate(ocs, rotation([Some(2), None, Some(0)]))
             .unwrap();
     };
     let error = Some(NetworkError::Circuit(OcsId(0), 0, 2));
-    assert_eq!(
-        [build(&connect), build(&change), build(&rotate)],
-        [error; 3]
-    );
+    assert_eq!([build(&connect), build(&rotate)], [error; 2]);
+}
+
+/// a command means the same whether it is given before the run or in it. one that joins 2 speeds
+/// makes a circuit that never comes up, and one that joins a port to itself is refused
+#[test]
+fn a_command_means_the_same_before_the_run_and_in_it() {
+    let at = |us| Time::ZERO + Duration::from_us(us);
+    for gbps in [800, 400] {
+        let run = |is_early: bool| {
+            let mut network = Network::new(1);
+            let ocs = network.ocs(Duration::ZERO);
+            let hosts = [800, 800, gbps].map(|gbps| {
+                let host = network.unattached_host(OpenLoop::new(OPEN_LOOP), ());
+                let link = Link::new(Speed::gbps(gbps), CABLE);
+                (network.fiber(host, ocs, link, &QUEUES, Duration::ZERO)).unwrap();
+                host
+            });
+            network.connect(ocs, 0, 1).unwrap();
+            for (us, to) in [(1, 1), (20, 2)] {
+                let flow = Flow::new(hosts[to], to as u32, PAYLOAD);
+                network.start(at(us), hosts[0], flow).unwrap();
+            }
+            let itself = network.reconfigure(at(11), ocs, 0, Some(0));
+            assert_eq!(itself, Err(NetworkError::NoSuchPort(0)));
+            if is_early {
+                network.reconfigure(at(11), ocs, 0, Some(2)).unwrap();
+            }
+            let (inputs, nodes) = network.build().unwrap();
+            let (mut run, mut trace) = (Both::with_checksum(inputs), Vec::new());
+            run.run(at(10), &mut trace).unwrap();
+            if !is_early {
+                let node = nodes.ocs[0];
+                let mut command = |peer| {
+                    let input = Input::Reconfigure { port: 0, peer };
+                    run.event(at(11), node, input)
+                };
+                assert_eq!(command(Some(0)), Err(InputError::Refused(node)));
+                assert_eq!(command(Some(2)), Ok(()));
+            }
+            run.run(Time::MAX, &mut trace).unwrap();
+            let ocs = run.node(nodes.ocs[0]).ocs().unwrap();
+            assert_eq!(ocs.peer(0), Some(2));
+            (ocs.counters().no_circuit, trace, run.checksum())
+        };
+        let (early, late) = (run(true), run(false));
+        assert_eq!(early.0, u64::from(gbps != 800));
+        assert!(early == late, "{gbps} Gb/s");
+    }
 }
 
 /// a rotor switch has data ports 0 and 1, and gets commands at port 2

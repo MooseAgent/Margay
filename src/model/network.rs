@@ -13,7 +13,7 @@ use super::loss::LossModel;
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL, SwitchId};
 use super::port::{
-    Link, Outage, Port, Profile, Profiles, Queue, QueueDiscipline, Speed, WhileDown,
+    Link, Outage, Port, Profile, Profiles, Queue, QueueDiscipline, Speed, WhileDown, check_queues,
 };
 use super::program::Program;
 use super::program::scheduled::RoutingSchedule;
@@ -184,8 +184,11 @@ pub enum NetworkError {
     /// stand for, or a fiber leads from it to one switch now and to another later, which knows
     /// nothing of the first one's pauses and credits
     Lossless(SwitchId),
-    /// a circuit between these ports, whose fibers differ in speed
+    /// a circuit that a run begins with, or one of a schedule, between these ports, whose fibers
+    /// differ in speed: routes are made from it, and it never comes up
     Circuit(OcsId, u32, u32),
+    /// queues that a port cannot have, and why
+    Queues(PortId, &'static str),
     /// packets of a transport with `Transport::SYMMETRIC_ROUTING` would not go back on the
     /// links they came on, between these two
     Asymmetric(SwitchId, SwitchId),
@@ -263,6 +266,7 @@ impl std::fmt::Display for NetworkError {
                     ocs.0
                 )
             }
+            NetworkError::Queues(port, why) => write!(f, "queues of {port:?}: {why}"),
             NetworkError::Asymmetric(a, b) => {
                 write!(
                     f,
@@ -1254,7 +1258,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
     }
 
-    /// the circuits known before the run
+    /// the circuits that routes are made from. a command is carried out whatever it asks for, and
+    /// means the same before the run and in it
     fn check_circuits(&self) -> Result<(), NetworkError> {
         let mut speeds: Vec<Vec<Speed>> = vec![Vec::new(); self.ocs.len()];
         for cable in &self.cables {
@@ -1265,13 +1270,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         for (ocs, (optical, speeds)) in (0..).zip(self.ocs.iter().zip(speeds)) {
             let peers = optical.ports.iter().map(|port| port.peer);
             let matchings = optical.rotation.iter().flat_map(|all| &all.matchings);
-            let changes = self
-                .reconfigurations
-                .iter()
-                .filter(|change| change.1 == ocs);
             let pairs = ((0..).zip(peers))
-                .chain(matchings.flat_map(|peers| (0..).zip(peers.iter().copied())))
-                .chain(changes.map(|(_, _, port, peer)| (*port, *peer)));
+                .chain(matchings.flat_map(|peers| (0..).zip(peers.iter().copied())));
             for (port, peer) in pairs {
                 if let Some(peer) = peer
                     && speeds[port as usize] != speeds[peer as usize]
@@ -1382,6 +1382,13 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                     }
                 };
                 let number = ports[unit].len() as u32;
+                if let Err(why) = check_queues(queues) {
+                    let port = match near {
+                        CableEnd::Host(host) => (HostId(host as u32), number).into(),
+                        _ => (SwitchId(unit as u32), number).into(),
+                    };
+                    return Err(NetworkError::Queues(port, why));
+                }
                 if let Some(cbfc) = cbfc {
                     let set =
                         |link: &Link| link.speed.time(SET.into()) + propagation + cbfc.latency;

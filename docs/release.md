@@ -12,15 +12,15 @@ The table shows the jobs of `.github/workflows/ci.yml` and the one permission ea
 
 | Job | Permission | What it does |
 | --- | --- | --- |
-| `check` | read the repository | checks formatting and lints, runs the tests in debug mode and those of the C interface, builds the documentation and the packed crate, on x86-64 and ARM64 |
-| `optimized` | read the repository | runs the tests in release mode and short cases of the reproductions, on x86-64 and ARM64 |
+| `check` | read the repository | checks formatting and lints, runs the tests in debug mode and those of the C interface, builds the documentation and the packed crate |
+| `optimized` | read the repository | runs the tests in release mode and short cases of the reproductions |
 | `bare` | read the repository | runs the tests without mimalloc |
 | `proofs` | read the repository | runs Verus |
 | `astra-sim` | read the repository | builds ASTRA-sim with margay and runs a collective. No other job waits for it |
 | `publish` | request an identity token | exchanges the token for a publish token at crates.io and uploads the crate |
 | `release` | write contents | creates the GitHub release and its tag |
 
-The first 5 run code from elsewhere. They have no secret and cannot write. `publish` and `release` run only on `main` of `BTreeMap/Margay` after `check`, `optimized`, `bare` and `proofs` have passed, and they compile nothing: `cargo publish --no-verify` packs the files that `check` has built. Runs on `main` are serialized, so a version cannot be published twice.
+The first 5 run on x86-64 and on arm64. They run code from elsewhere, so they have no secret and cannot write. `publish` and `release` run only on `main` of `BTreeMap/Margay` after `check`, `optimized`, `bare` and `proofs` have passed, and they compile nothing: `cargo publish --no-verify` packs the files that `check` has built. Runs on `main` are serialized, so a version cannot be published twice.
 
 ## Settings
 

@@ -149,7 +149,7 @@ impl Fabric<'_> {
         })?;
         let (spines, per_leaf) = (FABRIC.spines, FABRIC.hosts_per_leaf);
         let hosts = FABRIC.leaves * per_leaf;
-        // it counters the flows from each host and to each for the ports of UDP
+        // it counts the flows from each host and to each for the ports of UDP
         let (mut from, mut to) = (vec![0; hosts as usize], vec![0; hosts as usize]);
         for (place, (src, dst, size, start)) in (0..).zip(self.flows.iter().copied()) {
             let (from, to) = (&mut from[src as usize], &mut to[dst as usize]);

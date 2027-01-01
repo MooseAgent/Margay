@@ -413,6 +413,7 @@ impl<G: Hash> Hash for Fields<G> {
 
 /// what a packet has beside its `Fields`
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Headers<H, M> {
     Transport(H),
     /// `Program::Message`

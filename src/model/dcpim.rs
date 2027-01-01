@@ -142,7 +142,7 @@ pub struct Dcpim {
     accepted: u32,
     /// in this round
     requests: Vec<(Address, Offer)>,
-    /// slots left to the packets of a short flow, which need no token
+    /// packet times left to the packets of a short flow, which need no token
     hold: u32,
     /// `Timer::Round` and `Timer::Grant` are to come
     in_rounds: bool,

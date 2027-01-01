@@ -27,8 +27,8 @@ pub struct Flow {
     /// traffic class of its data, at a transport with `Transport::USES_FLOW_CLASS`. none: the
     /// transport's own
     pub class: Option<u8>,
-    /// port of the host that it leaves at, for a transport with `Transport::USES_FLOW_PORT`. none: the
-    /// transport picks
+    /// port of the host that it leaves at, for a transport with `Transport::USES_FLOW_PORT`. none:
+    /// the transport picks
     pub port: Option<u32>,
     /// what it means to the applications, which get it with the flow
     pub tag: u64,

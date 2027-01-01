@@ -118,15 +118,15 @@ fn a_receiver_serves_the_flow_with_the_fewest_packets_left() {
     let flows = [(us(0), 1, 0, 400), (us(20), 2, 0, 100), (us(40), 3, 0, 30)];
     let (fcts, _) = phost(1 << 30, &flows);
     assert_eq!(fcts[0], alone(530) + CONTROL * 2);
-    // the slot of a token has begun when its RTS comes
+    // the packet time of a token has begun when its RTS comes
     assert!(fcts[2] >= alone(30) && fcts[2] < alone(30) + FULL);
     assert!(fcts[1] > alone(130) && fcts[1] < alone(130) + FULL * 2);
 }
 
 /// a sender has tokens for both flows, and uses those for the shorter. the tokens for the
 /// longer expire before its turn, so its receiver sends one, and no more, every 25 packet times.
-/// the first of them after the shorter flow has ended is used, and 25 packet times later the receiver
-/// sends more
+/// the first of them after the shorter flow has ended is used, and 25 packet times later the
+/// receiver sends more
 #[test]
 fn a_token_not_used_in_time_expires() {
     let flows = [(us(0), 0, 1, 100), (us(0), 0, 2, 300)];
@@ -143,7 +143,7 @@ fn packets_that_were_dropped_get_a_second_token() {
     let flows: Vec<_> = (1..5).map(|from| (us(0), from, 0, 8)).collect();
     let (fcts, dropped) = phost(6_000, &flows);
     assert!(dropped > 8, "{dropped}");
-    // 16 slots without a packet, and one for each that is missing
+    // 16 packet times without one, and one for each packet that is missing
     let most = FULL * (16 + 32) + crosses(CONTROL) * 3 + crosses(FULL);
     assert!(fcts.iter().all(|fct| *fct < most));
     assert_eq!(fcts.len(), 4);

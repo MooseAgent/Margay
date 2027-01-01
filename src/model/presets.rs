@@ -77,7 +77,7 @@ pub struct Source {
 }
 
 /// every source in this crate, by name
-pub const ALL: [&Source; 54] = [
+pub const ALL: &[&Source] = &[
     &abm_2022::SOURCE,
     &appenzeller_2004::SOURCE,
     &bbr_2016::SOURCE,
@@ -125,6 +125,7 @@ pub const ALL: [&Source; 54] = [
     &rotornet_2017::SOURCE,
     &shoal_2019::SOURCE,
     &sird_2025::SOURCE,
+    &swing_2024::SOURCE,
     &tdtcp_2022::SOURCE,
     &tomahawk_ultra_bcm78920::SOURCE,
     &trafficgenerator_8e7c516::SOURCE,
@@ -216,5 +217,7 @@ mod tests {
             // in order of name, so that none comes twice
             assert!(at == 0 || ALL[at - 1].name < name, "{name}");
         }
+        let modules = include_str!("presets.rs").matches("\npub mod ").count();
+        assert_eq!(ALL.len(), modules);
     }
 }

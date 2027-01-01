@@ -85,8 +85,8 @@ pub trait PathSelection: Clone + Send {
         reply.entropy
     }
 
-    /// the answer to a probe has come. with the connection for which `Endpoint::probe` was called, if
-    /// it was for one that still sends
+    /// the answer to a probe has come. with the connection for which `Endpoint::probe` was called,
+    /// if it was for one that still sends
     fn probed<E: Endpoint<Self>>(
         &mut self,
         _connection: Option<&mut Self::Connection>,
@@ -104,7 +104,8 @@ pub trait PathSelection: Clone + Send {
     ) {
     }
 
-    /// with the connection for which `Endpoint::timer` was called, if it was for one that still sends
+    /// with the connection for which `Endpoint::timer` was called, if it was for one that still
+    /// sends
     fn timer<E: Endpoint<Self>>(
         &mut self,
         _connection: Option<&mut Self::Connection>,
@@ -251,6 +252,7 @@ pub struct Probed {
 
 /// packets of path selections, in the header of their transport
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Header<M> {
     Probe(Probe),
     Message(M),

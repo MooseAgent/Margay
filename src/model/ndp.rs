@@ -102,7 +102,7 @@ struct Sender {
     pullno: u32,
     pulled: u32,
     paths: Permutation,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone)]
@@ -295,7 +295,7 @@ impl Transport for Ndp {
             pullno: 0,
             pulled: 0,
             paths: Permutation::new(paths, &mut self.random),
-            began: nic.now(),
+            start: nic.now(),
         };
         for _ in 0..self.config.initial_window.min(packets) {
             sender.send(flow.id, &self.config, &mut self.random, nic);
@@ -384,7 +384,7 @@ impl Transport for Ndp {
                         flow,
                         dst: sender.flow.dst,
                         size: sender.flow.size,
-                        fct: nic.now() - sender.began,
+                        fct: nic.now() - sender.start,
                         retransmits: sender.retransmits,
                     };
                     nic.record(|| done);

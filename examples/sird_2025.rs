@@ -133,7 +133,7 @@ impl Iterator for Source {
 struct Arrived {
     src: HostId,
     size: u64,
-    began: Time,
+    start: Time,
     incast: bool,
 }
 
@@ -176,7 +176,7 @@ impl Application for Source {
         host.record(|| Arrived {
             src: flow.src,
             size: (flow.tag & !INCAST.1) >> 32,
-            began: Time::ZERO + Duration::from_ns(flow.tag & u64::from(u32::MAX)),
+            start: Time::ZERO + Duration::from_ns(flow.tag & u64::from(u32::MAX)),
             incast: flow.tag & INCAST.1 != 0,
         });
         self.start(flow.src, ANSWER, host);
@@ -293,17 +293,17 @@ fn run<T: Transport>(
                 continue;
             };
             let Arrived {
-                src, size, began, ..
+                src, size, start, ..
             } = arrived;
-            let (to, fct) = (node - first, (time - began).as_ps() as f64 / 1e3);
+            let (to, fct) = (node - first, (time - start).as_ps() as f64 / 1e3);
             if window.each {
-                let began = began.as_ps() as f64 / 1e3;
-                println!("{} {to} {size} {began:.0} {fct:.3}", src.0);
+                let start = start.as_ps() as f64 / 1e3;
+                println!("{} {to} {size} {start:.0} {fct:.3}", src.0);
             }
             if time > window.warm {
                 bytes += size;
             }
-            if began > window.warm && !arrived.incast {
+            if start > window.warm && !arrived.incast {
                 let group = [1_458, BDP, 8 * BDP].partition_point(|upto| *upto <= size);
                 let slowdown = fct / alone(size, rack(src.0) == rack(to));
                 groups[group].push(slowdown as f32);

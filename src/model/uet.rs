@@ -389,7 +389,7 @@ struct Of {
 #[derive(Clone)]
 struct Sending {
     flow: Flow,
-    began: Time,
+    start: Time,
     packets: u32,
     /// packets that left at least once
     sent: u32,
@@ -1433,7 +1433,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
                 flow: sending.flow.id,
                 dst: ack.src,
                 size: sending.flow.size,
-                fct: now - sending.began,
+                fct: now - sending.start,
                 retransmits: sending.retransmits,
                 trimmed: sending.trimmed,
                 timeouts: sending.timeouts,
@@ -1797,7 +1797,7 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
         (sender.ccc).add(flow.size + u64::from(packets) * u64::from(self.config.header_size));
         let sending = Sending {
             flow,
-            began: nic.now(),
+            start: nic.now(),
             packets,
             sent: 0,
             acked: 0,

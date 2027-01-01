@@ -59,8 +59,8 @@ impl Config {
             let last = last
                 .step_by(self.mss as usize)
                 .filter(|_| self.by_bytes_left);
-            for at in first.chain(last) {
-                let left = size - at;
+            for offset in first.chain(last) {
+                let left = size - offset;
                 let bytes = left.min(mss) + u64::from(self.header_size);
                 let by = if self.by_bytes_left { left } else { size };
                 *sent.entry(by).or_default() += bytes.max(self.control_size.into());
@@ -150,7 +150,7 @@ struct Sending {
     /// bytes that may be sent, and the class of those a grant allows
     offset: u64,
     class: u8,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone)]
@@ -161,7 +161,7 @@ struct Receiving {
     pieces: Pieces,
     /// may be sent
     offset: u64,
-    began: Time,
+    start: Time,
     heard: Time,
     asked: bool,
 }
@@ -197,16 +197,16 @@ impl Homa {
         self.config.cutoffs.partition_point(|cutoff| *cutoff < size) as u8
     }
 
-    /// of the packet at byte `at` of a message
-    fn class(&self, size: u64, at: u64, granted: u8) -> u8 {
+    /// of the packet at `offset` of a message
+    fn class(&self, size: u64, offset: u64, granted: u8) -> u8 {
         let Config {
             unscheduled_bytes,
             rtt_bytes,
             by_bytes_left,
             ..
         } = self.config;
-        let left = size - at;
-        match at < unscheduled_bytes {
+        let left = size - offset;
+        match offset < unscheduled_bytes {
             true if by_bytes_left => self.unscheduled_class(left),
             true => self.unscheduled_class(size),
             false if by_bytes_left && left <= rtt_bytes => {
@@ -231,7 +231,7 @@ impl Homa {
             next,
             offset,
             class,
-            began: start,
+            start,
         } = *sending;
         let payload = (offset - next).min(self.config.mss.into()) as u32;
         let data = Data {
@@ -345,7 +345,7 @@ impl Homa {
                 tag: data.tag,
                 pieces: Pieces::default(),
                 offset,
-                began: data.start,
+                start: data.start,
                 heard: nic.now(),
                 asked: false,
             };
@@ -372,7 +372,7 @@ impl Homa {
                 src: data.src,
                 flow: data.flow,
                 size: message.size,
-                fct: nic.now().since(message.began),
+                fct: nic.now().since(message.start),
             };
             self.receiving.remove(&key);
             nic.record(|| done);
@@ -398,7 +398,7 @@ impl Transport for Homa {
             next: 0,
             offset: flow.size.min(self.config.unscheduled_bytes),
             class: 0,
-            began: nic.now(),
+            start: nic.now(),
         };
         self.sending.insert(flow.id, sending);
         self.ready.insert((flow.size, flow.id));
@@ -447,7 +447,7 @@ impl Transport for Homa {
                 offset,
                 payload: (end - offset).min(self.config.mss.into()) as u32,
                 is_retransmission: true,
-                start: message.began,
+                start: message.start,
             };
             let to = message.from;
             let class = self.unscheduled_class(data.size);
@@ -505,7 +505,7 @@ mod tests {
         let classes = |by_bytes_left, size: u64| -> Vec<u8> {
             let homa = Homa::new(config(&[800, 2_500], by_bytes_left));
             let packets = (0..size).step_by(1_000);
-            packets.map(|at| homa.class(size, at, 6)).collect()
+            packets.map(|offset| homa.class(size, offset, 6)).collect()
         };
         assert_eq!(classes(false, 700), [0]);
         assert_eq!(classes(false, 2_700), [2, 2, 2]);

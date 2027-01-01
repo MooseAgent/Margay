@@ -158,7 +158,7 @@ struct Sending {
     flow: Flow,
     dst: Address,
     packets: u32,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone)]
@@ -286,7 +286,7 @@ impl Dcpim {
                 flow,
                 dst,
                 packets,
-                began: start,
+                start,
             } = *sending;
             let mss = u64::from(self.config.mss);
             let payload = (flow.size - u64::from(packet) * mss).min(mss) as u32;
@@ -606,7 +606,7 @@ impl Transport for Dcpim {
             flow,
             dst,
             packets,
-            began: start,
+            start,
         };
         self.sending.insert(flow.id, sending);
         if packets <= self.config.short_flow_packets {
@@ -681,12 +681,12 @@ impl Transport for Dcpim {
                 packet,
             } => self.arrive(from, flow, (number, packet), nic),
             Header::Ack { flow } => {
-                if let Some(Sending { flow, began, .. }) = self.sending.remove(&flow) {
+                if let Some(Sending { flow, start, .. }) = self.sending.remove(&flow) {
                     let done = Completion {
                         flow: flow.id,
                         dst: flow.dst,
                         size: flow.size,
-                        fct: now - began,
+                        fct: now - start,
                     };
                     nic.record(|| done);
                     nic.sent(flow);

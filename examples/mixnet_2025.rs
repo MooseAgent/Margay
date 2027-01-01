@@ -227,7 +227,7 @@ struct Trainer {
     fibers: Vec<Arc<[u32]>>,
     /// members that still send
     senders: u32,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -258,7 +258,7 @@ impl Trainer {
     }
 
     fn exchange<H: Host<Trainer, Message>>(&mut self, layer: u32, back: bool, host: &mut H) {
-        (self.senders, self.began) = (self.members.len() as u32, host.now());
+        (self.senders, self.start) = (self.members.len() as u32, host.now());
         let of_server = self.members.len() / EXPERTS as usize;
         for (members, fibers) in self.members.chunks(of_server).zip(&self.fibers) {
             for member in members {
@@ -327,7 +327,7 @@ impl Application<Message> for Trainer {
     fn message<H: Host<Trainer, Message>>(&mut self, _: Source, _: Message, host: &mut H) {
         self.senders -= 1;
         if self.senders == 0 {
-            let took = host.now() - self.began;
+            let took = host.now() - self.start;
             host.record(|| Took::Exchange(took));
             self.advance(host);
         }
@@ -444,7 +444,7 @@ impl Scenario {
                 circuits,
                 fibers: vec![Arc::from([]); EXPERTS as usize],
                 senders: 0,
-                began: Time::ZERO,
+                start: Time::ZERO,
             };
             let (nics, app) = (
                 PerPort::new([nic(speed, trainer(group).0)]),

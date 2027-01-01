@@ -66,7 +66,7 @@ pub enum Header {
         /// how often the sender has stopped
         round: u32,
         /// when the flow was started
-        began: Time,
+        start: Time,
         /// `Flow::tag`
         tag: u64,
     },
@@ -81,16 +81,16 @@ pub enum Header {
     },
     Data {
         flow: u32,
-        at: u64,
+        offset: u64,
         payload: u32,
         /// of the credit that let it go
         number: u32,
         sent: Time,
     },
-    /// CREDIT_STOP. all bytes before `at` have been sent
-    Stop { flow: u32, at: u64 },
-    /// the byte `at` is missing, and none after it is kept
-    Nack { flow: u32, at: u64 },
+    /// CREDIT_STOP. all bytes before `offset` have been sent
+    Stop { flow: u32, offset: u64 },
+    /// the byte at `offset` is missing, and none after it is kept
+    Nack { flow: u32, offset: u64 },
     /// answers a `Stop` once the flow has arrived
     Arrived { flow: u32 },
 }
@@ -146,7 +146,7 @@ struct Sending {
     /// when the request went, and then when the current RTT began
     since: Time,
     rtt: Duration,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,7 +162,7 @@ struct Receiving {
     tag: u64,
     /// all before it have arrived
     until: u64,
-    began: Time,
+    start: Time,
     /// credits are sent
     open: bool,
     round: u32,
@@ -287,7 +287,7 @@ impl ExpressPass {
             size: sending.flow.size,
             left: sending.flow.size - sending.next,
             round: sending.round,
-            began: sending.began,
+            start: sending.start,
             tag: sending.flow.tag,
         };
         nic.timer(self.config.rto, Timer::Asked(id, sending.asked));
@@ -303,7 +303,7 @@ impl ExpressPass {
         sending.round += 1;
         let stop = Header::Stop {
             flow: id,
-            at: sending.next,
+            offset: sending.next,
         };
         // credits on their way let the rest go. all but the first stop only ask for `Arrived`
         let wait = match sending.next < sending.flow.size {
@@ -336,7 +336,7 @@ impl ExpressPass {
         if payload > 0 {
             let data = Header::Data {
                 flow: id,
-                at: sending.next,
+                offset: sending.next,
                 payload,
                 number,
                 sent,
@@ -365,10 +365,10 @@ impl ExpressPass {
         true
     }
 
-    /// all of flow `id` from byte `at` goes again
-    fn go_back<N: Nic<ExpressPass>>(&mut self, id: u32, at: u64, nic: &mut N) {
+    /// all of flow `id` from `offset` goes again
+    fn go_back<N: Nic<ExpressPass>>(&mut self, id: u32, offset: u64, nic: &mut N) {
         if let Some(sending) = self.sending.get_mut(&id) {
-            sending.next = sending.next.min(at);
+            sending.next = sending.next.min(offset);
             if sending.state == State::Stopped {
                 self.request(id, nic);
             }
@@ -380,7 +380,7 @@ impl ExpressPass {
         &mut self,
         key: FlowKey,
         (size, left, tag): (u64, u64, u64),
-        (round, began): (u32, Time),
+        (round, start): (u32, Time),
         nic: &mut N,
     ) {
         let feedback = Feedback::new(&self.config, left, nic.now());
@@ -394,7 +394,7 @@ impl ExpressPass {
                 size,
                 tag,
                 until: 0,
-                began,
+                start,
                 open: false,
                 round,
                 nacked: false,
@@ -448,7 +448,7 @@ impl ExpressPass {
     fn arrive<N: Nic<ExpressPass>>(
         &mut self,
         key: FlowKey,
-        (at, payload): (u64, u32),
+        (offset, payload): (u64, u32),
         (number, sent): (u32, Time),
         nic: &mut N,
     ) {
@@ -466,10 +466,10 @@ impl ExpressPass {
         flow.rtt = Some(flow.rtt.map_or(rtt, |smoothed| {
             Duration::from_ps((smoothed.as_ps() * 4 + rtt.as_ps()) / 5)
         }));
-        if at > flow.until {
+        if offset > flow.until {
             return self.missing(key, nic);
         }
-        flow.until = flow.until.max(at + u64::from(payload));
+        flow.until = flow.until.max(offset + u64::from(payload));
         flow.nacked = false;
         if flow.until == flow.size {
             let src = (nic.directory().host(key.0)).expect("a flow is from a host");
@@ -477,7 +477,7 @@ impl ExpressPass {
                 src,
                 flow: key.1,
                 size: flow.size,
-                fct: nic.now().since(flow.began),
+                fct: nic.now().since(flow.start),
             };
             let tag = flow.tag;
             self.receiving.remove(&key);
@@ -492,9 +492,9 @@ impl ExpressPass {
         if std::mem::replace(&mut flow.nacked, true) {
             return;
         }
-        let (to, flow, at) = (key.0, key.1, flow.until);
-        nic.timer(self.config.rto, Timer::Nack(key, at));
-        self.control(to, flow, Header::Nack { flow, at }, nic);
+        let (to, flow, offset) = (key.0, key.1, flow.until);
+        nic.timer(self.config.rto, Timer::Nack(key, offset));
+        self.control(to, flow, Header::Nack { flow, offset }, nic);
     }
 }
 
@@ -518,7 +518,7 @@ impl Transport for ExpressPass {
             credits: 0,
             since: nic.now(),
             rtt: self.config.rto,
-            began: nic.now(),
+            start: nic.now(),
         };
         self.sending.insert(flow.id, sending);
         self.request(flow.id, nic);
@@ -532,9 +532,9 @@ impl Transport for ExpressPass {
                 size,
                 left,
                 round,
-                began,
+                start,
                 tag,
-            } => self.requested((from, flow), (size, left, tag), (round, began), nic),
+            } => self.requested((from, flow), (size, left, tag), (round, start), nic),
             Header::Credit {
                 flow,
                 number,
@@ -544,30 +544,30 @@ impl Transport for ExpressPass {
                 if !self.credited(flow, (number, round, sent), nic) {
                     // an old request went a long way, and began a flow that has arrived
                     self.wasted += 1;
-                    self.control(from, flow, Header::Stop { flow, at: 0 }, nic);
+                    self.control(from, flow, Header::Stop { flow, offset: 0 }, nic);
                 }
             }
             Header::Data {
                 flow,
-                at,
+                offset,
                 payload,
                 number,
                 sent,
-            } => self.arrive((from, flow), (at, payload), (number, sent), nic),
-            Header::Stop { flow, at } => {
+            } => self.arrive((from, flow), (offset, payload), (number, sent), nic),
+            Header::Stop { flow, offset } => {
                 let key = (from, flow);
                 match self.receiving.get_mut(&key) {
                     None => self.control(from, flow, Header::Arrived { flow }, nic),
-                    Some(_) if at == 0 => _ = self.receiving.remove(&key),
+                    Some(_) if offset == 0 => _ = self.receiving.remove(&key),
                     Some(receiving) => {
                         receiving.open = false;
-                        if receiving.until < at {
+                        if receiving.until < offset {
                             self.missing(key, nic);
                         }
                     }
                 }
             }
-            Header::Nack { flow, at } => self.go_back(flow, at, nic),
+            Header::Nack { flow, offset } => self.go_back(flow, offset, nic),
             Header::Arrived { flow } => {
                 if let Some(sending) = self.sending.remove(&flow) {
                     nic.sent(sending.flow);
@@ -583,10 +583,10 @@ impl Transport for ExpressPass {
                     self.credit(key, nic);
                 }
             }
-            Timer::Nack(key, at) => {
+            Timer::Nack(key, offset) => {
                 if let Some(flow) = self.receiving.get_mut(&key)
                     && flow.nacked
-                    && flow.until == at
+                    && flow.until == offset
                 {
                     flow.nacked = false;
                     self.missing(key, nic);

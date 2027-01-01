@@ -119,7 +119,7 @@ struct Sending {
     flow: Flow,
     dst: Address,
     packets: u32,
-    began: Time,
+    start: Time,
     /// packets that have not arrived, as the last token had it
     left: u32,
     /// when each expires, its number and its packet
@@ -215,10 +215,7 @@ impl Phost {
                 continue;
             }
             let Sending {
-                flow,
-                dst,
-                began: start,
-                ..
+                flow, dst, start, ..
             } = *sending;
             let short = sending.packets <= self.config.short_flow_packets;
             let mss = u64::from(self.config.mss);
@@ -387,7 +384,7 @@ impl Transport for Phost {
             flow,
             dst,
             packets,
-            began: start,
+            start,
             left: packets,
             tokens: (0..free).map(|packet| (expiry, packet, packet)).collect(),
         };
@@ -428,10 +425,10 @@ impl Transport for Phost {
                     return;
                 };
                 let expiry = nic.now() + self.config.token_expiry;
-                self.ready.remove(&(sending.left, sending.began, flow));
+                self.ready.remove(&(sending.left, sending.start, flow));
                 sending.left = left;
                 sending.tokens.push_back((expiry, number, packet));
-                self.ready.insert((left, sending.began, flow));
+                self.ready.insert((left, sending.start, flow));
                 self.send(nic);
             }
             Header::Data {
@@ -441,12 +438,12 @@ impl Transport for Phost {
             } => self.arrive(packet.src, flow, (number, which), nic),
             Header::Ack { flow } => {
                 if let Some(sending) = self.sending.remove(&flow) {
-                    (self.ready).remove(&(sending.left, sending.began, flow));
+                    (self.ready).remove(&(sending.left, sending.start, flow));
                     let done = Completion {
                         flow,
                         dst: sending.flow.dst,
                         size: sending.flow.size,
-                        fct: nic.now() - sending.began,
+                        fct: nic.now() - sending.start,
                     };
                     nic.record(|| done);
                     nic.sent(sending.flow);

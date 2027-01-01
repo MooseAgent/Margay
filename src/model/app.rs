@@ -106,7 +106,7 @@ pub struct RingAllReduce {
     step: u32,
     acknowledged: PsnSet,
     arrived: PsnSet,
-    began: Option<Time>,
+    start: Option<Time>,
     computing: bool,
 }
 
@@ -137,7 +137,7 @@ impl RingAllReduce {
             step: 0,
             acknowledged: PsnSet::default(),
             arrived: PsnSet::default(),
-            began: None,
+            start: None,
             computing: false,
         }
     }
@@ -169,13 +169,13 @@ impl RingAllReduce {
 
     /// ends all steps that can end now
     fn advance<M, H: Host<RingAllReduce, M>>(&mut self, host: &mut H) {
-        let Some(began) = self.began else {
+        let Some(start) = self.start else {
             return;
         };
         while !self.computing && self.step < self.steps && self.can_end() {
             self.step += 1;
             if self.step == self.steps {
-                let (steps, cct) = (self.steps, host.now() - began);
+                let (steps, cct) = (self.steps, host.now() - start);
                 host.record(|| Completion { steps, cct });
             } else if self.compute > Duration::ZERO {
                 self.computing = true;
@@ -195,8 +195,8 @@ impl<M> Application<M> for RingAllReduce {
     const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
-        if self.began.is_none() && self.steps > 0 {
-            self.began = Some(host.now());
+        if self.start.is_none() && self.steps > 0 {
+            self.start = Some(host.now());
             self.send(host);
             self.advance(host);
         }

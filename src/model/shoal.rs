@@ -74,7 +74,7 @@ struct Cell {
     flow: u32,
     size: u64,
     tag: u64,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -148,7 +148,7 @@ struct Peer {
 struct Stream {
     dst: HostId,
     flows: VecDeque<Sending>,
-    began: Time,
+    start: Time,
     /// by node: a cell may go there by an epoch and so many cells waiting here for it that
     /// together are not less than this
     due: Box<[u32]>,
@@ -157,7 +157,7 @@ struct Stream {
 #[derive(Clone)]
 struct Sending {
     flow: Flow,
-    began: Time,
+    start: Time,
     /// not queued yet
     cells: u64,
 }
@@ -324,7 +324,7 @@ impl Shoal {
                 continue;
             }
             let open = slow_start.is_none_or(|interval| {
-                let age = (now - stream.began).as_ps() / interval.as_ps();
+                let age = (now - stream.start).as_ps() / interval.as_ps();
                 age >= u64::from(nodes.ilog2()) || length <= 1 << age
             });
             if open && chosen.is_none() && node.own.is_none() {
@@ -348,7 +348,7 @@ impl Shoal {
             flow: id,
             size,
             tag,
-            began: sending.began,
+            start: sending.start,
         });
         node.own = Some(stream.dst);
         self.waiting += 1;
@@ -426,7 +426,7 @@ impl Transport for Shoal {
         self.leaving.insert(flow.id, (flow, cells));
         let sending = Sending {
             flow,
-            began: nic.now(),
+            start: nic.now(),
             cells,
         };
         let place = (self.streams.iter()).position(|stream| stream.dst == flow.dst);
@@ -435,7 +435,7 @@ impl Transport for Shoal {
             self.streams.push(Stream {
                 dst: flow.dst,
                 flows: VecDeque::new(),
-                began: nic.now(),
+                start: nic.now(),
                 due: due.unwrap_or_else(|| vec![0; self.config.nodes as usize].into()),
             });
             self.streams.len() - 1
@@ -475,7 +475,7 @@ impl Transport for Shoal {
             return;
         }
         self.incoming.remove(&key);
-        let fct = nic.now().since(cell.began);
+        let fct = nic.now().since(cell.start);
         nic.record(|| Completion {
             flow: cell.flow,
             src: cell.src,

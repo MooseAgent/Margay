@@ -130,15 +130,15 @@ struct Backlog {
 }
 
 impl Backlog {
-    fn add(&mut self, flow: Flow, began: Time, packets: u32) {
-        self.flows.push_back((flow, began, 0));
+    fn add(&mut self, flow: Flow, start: Time, packets: u32) {
+        self.flows.push_back((flow, start, 0));
         self.packets += packets;
     }
 
     /// the next packet, and the flow if it is the last of it
     fn take(&mut self, mss: u32, from: HostId) -> Option<(Data, Option<Flow>)> {
-        let (flow, began, sent) = self.flows.front_mut()?;
-        let (flow, start) = (*flow, *began);
+        let (flow, start, sent) = self.flows.front_mut()?;
+        let (flow, start) = (*flow, *start);
         let left = flow.size - u64::from(*sent) * u64::from(mss);
         *sent += 1;
         self.packets -= 1;

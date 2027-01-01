@@ -122,7 +122,7 @@ struct Data {
     flow: u32,
     size: u64,
     tag: u64,
-    began: Time,
+    start: Time,
     payload: u32,
 }
 
@@ -184,13 +184,13 @@ struct Backlog {
 }
 
 impl Backlog {
-    fn add(&mut self, flow: &Flow, began: Time, demotion: &[u64]) {
+    fn add(&mut self, flow: &Flow, start: Time, demotion: &[u64]) {
         self.levels.resize(demotion.len() + 1, VecDeque::new());
         let piece = Data {
             flow: flow.id,
             size: flow.size,
             tag: flow.tag,
-            began,
+            start,
             payload: 0,
         };
         self.flows.insert(flow.id, (piece, 0));
@@ -519,7 +519,7 @@ impl Transport for Negotiator {
             return;
         }
         self.incoming.remove(&key);
-        let fct = nic.now().since(piece.began);
+        let fct = nic.now().since(piece.start);
         nic.record(|| Completion {
             flow: piece.flow,
             src,

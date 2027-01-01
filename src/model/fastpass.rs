@@ -101,7 +101,7 @@ struct Sending {
     flow: Flow,
     dst: Address,
     packets: u32,
-    began: Time,
+    start: Time,
     acked: PsnSet,
     /// packets with an ACK
     count: u32,
@@ -290,7 +290,7 @@ impl Transport for Fastpass {
             flow,
             dst: resolve(nic, 0, flow.dst),
             packets,
-            began: nic.now(),
+            start: nic.now(),
             acked: PsnSet::default(),
             count: 0,
             left: packets,
@@ -374,7 +374,7 @@ impl Transport for Fastpass {
                     flow,
                     dst: state.flow.dst,
                     size: state.flow.size,
-                    fct: nic.now() - state.began,
+                    fct: nic.now() - state.start,
                 };
                 nic.record(|| done);
                 nic.sent(state.flow);

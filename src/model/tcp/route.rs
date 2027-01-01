@@ -63,6 +63,7 @@ impl<C: CongestionControl, P: PathSelection, N: Nic<Tcp<C, P>>> Edge<P> for Host
             port: port as u8,
             sent,
             connection: self.flow.map(|(flow, _)| flow),
+            marked: None,
         });
         let (bytes, class) = (self.config.header, self.config.class);
         self.send((port, to), path, (bytes, class), probe);

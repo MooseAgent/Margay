@@ -836,9 +836,10 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
         };
         let config = &self.config;
         match header {
-            paths::Header::Probe(probe) => {
-                let marked = packet.ecn == Ecn::Ce;
-                let answer = Header::Paths(paths::Header::Answer { probe, marked });
+            paths::Header::Probe(probe) if probe.marked.is_none() => {
+                let marked = Some(packet.ecn == Ecn::Ce);
+                let answer = paths::Header::Probe(paths::Probe { marked, ..probe });
+                let answer = Header::Paths(answer);
                 let packet = Packet {
                     entropy: packet.entropy,
                     class: config.ack_class,
@@ -846,13 +847,13 @@ impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
                 };
                 nic.reply(port, packet);
             }
-            paths::Header::Answer { probe, marked } => {
+            paths::Header::Probe(probe) => {
                 let probed = Probed {
                     host,
                     port: probe.port.into(),
                     path: probe.path,
                     sent: probe.sent,
-                    marked,
+                    marked: probe.marked == Some(true),
                 };
                 let sender = probe
                     .connection

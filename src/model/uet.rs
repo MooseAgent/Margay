@@ -465,6 +465,7 @@ impl<P: PathSelection, N: Nic<Uet<P>>> Edge<P> for HostEdge<'_, N> {
                     port: port as u8,
                     sent: now,
                     connection: None,
+                    marked: None,
                 });
                 let class = self.config.class;
                 self.send(port, to, (path.entropy, self.config.header, class), probe);
@@ -1544,18 +1545,19 @@ impl<P: PathSelection> Uet<P> {
         };
         let (config, of) = (&self.config, None);
         match header {
-            paths::Header::Probe(probe) => {
-                let marked = packet.ecn == Ecn::Ce;
-                let answer = Header::Paths(paths::Header::Answer { probe, marked });
+            paths::Header::Probe(probe) if probe.marked.is_none() => {
+                let marked = Some(packet.ecn == Ecn::Ce);
+                let answer = paths::Header::Probe(paths::Probe { marked, ..probe });
+                let answer = Header::Paths(answer);
                 return self.reply((host, port, packet.src), packet.entropy, answer, nic);
             }
-            paths::Header::Answer { probe, marked } => {
+            paths::Header::Probe(probe) => {
                 let probed = Probed {
                     host,
                     port: probe.port.into(),
                     path: probe.path,
                     sent: probe.sent,
-                    marked,
+                    marked: probe.marked == Some(true),
                 };
                 (self.paths).probed(None, probed, &mut HostEdge { nic, config, of });
             }

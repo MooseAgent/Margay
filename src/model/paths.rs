@@ -190,7 +190,6 @@ pub struct Probed {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Header<M> {
     Probe(Probe),
-    Answer { probe: Probe, marked: bool },
     Message(M),
 }
 
@@ -201,13 +200,15 @@ pub struct Probe {
     pub sent: Time,
     /// how its sender finds the connection that it is for
     pub connection: Option<u32>,
+    /// on its way back: whether it came marked
+    pub marked: Option<bool>,
 }
 
 impl<M> Header<M> {
     /// of a packet with this. a probe is to see what data would
     pub(super) fn ecn(&self) -> Ecn {
         match self {
-            Header::Probe(_) => Ecn::Ect,
+            Header::Probe(Probe { marked: None, .. }) => Ecn::Ect,
             _ => Ecn::NotEct,
         }
     }

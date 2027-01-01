@@ -17,6 +17,7 @@ struct InOrder<'a, H, S: Program<H>, R, A> {
 
 impl<H, S: Program<H>> Switch<H, S> {
     /// some of the messages may have been taken
+    #[inline(never)]
     pub(super) fn run_in_order<I, R, A>(
         &mut self,
         inbox: &mut InboxOf<H, S, I>,

@@ -2,6 +2,7 @@
 
 use crate::caller::{Caller, Desk, Shared, lock};
 use margay::kernel::{Duration, Inputs, Node, NodeId, Parallel, Time};
+use margay::model::paths::Spray;
 use margay::model::presets::hpcc_2019 as hpcc_preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
     ACK_SIZE, HEADER, MSS, TELEMETRY, TELEMETRY_ACK_SIZE, TIMESTAMP,
@@ -233,7 +234,8 @@ fn uet(topology: &Topology, nic: u64, seed: u64) -> Result<Made, Fail> {
     let mut network = Network::new(seed);
     let hosts = topology.build(&mut network, wire, |node| {
         let random = Random::new(seed, node, 0);
-        (Uet::new(config, random), Caller::new(&desk))
+        let spray = Spray::new(uet_preset::SPRAYING, uet_preset::EVS, random);
+        (Uet::new(config, spray), Caller::new(&desk))
     })?;
     let (inputs, nodes) = network.build()?;
     Ok(made(inputs, &nodes, hosts, desk))

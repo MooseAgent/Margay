@@ -59,6 +59,7 @@ This page lists what margay leaves out, within each section by how much we expec
 - With `PerPort` a transport tells the ports of another host apart only by its own port. So where 2 hosts have several ports in one network, the first of one talks to the first of the other, and so on.
 - Ultra Ethernet: all flows from one host to another in one traffic class share a connection (PDC) and go one after the other, so a short flow waits for a long one before it. The standard lets an implementation open a second PDC. RCCC has a constant credit rate, and CSIG measures available bandwidth but not delay or queue length.
 - TCP: an application does not hear of a connection that was given up because none of its SYNs was answered. MPTCP has no handshake. The receive window is a constant. HyStart++ (RFC 9406) is not implemented. The CUBIC of Linux has HyStart.
+- Only TCP and Ultra Ethernet have a `PathSelection`. The other transports spray their packets or keep one path for a flow, as their papers have it.
 - Repathing by TCP: PLB pauses for a fixed time after an RTO, where Linux adds a random one.
 - MPTCP: a flow has all its subflows from the start, and each stays on its path. A segment is sent on another subflow only after an RTO, and nothing limits what waits for reassembly at the receiver.
 - ExpressPass: credits have to return along the path of the data. With several paths that needs `Multipath::SourceRouting` in a Clos network whose switches are wired alike. Other networks are refused.

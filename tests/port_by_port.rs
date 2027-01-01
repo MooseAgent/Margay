@@ -6,6 +6,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::paths::Spray;
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, uet_htsim_65ea315};
 use margay::model::tcp::{self, Algorithm};
@@ -582,7 +583,11 @@ fn uet_on_two_planes() {
         let speed = Speed::gbps(200);
         let rtt = Duration::from_us(10);
         let config = uet_htsim_65ea315::uet(speed, rtt, 250_000, true);
-        let host = |number| (Uet::new(config, Random::new(5, number, 0)), ());
+        let host = |number| {
+            let random = Random::new(5, number, 0);
+            let spray = Spray::new(uet_htsim_65ea315::SPRAYING, uet_htsim_65ea315::EVS, random);
+            (Uet::new(config, spray), ())
+        };
         let fabric = LeafSpine {
             leaves: 3,
             spines: 2,

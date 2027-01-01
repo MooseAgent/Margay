@@ -8,6 +8,7 @@ mod clock;
 mod cuts;
 pub mod dcpim;
 mod directory;
+mod dre;
 mod drr;
 mod either;
 pub mod expresspass;
@@ -25,6 +26,7 @@ mod ocs;
 pub mod open_loop;
 pub mod operations;
 mod packet;
+pub mod paths;
 mod peers;
 mod per_port;
 pub mod phost;
@@ -105,6 +107,8 @@ const NO_PORT: u32 = u32::MAX;
 pub enum Input<A, S = Infallible> {
     /// to a host: for its application
     App(A),
+    /// to a host: the run begins. `Network::build` has one for each, if `Transport::BEGINS`
+    Begin,
     /// to a switch: for its program
     Program(S),
     /// to a switch: these are its routes now
@@ -311,7 +315,7 @@ where
             Device::Ocs(_) => None,
         };
         match (self, input) {
-            (Device::Host(_), Input::App(_))
+            (Device::Host(_), Input::App(_) | Input::Begin)
             | (Device::Switch(_), Input::Program(_))
             | (Device::Ocs(_), Input::Rotate) => true,
             (Device::Switch(switch), Input::Reroute(routes)) => switch.can_reroute(routes),

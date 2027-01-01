@@ -5,6 +5,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::paths::Repathing;
 use margay::model::presets::{dctcp_2010, flowbender_2014};
 use margay::model::tcp::{Algorithm, Config, EcnMode, Record as Told, Tcp};
 use margay::model::{Flow, Link, Multipath, Network, Queue, Record, Speed, SwitchId, WhileDown};
@@ -19,7 +20,7 @@ const FOREVER: Time = Time::MAX;
 /// one of the second. source routing: a flow starts on the path of its id, and moves to the
 /// next. `down`: paths over which nothing gets there, and back. the FCTs and timeouts by flow
 fn run(
-    config: Config,
+    (config, repathing): (Config, Option<Repathing>),
     flows: &[(u32, u64)],
     down: [&[u32]; 2],
     multipath: Multipath,
@@ -38,7 +39,7 @@ fn run(
         }
     }
     let mut host = |leaf: SwitchId| {
-        let tcp = Tcp::new(config, Algorithm::RENO);
+        let tcp = Tcp::with_paths(config, Algorithm::RENO, repathing);
         network.host(leaf, LINK, (&queue, &queue), tcp, ()).unwrap()
     };
     let hosts: Vec<_> = flows.iter().map(|_| leaves.map(&mut host)).collect();
@@ -81,7 +82,12 @@ fn one_segment(down: [&[u32]; 2]) -> (Duration, u32) {
         protective_reroute: true,
         ..Config::new(RTO)
     };
-    run(config, &[(0, 1_460)], down, Multipath::SourceRouting)[0]
+    run(
+        (config, None),
+        &[(0, 1_460)],
+        down,
+        Multipath::SourceRouting,
+    )[0]
 }
 
 /// four links there and back. a segment takes 1.2 us on each, and an ACK of 40 bytes 32 ns
@@ -109,8 +115,8 @@ fn acks_move_when_a_segment_comes_a_third_time() {
 /// without it a flow stays where nothing gets through
 #[test]
 fn a_flow_without_it_stays() {
-    let config = Config::new(RTO);
-    assert!(run(config, &[(0, 1_460)], [&[0], &[]], Multipath::SourceRouting).is_empty());
+    let tcp = (Config::new(RTO), None);
+    assert!(run(tcp, &[(0, 1_460)], [&[0], &[]], Multipath::SourceRouting).is_empty());
 }
 
 /// two flows that ECMP sends over one path of 10 Gb/s get half of it each. with FlowBender they
@@ -119,12 +125,12 @@ fn a_flow_without_it_stays() {
 fn flows_on_a_congested_path_part() {
     let ran = |repathing, id| {
         let config = Config {
-            repathing,
             ecn: EcnMode::Dctcp(dctcp_2010::DCTCP),
             ..Config::new(Duration::from_ms(10))
         };
         let flows = [(0, 10_000_000), (id, 10_000_000)];
-        let done = run(config, &flows, [&[], &[]], Multipath::Ecmp);
+        let tcp = (config, repathing);
+        let done = run(tcp, &flows, [&[], &[]], Multipath::Ecmp);
         done.iter().map(|done| done.0).max().unwrap()
     };
     let alone = LINK.speed.time(10_000_000 / 1_460 * 1_500);

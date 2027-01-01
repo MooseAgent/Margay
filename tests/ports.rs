@@ -4,6 +4,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
+use margay::model::paths::{Spray, Spraying};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{csg_htsim_841d9e7, hpcc_2019, mrc_2026, uet_htsim_65ea315};
 use margay::model::roce::control::FixedRate;
@@ -169,7 +170,8 @@ fn a_host_is_reached_at_the_port_it_has_in_a_network() {
     let ndp = |number| Ndp::new(csg_htsim_841d9e7::ndp(LINK.speed), random(number));
     let uet = |number| {
         let config = uet_htsim_65ea315::uet(LINK.speed, rtt, 1 << 30, false);
-        Uet::new(config, random(number))
+        let spray = Spray::new(uet_htsim_65ea315::SPRAYING, 64, random(number));
+        Uet::new(config, spray)
     };
     let config = tcp::Config::new(Duration::from_ms(5));
     let tcp = |_| Tcp::new(config, Algorithm::RENO);
@@ -278,7 +280,8 @@ fn a_sender_knows_which_of_its_ports_the_receiver_means() {
         let switches = [(); 2].map(|()| network.switch(LATENCY));
         let config = mrc_2026::mrc(2, LINK.speed, Duration::from_us(3));
         let hosts = [[0, 1], order].map(|order| {
-            let host = network.unattached_host(Uet::new(config, Random::new(1, 0, 0)), ());
+            let spray = Spray::new(Spraying::Oblivious, 64, Random::new(1, 0, 0));
+            let host = network.unattached_host(Uet::new(config, spray), ());
             for place in order {
                 (network.attach(host, switches[place], LINK, (&ROOMY, &ROOMY))).unwrap();
             }

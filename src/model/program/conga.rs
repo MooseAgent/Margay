@@ -6,6 +6,7 @@
 use super::flowlet::FlowletTable;
 use super::{Asic, Descriptor, Events, Hop, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::dre::{self, Decay};
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
 use std::collections::BTreeMap;
@@ -24,14 +25,20 @@ pub struct Config {
     pub age: Duration,
 }
 
-/// discounting rate estimator (DRE): a sum of bytes that goes toward rate times `period`
-/// over `share`
+impl Config {
+    fn decay(&self) -> Decay {
+        Decay {
+            period: self.period,
+            share: self.share,
+        }
+    }
+}
+
+/// of one port
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Dre {
     config: Config,
-    bytes: u64,
-    /// periods from time zero to when `bytes` was right
-    periods: u64,
+    sum: dre::Dre,
 }
 
 impl Dre {
@@ -43,19 +50,11 @@ impl Dre {
     }
 
     fn bytes(&self, now: Time) -> u64 {
-        let kept = 1_000_000 - u64::from(self.config.share);
-        let passed = now.as_ps() / self.config.period.as_ps() - self.periods;
-        let (mut bytes, mut left) = (self.bytes, passed);
-        while left > 0 && bytes > 0 {
-            bytes = bytes * kept / 1_000_000;
-            left -= 1;
-        }
-        bytes
+        self.sum.bytes(now, self.config.decay())
     }
 
     fn add(&mut self, now: Time, bytes: u32) {
-        self.bytes = self.bytes(now) + u64::from(bytes);
-        self.periods = now.as_ps() / self.config.period.as_ps();
+        self.sum.add(now, bytes, self.config.decay());
     }
 
     /// of a link of `speed`: from 0 to 2^Q - 1

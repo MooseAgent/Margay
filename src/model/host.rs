@@ -86,10 +86,14 @@ pub trait Transport: Sized + Send {
     /// it sends and receives at every port of its host. without it it knows port 0 alone, and
     /// `PerPort` gives each port one
     const USES_ALL_PORTS: bool = false;
+    /// `begin` is called
+    const BEGINS: bool = false;
 
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache
     fn share(&mut self, _other: &Self) {}
+    /// a run begins, before the first flow
+    fn begin<N: Nic<Self>>(&mut self, _nic: &mut N) {}
     /// the application has `flow` to send
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N);
     /// `packet` came in at `port`
@@ -524,6 +528,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     fn input(&mut self, now: Time, input: InputOf<T, A, S>, out: &mut EffectsOf<T, A, S>) {
         match input {
             Input::App(input) => self.start(now, input, out),
+            Input::Begin => self.begin(now, out),
             Input::CableCut { port, until } => {
                 let LinkLayer { cuts, ports, .. } = &mut self.link;
                 let cuts = cuts.get_or_insert_default();
@@ -696,6 +701,12 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
         host.nic.sent(port, host.transport);
         let freed = host.nic.serve(port, |port, wire| port.tx_done(now, wire));
         host.nic.freed(port, freed, host.transport);
+        self.settle(now, out);
+    }
+
+    fn begin(&mut self, now: Time, out: &mut EffectsOf<T, A, S>) {
+        let (_, mut host) = self.parts(now, out);
+        host.transport.begin(&mut host.nic);
         self.settle(now, out);
     }
 

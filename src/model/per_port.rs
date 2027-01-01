@@ -83,10 +83,18 @@ impl<T: Transport> Transport for PerPort<T> {
     const FLOW_CLASSES: bool = T::FLOW_CLASSES;
     const FLOW_PORTS: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = T::BEGINS;
 
     fn share(&mut self, other: &Self) {
         for (own, other) in self.transports.iter_mut().zip(&other.transports) {
             own.share(other);
+        }
+    }
+
+    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
+        for port in 0..self.transports.len() as u32 {
+            let (transport, mut nic) = self.parts(port, nic);
+            transport.begin(&mut nic);
         }
     }
 

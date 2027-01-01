@@ -6,7 +6,10 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
-use margay::model::presets::csg_htsim_841d9e7::{self, EQDS_HEADER, EQDS_MSS};
+use margay::model::paths::Spray;
+use margay::model::presets::csg_htsim_841d9e7::{
+    self, EQDS_EVS, EQDS_HEADER, EQDS_MSS, EQDS_SPRAYING,
+};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
     Device, FatTree, Flow, Link, Network, Queue, Random, Record, Speed, Trimming, Uet, uet,
@@ -70,7 +73,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let queue = options.number("queue", 35)?;
     let window = options.number("window", 50)? as u32 * PACKET as u32;
     let config = csg_htsim_841d9e7::eqds(link.speed, queue * PACKET, window);
-    let host = |number| (Uet::new(config, Random::new(seed, number, 0)), ());
+    let host = |number| {
+        let random = Random::new(seed, number, 0);
+        let spray = Spray::new(EQDS_SPRAYING, EQDS_EVS, random);
+        (Uet::new(config, spray), ())
+    };
     let queues = switch(queue);
     let k = k.parse()?;
     let tree = FatTree {

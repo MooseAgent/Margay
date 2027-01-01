@@ -109,6 +109,8 @@ pub struct LostSegment {
     pub app_limited: bool,
     /// `Delivery::delivered` now
     pub delivered: u64,
+    /// when it left
+    pub sent: Time,
 }
 
 /// what an algorithm that models the path asks for

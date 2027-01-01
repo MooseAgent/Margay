@@ -3,9 +3,9 @@
 //! everything one host sends another is one PDC, one flow after the other (3.5.8.1). PDS numbers
 //! its packets and repairs loss: coalesced ACKs with a SACK bitmap, a NACK for a packet that
 //! arrives trimmed, an RTO. CMS limits what it sends, by a window at the sender (NSCC),
-//! credit from the receiver (RCCC) or both, and gives each packet an entropy value (EV),
-//! which picks the path. with several ports it sends on every plane: an idle port takes the
-//! next packet.
+//! credit from the receiver (RCCC) or both, and a `PathSelection` gives each packet an entropy
+//! value (EV), which picks the path. with several ports it sends on every plane: an idle port
+//! takes the next packet.
 //! simplified: a PDC is there from its first packet on and never fails, and a receiver
 //! answers at once, so its service time is zero. every PDC has a CCC of its own.
 //! not written: TFC, ROD
@@ -13,23 +13,22 @@
 mod ccc;
 pub mod nscc;
 pub mod rccc;
-mod spray;
-
-pub use spray::Spraying;
 
 use super::app::ReceivedFlow;
-use super::directory::HostId;
-use super::host::{Flow, Nic, Transport, ports_to};
+use super::directory::{Directory, HostId};
+use super::host::{Flow, Nic, Transport, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
+use super::paths::{
+    self, Edge, Fate, Feedback, Kind, Outgoing, PathSelection, Probed, Route, Spray,
+};
 use super::peers::{Peer, Peers};
 use super::port::CLASSES;
 use super::psn::{PsnSet, nearest};
-use super::random::Random;
 use crate::kernel::{Duration, Time};
 use ccc::Ccc;
 use rccc::Pacer;
-use spray::{Feedback, Paths};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::convert::Infallible;
 use std::sync::Arc;
 
 /// `presets::ue_1_1` has the standard's defaults
@@ -47,9 +46,6 @@ pub struct Config {
     /// `rccc` the port that faces a receiver is not to mark (3.6.14)
     pub nscc: Option<nscc::Config>,
     pub rccc: Option<rccc::Config>,
-    pub spraying: Spraying,
-    /// EVs a sender uses at a time on each plane
-    pub evs: u16,
     /// PSN of the first packet of a PDC, the same at all hosts. the standard has a random one
     pub start_psn: u32,
     /// a receiver ACKs once this many bytes have arrived since its last ACK
@@ -62,8 +58,7 @@ pub struct Config {
     pub rto_doublings: u32,
     /// `None`: only a NACK and the RTO find a loss
     pub early_loss: Option<EarlyLoss>,
-    /// how often a sender tries what it has given up: with `Spraying::Retire` an EV that
-    /// lost a packet, and a port the receiver says is down. longer than an RTT
+    /// how often a sender tries a port that the receiver says is down. longer than an RTT
     pub probe_interval: Duration,
 }
 
@@ -90,16 +85,18 @@ pub struct EarlyLoss {
 
 /// header of a PDS packet. `src` is the host that sent it. with the host it is for and `class`,
 /// the traffic class of the data, it names the PDC. a PSN counts the packets of a PDC from
-/// `Config::start_psn` on, and goes on from 0 after 2^32 - 1
+/// `Config::start_psn` on, and goes on from 0 after 2^32 - 1. `M`: `PathSelection::Message`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Header {
+pub enum Header<M = Infallible> {
     Request(Request),
     Ack(Ack),
     Nack(Nack),
     Probe(Probe),
     Credit(Credit),
     CreditRequest(CreditRequest),
+    /// of no PDC
+    Paths(paths::Header<M>),
 }
 
 /// the path of a packet, as its sender names it. the answer returns it
@@ -140,7 +137,7 @@ pub struct Request {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub struct Trigger {
-    /// its PSN, or if it is a probe its number
+    /// its PSN, or `Probe::sent`
     pub psn: u32,
     pub path: Path,
     /// it came with ECN-CE
@@ -184,7 +181,8 @@ pub struct Nack {
 pub struct Probe {
     pub src: HostId,
     pub class: u8,
-    pub number: u32,
+    /// when it left, in ns and modulo 2^32
+    pub sent: u32,
     /// the SACK is to have this PSN
     pub psn: u32,
     pub path: Path,
@@ -212,15 +210,25 @@ pub struct CreditRequest {
     pub entropy: u32,
 }
 
+/// `T`: `PathSelection::Timer`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Timer {
+pub enum Timer<T = Infallible> {
     /// of the PDC to a host: an RTO or `EarlyLoss::tail_loss_time` is over
     Loss { dst: HostId, class: u8 },
     /// of the PDC to a host: `Config::probe_interval` is over
     Probe { dst: HostId, class: u8 },
     /// the next Credit CP of a class may leave
     Credit { class: u8 },
+    /// of the path selection, for the PDC to `dst` at a port
+    Connection {
+        dst: HostId,
+        class: u8,
+        port: u8,
+        timer: T,
+    },
+    /// of the path selection, for none
+    Paths(T),
 }
 
 /// written by a sender when every packet of a flow is acknowledged
@@ -244,11 +252,11 @@ pub struct Completion {
 
 /// UET at one host
 #[derive(Clone)]
-pub struct Uet {
+pub struct Uet<P: PathSelection = Spray> {
     config: Arc<Config>,
-    random: Random,
+    paths: P,
     /// the PDCs it sends on, by receiver and class
-    senders: Peers<Sender>,
+    senders: Peers<Sender<P>>,
     /// the PDCs it receives on, by sender and class
     receivers: Peers<Receiver>,
     /// the credit for them, by class
@@ -283,7 +291,7 @@ struct Granting {
 }
 
 #[derive(Clone)]
-struct Sender {
+struct Sender<P: PathSelection> {
     /// the receiver
     peer: Peer,
     /// flows not acknowledged in full, in the order of their ids
@@ -304,8 +312,6 @@ struct Sender {
     again: VecDeque<(Time, u64)>,
     /// when the last packet or probe left
     last: Time,
-    /// the number of the latest probes, and when they left
-    asked: (u32, Time),
     /// when the `Timer::Loss` that counts is due. others may still come
     timer: Option<Time>,
     /// how often the RTO is doubled now
@@ -313,7 +319,7 @@ struct Sender {
     ccc: Ccc,
     /// the receiver's count when last heard
     rcvd_bytes: u32,
-    planes: Box<[Plane]>,
+    planes: Box<[Plane<P>]>,
     /// a bit per plane: the receiver's link is down there, as it last said
     peer_down: u16,
     /// in `Uet::ready`
@@ -323,12 +329,30 @@ struct Sender {
 }
 
 #[derive(Clone)]
-struct Plane {
-    /// where the receiver attaches. if it does not, there are no EVs
+struct Plane<P: PathSelection> {
+    /// where the receiver attaches
     to: Address,
     /// the number of its port there, if it has one
     there: Option<u32>,
-    paths: Paths,
+    /// of the path selection. none on a port that does not lead to the receiver
+    connection: Option<P::Connection>,
+}
+
+/// what the path selection of a host may do, in a call about a connection or about none
+struct HostEdge<'a, N> {
+    nic: &'a mut N,
+    config: &'a Config,
+    of: Option<Of>,
+}
+
+/// a PDC at a port
+#[derive(Clone, Copy)]
+struct Of {
+    peer: Peer,
+    port: u32,
+    to: Address,
+    una: u64,
+    has_data: bool,
 }
 
 /// a flow at its sender
@@ -381,44 +405,184 @@ fn since(count: u32, before: u32) -> Option<u32> {
     (ahead < 1 << 31).then_some(ahead)
 }
 
+/// a time as a probe and its answer carry it
+fn stamp(time: Time) -> u32 {
+    (time.as_ps() / 1_000) as u32
+}
+
+/// the last time up to `now` with this stamp, to the nanosecond
+fn stamped(stamp: u32, now: Time) -> Time {
+    let ago = self::stamp(now).wrapping_sub(stamp);
+    Time::from_ps((now.as_ps() / 1_000 - u64::from(ago)) * 1_000)
+}
+
 /// the place of `port` in a set of ports
 fn bit(port: u32) -> u16 {
     1u16.checked_shl(port).expect("at most 16 ports")
 }
 
 /// a packet without data
-fn control(
+fn control<M>(
     config: &Config,
     (src, dst): (Address, Address),
     entropy: u32,
-    header: Header,
-) -> Packet<Header> {
+    header: Header<M>,
+) -> Packet<Header<M>> {
     Packet {
         entropy,
         ..Packet::new(dst, src, config.header, header)
     }
 }
 
-impl Sender {
-    fn new<N: Nic<Uet>>(peer: Peer, config: &Config, random: &mut Random, nic: &N) -> Sender {
-        let dst = peer.host();
-        let (directory, leads) = (nic.directory(), ports_to(nic, dst));
-        let plane = |port| {
-            let to = nic.remote_address(port, dst);
-            let count = to.map_or(0, |to| directory.paths(nic.address(port), to));
-            let routes = (directory.multipath(), count);
-            let evs = match leads.contains(&port) {
-                true => config.evs,
-                false => 0,
-            };
-            let mut addresses = directory.addresses(dst).iter();
-            Plane {
-                to: to.unwrap_or(Address::LINK),
-                there: (addresses.position(|at| Some(*at) == to)).map(|port| port as u32),
-                paths: Paths::new(config.spraying, evs, routes, random),
+impl<P: PathSelection, N: Nic<Uet<P>>> Edge<P> for HostEdge<'_, N> {
+    fn now(&self) -> Time {
+        self.nic.now()
+    }
+
+    fn host(&self) -> HostId {
+        self.nic.host()
+    }
+
+    fn directory(&self) -> &Directory {
+        self.nic.directory()
+    }
+
+    fn has_data(&self) -> bool {
+        self.of.is_some_and(|of| of.has_data)
+    }
+
+    /// for a PDC a Probe CP, whose ACK has a SACK too
+    fn probe(&mut self, port: u32, to: HostId, path: paths::Path) -> Time {
+        let now = self.nic.now();
+        match self.of {
+            Some(of) if of.peer.host() == to && of.port == port => {
+                of.probe(path, of.una, self.config, self.nic);
+                stamped(stamp(now), now)
             }
+            _ => {
+                let probe = paths::Header::Probe(paths::Probe {
+                    path: path.index,
+                    port: port as u8,
+                    sent: now,
+                    connection: None,
+                    marked: None,
+                });
+                let class = self.config.class;
+                self.send(port, to, (path.entropy, self.config.header, class), probe);
+                now
+            }
+        }
+    }
+
+    fn tell(&mut self, port: u32, to: HostId, path: paths::Path, bytes: u32, message: P::Message) {
+        let message = paths::Header::Message(message);
+        self.send(port, to, (path.entropy, bytes, 0), message);
+    }
+
+    fn timer(&mut self, delay: Duration, timer: P::Timer) {
+        let timer = match self.of {
+            Some(Of { peer, port, .. }) => Timer::Connection {
+                dst: peer.host(),
+                class: peer.class(),
+                port: port as u8,
+                timer,
+            },
+            None => Timer::Paths(timer),
         };
-        let planes: Box<[Plane]> = (0..nic.ports()).map(plane).collect();
+        self.nic.timer(delay, timer);
+    }
+}
+
+impl<N> HostEdge<'_, N> {
+    fn send<P: PathSelection>(
+        &mut self,
+        port: u32,
+        to: HostId,
+        (entropy, bytes, class): (u32, u32, u8),
+        header: paths::Header<P::Message>,
+    ) where
+        N: Nic<Uet<P>>,
+    {
+        let dst = resolve(self.nic, port, to);
+        let packet = Packet {
+            entropy,
+            class,
+            ecn: header.ecn(),
+            ..Packet::new(dst, self.nic.address(port), bytes, Header::Paths(header))
+        };
+        self.nic.send(port, packet);
+    }
+}
+
+impl Of {
+    /// asks for an ACK whose SACK has `psn`. in the class of data, so that the probe stays behind
+    /// what left before it
+    fn probe<P: PathSelection>(
+        &self,
+        path: paths::Path,
+        psn: u64,
+        config: &Config,
+        nic: &mut impl Nic<Uet<P>>,
+    ) {
+        let class = self.peer.class();
+        let probe = Probe {
+            src: nic.host(),
+            class,
+            sent: stamp(nic.now()),
+            psn: psn as u32,
+            path: Path {
+                port: self.port as u8,
+                ev: path.index,
+            },
+            entropy: path.entropy,
+        };
+        let ends = (nic.address(self.port), self.to);
+        let packet = Packet {
+            class,
+            ..control(config, ends, path.entropy, Header::Probe(probe))
+        };
+        nic.send(self.port, packet);
+    }
+}
+
+impl<P: PathSelection> Sender<P> {
+    fn new<N: Nic<Uet<P>>>(
+        peer: Peer,
+        flow: u32,
+        (config, paths): (&Config, &mut P),
+        nic: &mut N,
+    ) -> Sender<P> {
+        let dst = peer.host();
+        let leads = ports_to(nic, dst);
+        let planes: Box<[Plane<P>]> = (0..nic.ports())
+            .map(|port| {
+                let to = nic.remote_address(port, dst);
+                let mut addresses = nic.directory().addresses(dst).iter();
+                let there = addresses.position(|at| Some(*at) == to);
+                let connection = to.filter(|_| leads.contains(&port)).map(|to| {
+                    let route = Route {
+                        host: dst,
+                        port,
+                        from: nic.address(port),
+                        to,
+                        flow,
+                    };
+                    let of = Some(Of {
+                        peer,
+                        port,
+                        to,
+                        una: config.start_psn.into(),
+                        has_data: true,
+                    });
+                    paths.connect(route, &mut HostEdge { nic, config, of })
+                });
+                Plane {
+                    to: to.unwrap_or(Address::LINK),
+                    there: there.map(|port| port as u32),
+                    connection,
+                }
+            })
+            .collect();
         assert!(
             !leads.is_empty(),
             "a flow from host {} to host {}, which share no network",
@@ -436,7 +600,6 @@ impl Sender {
             fresh: 0,
             again: VecDeque::new(),
             last: Time::ZERO,
-            asked: (0, Time::ZERO),
             timer: None,
             backoff: 0,
             ccc: Ccc::new(config, nic.now()),
@@ -469,10 +632,9 @@ impl Sender {
 
     /// when the packet left that caused an answer, if there is only one it can be
     /// (3.6.13.1)
-    fn sent_at(&mut self, trigger: &Trigger) -> Option<Time> {
+    fn sent_at(&mut self, trigger: &Trigger, now: Time) -> Option<Time> {
         if trigger.p {
-            let (number, at) = self.asked;
-            return (number == trigger.psn).then_some(at);
+            return Some(stamped(trigger.psn, now));
         }
         let sent = self.unacked(self.psn(trigger.psn))?;
         (sent.again == u8::from(trigger.retx)).then_some(sent.at)
@@ -507,49 +669,108 @@ impl Sender {
             return 0;
         }
         let planes = (0..).zip(&self.planes);
-        let is_down = |plane: &Plane| plane.there.is_some_and(|there| down & bit(there) != 0);
+        let is_down = |plane: &Plane<P>| plane.there.is_some_and(|there| down & bit(there) != 0);
         let down = planes.filter(|(_, plane)| is_down(plane));
         down.fold(0, |bits, (port, _)| bits | bit(port))
     }
 
-    /// may send on plane `port`: its link is up at both ends, and an EV is left there
+    /// may send on plane `port`: it leads there, and its link is up at both ends
     fn uses(&self, port: u32, down: u16) -> bool {
         let plane = self.planes.get(port as usize);
-        (down | self.peer_down) & bit(port) == 0 && plane.is_some_and(|plane| plane.paths.usable())
+        (down | self.peer_down) & bit(port) == 0
+            && plane.is_some_and(|plane| plane.connection.is_some())
+    }
+
+    /// the PDC at `port`, for a call about it
+    fn at(&self, port: u32) -> Of {
+        Of {
+            peer: self.peer,
+            port,
+            to: self.planes[port as usize].to,
+            una: self.una,
+            has_data: !self.flows.is_empty(),
+        }
+    }
+
+    /// the path of a packet that leaves at `port`, if there is one
+    #[inline(always)]
+    fn path<N: Nic<Uet<P>>>(
+        &mut self,
+        port: u32,
+        (flow, bytes, kind): (u32, u32, Kind),
+        (config, paths): (&Config, &mut P),
+        nic: &mut N,
+    ) -> Option<paths::Path> {
+        let of = Some(self.at(port));
+        let packet = Outgoing {
+            flow,
+            bytes,
+            kind,
+            alone: self.sent.is_empty(),
+        };
+        let connection = self.planes[port as usize].connection.as_mut()?;
+        paths.next(connection, packet, &mut HostEdge { nic, config, of })
+    }
+
+    /// that of a packet without data
+    fn control_path<N: Nic<Uet<P>>>(
+        &mut self,
+        port: u32,
+        (config, paths): (&Config, &mut P),
+        nic: &mut N,
+    ) -> Option<paths::Path> {
+        let flow = self.flows.front().map_or(0, |sending| sending.flow.id);
+        let packet = (flow, config.header, Kind::Control);
+        self.path(port, packet, (config, paths), nic)
     }
 
     /// one packet on plane `port`: the lowest to send again, else the next of the flow
-    /// whose turn it is. `busy` PDCs have something to send. returns whether it was sent before
+    /// whose turn it is. `busy` PDCs have something to send. returns whether it was sent before.
+    /// none if there is no path for it
     #[inline(always)]
-    fn transmit<N: Nic<Uet>>(
+    fn transmit<N: Nic<Uet<P>>>(
         &mut self,
         (port, busy): (u32, usize),
-        (config, random): (&Config, &mut Random),
+        (config, paths): (&Config, &mut P),
         nic: &mut N,
-    ) -> bool {
+    ) -> Option<bool> {
         let now = nic.now();
-        let Plane { to, paths, .. } = &mut self.planes[port as usize];
-        let (dst, (ev, entropy)) = (*to, paths.next(random));
+        let again = self.rtx.first().copied();
+        let retx = again.is_some();
+        let (flow, bytes) = match again {
+            Some(psn) => {
+                let sent = self.slot(psn).expect("what is to send again was sent");
+                (sent.flow, sent.bytes)
+            }
+            None => {
+                let sending = self.flows.get(self.begun).expect("asked by `can_send`");
+                let before = u64::from(sending.sent) * u64::from(config.mss);
+                let payload = (sending.flow.size - before).min(config.mss.into());
+                (sending.flow.id, config.header + payload as u32)
+            }
+        };
+        let kind = match retx {
+            true => Kind::Retransmission,
+            false => Kind::Data,
+        };
+        let paths::Path { index, entropy } =
+            self.path(port, (flow, bytes, kind), (config, paths), nic)?;
+        let dst = self.planes[port as usize].to;
         let path = Path {
             port: port as u8,
-            ev,
+            ev: index,
         };
-        let again = self.rtx.pop_first();
-        let retx = again.is_some();
-        let (psn, flow, bytes, last) = match again {
+        let (psn, last) = match again {
             Some(psn) => {
+                self.rtx.pop_first();
                 let sent = self.slot(psn).expect("what is to send again was sent");
                 (sent.at, sent.path, sent.lost) = (now, path, false);
                 sent.again = (sent.again + 1).min(2);
-                (psn, sent.flow, sent.bytes, false)
+                (psn, false)
             }
             None => {
                 let psn = self.una + self.sent.len() as u64;
-                let sending = (self.flows.get_mut(self.begun)).expect("asked by `may_send`");
-                let flow = sending.flow.id;
-                let before = u64::from(sending.sent) * u64::from(config.mss);
-                let payload = (sending.flow.size - before).min(config.mss.into());
-                let bytes = config.header + payload as u32;
+                let sending = &mut self.flows[self.begun];
                 sending.sent += 1;
                 let last = sending.sent == sending.packets;
                 self.begun += usize::from(last);
@@ -561,7 +782,7 @@ impl Sender {
                     again: 0,
                     lost: false,
                 });
-                (psn, flow, bytes, last)
+                (psn, last)
             }
         };
         if retx {
@@ -601,7 +822,7 @@ impl Sender {
             ..Packet::new(dst, nic.address(port), bytes, Header::Request(request))
         };
         nic.send(port, packet);
-        retx
+        Some(retx)
     }
 
     /// a flow one of whose packets is not acknowledged
@@ -676,27 +897,76 @@ impl Sender {
     }
 
     /// takes `psn`, which is in flight, for lost. returns its flow
-    fn lose(&mut self, now: Time, psn: u64, config: &Config, down: u16) -> &mut Sending {
-        let sent = *self.slot(psn).expect("it is in flight");
-        self.ccc.on_inferred_loss(config, sent.bytes.into());
+    fn lose<N: Nic<Uet<P>>>(
+        &mut self,
+        psn: u64,
+        (config, paths): (&Config, &mut P),
+        down: u16,
+        nic: &mut N,
+    ) -> &mut Sending {
+        let Sent { path, bytes, .. } = *self.slot(psn).expect("it is in flight");
+        self.ccc.on_inferred_loss(config, bytes.into());
         // a link that is down at one end says nothing of the paths between
-        if (down | self.peer_down) & bit(sent.path.port.into()) == 0 {
-            self.feedback(now, sent.path, Feedback::Lost);
+        if (down | self.peer_down) & bit(path.port.into()) == 0 {
+            let fate = (Fate::Lost, bytes.into(), None);
+            self.feedback(path, fate, (config, paths), nic);
         }
         self.repeat(psn)
     }
 
-    fn paths(&mut self, path: Path) -> &mut Paths {
-        &mut self.planes[usize::from(path.port)].paths
+    /// tells the path selection what has become of a packet on `path`
+    #[inline(always)]
+    fn feedback<N: Nic<Uet<P>>>(
+        &mut self,
+        path: Path,
+        (fate, bytes, rtt): (Fate, u64, Option<Duration>),
+        (config, paths): (&Config, &mut P),
+        nic: &mut N,
+    ) {
+        let port = path.port.into();
+        let of = Some(self.at(port));
+        if let Some(connection) = &mut self.planes[port as usize].connection {
+            let feedback = Feedback {
+                path: path.ev,
+                fate,
+                bytes,
+                rtt,
+            };
+            paths.feedback(connection, feedback, &mut HostEdge { nic, config, of });
+        }
     }
 
-    fn feedback(&mut self, now: Time, path: Path, feedback: Feedback) {
-        self.paths(path).feedback(now, path.ev, feedback);
+    /// tells the path selection of the answer to a probe on `path`
+    fn probed<N: Nic<Uet<P>>>(
+        &mut self,
+        path: Path,
+        sent: Time,
+        (config, paths): (&Config, &mut P),
+        nic: &mut N,
+    ) {
+        let port = path.port.into();
+        let of = Some(self.at(port));
+        let probed = Probed {
+            host: self.peer.host(),
+            port,
+            path: path.ev,
+            sent,
+            marked: false,
+        };
+        let connection = self.planes[port as usize].connection.as_mut();
+        paths.probed(connection, probed, &mut HostEdge { nic, config, of });
     }
 
     /// takes for lost what the SACK lacks and left a reordering window before `trigger`, when
     /// the packet left that caused it
-    fn infer_lost(&mut self, now: Time, ack: &Ack, trigger: Time, config: &Config, down: u16) {
+    fn infer_lost<N: Nic<Uet<P>>>(
+        &mut self,
+        ack: &Ack,
+        trigger: Time,
+        (config, paths): (&Config, &mut P),
+        down: u16,
+        nic: &mut N,
+    ) {
         let Some(EarlyLoss {
             reordering_window, ..
         }) = config.early_loss
@@ -710,7 +980,7 @@ impl Sender {
             lacks &= lacks - 1;
             match self.in_flight(psn) {
                 Some(sent) if sent.at + reordering_window <= trigger => {
-                    self.lose(now, psn, config, down).missed += 1;
+                    self.lose(psn, (config, paths), down, nic).missed += 1;
                 }
                 // those that follow left later still
                 Some(sent) if sent.again == 0 => return,
@@ -731,7 +1001,7 @@ impl Sender {
 
     /// sets `Timer::Loss` for when the next RTO or tail loss time is over, or credit is asked
     /// for again, unless it is set for as early
-    fn watch<N: Nic<Uet>>(&mut self, config: &Config, nic: &mut N) {
+    fn watch<N: Nic<Uet<P>>>(&mut self, config: &Config, nic: &mut N) {
         let (oldest, rto) = (self.oldest(), self.rto(config));
         let expiry = oldest.map(|(at, _)| at + rto);
         let next = expiry.into_iter().chain(self.ccc.ask_again(rto)).min();
@@ -749,76 +1019,41 @@ impl Sender {
     }
 
     /// asks for every word of the SACK that may have news, each on another plane
-    fn ask<N: Nic<Uet>>(
-        &mut self,
-        (config, random): (&Config, &mut Random),
-        down: u16,
-        nic: &mut N,
-    ) {
-        self.asked = (self.asked.0.wrapping_add(1), nic.now());
+    fn ask<N: Nic<Uet<P>>>(&mut self, (config, paths): (&Config, &mut P), down: u16, nic: &mut N) {
         self.last = nic.now();
         let ports = 0..self.planes.len() as u32;
         let ports: Vec<u32> = ports.filter(|port| self.uses(*port, down)).collect();
         let last = self.una + self.sent.len() as u64 - 1;
         let words = (self.una / 64..=last / 64).filter(|word| self.acked.word(*word) != u64::MAX);
-        for (word, port) in words.zip(ports.iter().cycle()) {
-            let ev = self.planes[*port as usize].paths.next(random);
-            self.probe((*port, ev), word * 64, config, nic);
+        let words: Vec<(u64, u32)> = words.zip(ports.iter().copied().cycle()).collect();
+        for (word, port) in words {
+            if let Some(path) = self.control_path(port, (config, paths), nic) {
+                self.at(port).probe(path, word * 64, config, nic);
+            }
         }
     }
 
-    /// in the class of data, so that the probe stays behind what left before it
-    fn probe<N: Nic<Uet>>(
-        &self,
-        (port, (ev, entropy)): (u32, (u16, u32)),
-        psn: u64,
-        config: &Config,
-        nic: &mut N,
-    ) {
-        let probe = Probe {
-            src: nic.host(),
-            class: self.peer.class(),
-            number: self.asked.0,
-            psn: psn as u32,
-            path: Path {
-                port: port as u8,
-                ev,
-            },
-            entropy,
-        };
-        let ends = (nic.address(port), self.planes[port as usize].to);
-        let packet = Packet {
-            class: self.peer.class(),
-            ..control(config, ends, entropy, Header::Probe(probe))
-        };
-        nic.send(port, packet);
-    }
-
-    /// a probe for every EV given up, and at least one for every port the receiver says is
-    /// down
-    fn retry<N: Nic<Uet>>(
+    /// a probe for every port the receiver says is down
+    fn retry<N: Nic<Uet<P>>>(
         &mut self,
-        (config, random): (&Config, &mut Random),
+        (config, paths): (&Config, &mut P),
         down: u16,
         nic: &mut N,
     ) {
-        self.asked = (self.asked.0.wrapping_add(1), nic.now());
-        for port in (0..self.planes.len() as u32).filter(|port| down & bit(*port) == 0) {
-            let paths = &mut self.planes[port as usize].paths;
-            let mut evs = paths.probe();
-            if evs.is_empty() && self.peer_down & bit(port) != 0 {
-                evs.push(paths.next(random));
-            }
-            for ev in evs {
-                self.probe((port, ev), self.una, config, nic);
+        for port in (0..self.planes.len() as u32)
+            .filter(|port| (self.peer_down & !down) & bit(*port) != 0)
+            .collect::<Vec<u32>>()
+        {
+            if let Some(path) = self.control_path(port, (config, paths), nic) {
+                self.at(port).probe(path, self.una, config, nic);
             }
         }
     }
 
     /// a Credit Request CP, if one is due
-    fn seek_credit<N: Nic<Uet>>(
+    fn seek_credit<N: Nic<Uet<P>>>(
         &mut self,
-        (config, random): (&Config, &mut Random),
+        (config, paths): (&Config, &mut P),
         (down, busy): (u16, usize),
         nic: &mut N,
     ) {
@@ -829,16 +1064,15 @@ impl Sender {
         let was_dry = self.ccc.ask_again(rto).is_some();
         if let Some(credit_target) = self.ccc.ask(config, nic.now(), rto, busy)
             && let Some(port) = (0..self.planes.len() as u32).find(|port| self.uses(*port, down))
+            && let Some(paths::Path { entropy, .. }) = self.control_path(port, (config, paths), nic)
         {
-            let Plane { to, paths, .. } = &mut self.planes[port as usize];
-            let (_, entropy) = paths.next(random);
             let request = CreditRequest {
                 src: nic.host(),
                 class: self.peer.class(),
                 credit_target,
                 entropy,
             };
-            let ends = (nic.address(port), *to);
+            let ends = (nic.address(port), self.planes[port as usize].to);
             nic.send(
                 port,
                 control(config, ends, entropy, Header::CreditRequest(request)),
@@ -849,23 +1083,22 @@ impl Sender {
         }
     }
 
-    /// probes go on while something was given up and there is something to send
-    fn keep_probing<N: Nic<Uet>>(&mut self, config: &Config, nic: &mut N) {
-        let given_up = self.peer_down != 0 || self.planes.iter().any(|plane| plane.paths.bad() > 0);
-        if given_up && !self.flows.is_empty() && !std::mem::replace(&mut self.probing, true) {
+    /// probes go on while a port is down at the receiver and there is something to send
+    fn keep_probing<N: Nic<Uet<P>>>(&mut self, config: &Config, nic: &mut N) {
+        let is_down = self.peer_down != 0;
+        if is_down && !self.flows.is_empty() && !std::mem::replace(&mut self.probing, true) {
             let (dst, class) = (self.peer.host(), self.peer.class());
             nic.timer(config.probe_interval, Timer::Probe { dst, class });
         }
     }
 }
 
-impl Uet {
-    /// `random`: the stream this host draws its entropy values with
-    pub fn new(config: Config, random: Random) -> Uet {
-        assert!(config.evs > 0, "a sender uses one EV at least");
+impl<P: PathSelection> Uet<P> {
+    /// `paths`: what gives packets their entropy values
+    pub fn new(config: Config, paths: P) -> Uet<P> {
         Uet {
             config: Arc::new(config),
-            random,
+            paths,
             senders: Peers::default(),
             receivers: Peers::default(),
             granting: Vec::new(),
@@ -890,12 +1123,16 @@ impl Uet {
             .map_or(0, |receiver| receiver.rcvd_bytes)
     }
 
-    /// per plane: EVs that lost a packet toward `dst` and are not used now.
-    /// `Spraying::Retire` only
-    pub fn given_up(&self, dst: HostId) -> impl Iterator<Item = usize> {
+    /// the path selection of this host
+    pub fn paths(&self) -> &P {
+        &self.paths
+    }
+
+    /// what it keeps of the PDC toward `dst`, for each plane that leads there
+    pub fn connections(&self, dst: HostId) -> impl Iterator<Item = &P::Connection> {
         let planes = self.senders.get(Peer::new(dst, self.config.class));
         let planes = planes.map(|sender| sender.planes.iter());
-        planes.into_iter().flatten().map(|plane| plane.paths.bad())
+        (planes.into_iter().flatten()).filter_map(|plane| plane.connection.as_ref())
     }
 
     /// how many PDCs of a class have something to send, with one that is about to
@@ -906,7 +1143,7 @@ impl Uet {
 
     /// puts a PDC in line for a port if it may send and is not in line, and gives each idle port
     /// the next packet of the PDC whose turn it is
-    fn wake<N: Nic<Uet>>(&mut self, peer: Peer, nic: &mut N) {
+    fn wake<N: Nic<Uet<P>>>(&mut self, peer: Peer, nic: &mut N) {
         if let Some(sender) = self.senders.get_mut(peer)
             && !sender.queued
         {
@@ -918,13 +1155,13 @@ impl Uet {
                 ready.push_back(peer);
             }
             let busy = ready.len() + 1;
-            sender.seek_credit((&self.config, &mut self.random), (self.down, busy), nic);
+            sender.seek_credit((&self.config, &mut self.paths), (self.down, busy), nic);
         }
         self.pump(nic);
     }
 
     #[inline(always)]
-    fn pump<N: Nic<Uet>>(&mut self, nic: &mut N) {
+    fn pump<N: Nic<Uet<P>>>(&mut self, nic: &mut N) {
         match self.serving.len() {
             1 => self.serve::<false, N>(0, nic),
             _ => self.pump_all(nic),
@@ -933,14 +1170,14 @@ impl Uet {
 
     /// each class has one packet at a port, which picks the class
     #[inline(never)]
-    fn pump_all<N: Nic<Uet>>(&mut self, nic: &mut N) {
+    fn pump_all<N: Nic<Uet<P>>>(&mut self, nic: &mut N) {
         for at in 0..self.serving.len() {
             self.serve::<true, N>(at, nic);
         }
     }
 
     /// `MORE`: than one class
-    fn serve<const MORE: bool, N: Nic<Uet>>(&mut self, at: usize, nic: &mut N) {
+    fn serve<const MORE: bool, N: Nic<Uet<P>>>(&mut self, at: usize, nic: &mut N) {
         let ports = nic.ports();
         let turn = self.serving[at].turn;
         for port in (turn..ports).chain(0..turn) {
@@ -954,21 +1191,24 @@ impl Uet {
                 else {
                     break;
                 };
-                let sends = sender.ccc.can_send(&self.config) && sender.uses(port, self.down);
-                if sends {
-                    let busy = serving.ready.len() + 1;
-                    let with = (&*self.config, &mut self.random);
-                    let again = sender.transmit((port, busy), with, nic);
-                    if MORE {
-                        serving.again &= !bit(port);
-                        serving.again |= if again { bit(port) } else { 0 };
+                let may = sender.ccc.can_send(&self.config) && sender.uses(port, self.down);
+                let sent = match may {
+                    true => {
+                        let busy = serving.ready.len() + 1;
+                        let with = (&*self.config, &mut self.paths);
+                        sender.transmit((port, busy), with, nic)
                     }
+                    false => None,
+                };
+                if let (true, Some(again)) = (MORE, sent) {
+                    serving.again &= !bit(port);
+                    serving.again |= if again { bit(port) } else { 0 };
                 }
                 sender.queued = sender.ccc.can_send(&self.config);
                 if sender.queued {
                     serving.ready.push_back(sender.peer);
                 }
-                if sends {
+                if sent.is_some() {
                     serving.busy |= bit(port);
                     serving.turn = (port + 1) % ports;
                     match MORE {
@@ -991,7 +1231,7 @@ impl Uet {
 
     /// `port_idle` with several classes
     #[inline(never)]
-    fn packet_left<N: Nic<Uet>>(&mut self, port: u32, nic: &mut N) {
+    fn packet_left<N: Nic<Uet<P>>>(&mut self, port: u32, nic: &mut N) {
         for at in 0..self.serving.len() {
             let class = self.class_at(&self.serving[at], port);
             if nic.class_queue_length(port, class) == 0 {
@@ -1004,7 +1244,7 @@ impl Uet {
 
     /// has `port` say when the packet of one of the classes has left
     #[inline(never)]
-    fn listen<N: Nic<Uet>>(&self, port: u32, nic: &mut N) {
+    fn listen<N: Nic<Uet<P>>>(&self, port: u32, nic: &mut N) {
         let there = self.serving.iter();
         let there = there.filter(|serving| serving.busy & bit(port) != 0);
         let classes = there.fold(0, |classes, serving| {
@@ -1017,11 +1257,11 @@ impl Uet {
 
     /// `header` back to where a packet came from, with that packet's entropy value: on the
     /// plane it came on, or with that link down on another
-    fn reply<N: Nic<Uet>>(
+    fn reply<N: Nic<Uet<P>>>(
         &self,
         (peer, port, to): (HostId, u32, Address),
         entropy: u32,
-        header: Header,
+        header: Header<P::Message>,
         nic: &mut N,
     ) {
         let up = |port: &u32| self.down & bit(*port) == 0;
@@ -1040,10 +1280,10 @@ impl Uet {
     }
 
     /// `packet`, whose header is `request`
-    fn request<N: Nic<Uet>>(
+    fn request<N: Nic<Uet<P>>>(
         &mut self,
         port: u32,
-        packet: &Packet<Header>,
+        packet: &Packet<Header<P::Message>>,
         request: &Request,
         nic: &mut N,
     ) {
@@ -1087,14 +1327,14 @@ impl Uet {
         }
     }
 
-    fn ack<N: Nic<Uet>>(&mut self, ack: Ack, nic: &mut N) {
+    fn ack<N: Nic<Uet<P>>>(&mut self, ack: Ack, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
         let peer = Peer::new(ack.src, ack.class);
         let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
         let Trigger { path, m, p, .. } = ack.trigger;
-        let sent_at = sender.sent_at(&ack.trigger);
+        let sent_at = sender.sent_at(&ack.trigger, now);
         let complete = sender.acknowledge(&ack);
         let mut newly_rcvd_bytes = 0;
         if let Some(more) = since(ack.rcvd_bytes, sender.rcvd_bytes) {
@@ -1102,16 +1342,22 @@ impl Uet {
             sender.rcvd_bytes = ack.rcvd_bytes;
             sender.peer_down = sender.planes_down(ack.down);
         }
-        match (p, m) {
-            (true, _) => sender.paths(path).passed(path.ev),
-            (false, true) => sender.feedback(now, path, Feedback::Marked),
-            (false, false) => sender.feedback(now, path, Feedback::Good),
-        }
         let rtt = sent_at.filter(|_| !p).map(|at| now - at);
+        let fate = match m {
+            true => Fate::Marked,
+            false => Fate::Good,
+        };
+        match sent_at.filter(|_| p) {
+            Some(sent) => sender.probed(path, sent, (config, &mut self.paths), nic),
+            None => {
+                let fate = (fate, newly_rcvd_bytes, rtt);
+                sender.feedback(path, fate, (config, &mut self.paths), nic);
+            }
+        }
         (sender.ccc).on_ack(config, now, newly_rcvd_bytes, m, rtt);
         // a packet sent again says nothing of the others: in a class of its own it overtakes
         if let Some(at) = sent_at.filter(|_| !ack.trigger.retx) {
-            sender.infer_lost(now, &ack, at, config, self.down);
+            sender.infer_lost(&ack, at, (config, &mut self.paths), self.down, nic);
         }
         if newly_rcvd_bytes > 0 {
             sender.backoff = 0;
@@ -1136,7 +1382,7 @@ impl Uet {
         self.wake(peer, nic);
     }
 
-    fn nack<N: Nic<Uet>>(&mut self, nack: Nack, nic: &mut N) {
+    fn nack<N: Nic<Uet<P>>>(&mut self, nack: Nack, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
         let peer = Peer::new(nack.src, nack.class);
         let Some(sender) = self.senders.get_mut(peer) else {
@@ -1148,22 +1394,23 @@ impl Uet {
         let Some(sent) = sender.in_flight(psn) else {
             return;
         };
-        let rtt = sender.sent_at(&nack.trigger).map(|at| now - at);
+        let rtt = sender.sent_at(&nack.trigger, now).map(|at| now - at);
         (sender.ccc).on_nack(config, now, sent.bytes.into(), rtt, nack.last_hop);
         sender.repeat(psn).trimmed += 1;
         // no other path would have spared a packet its last hop
-        let feedback = match (nack.last_hop, m) {
-            (false, _) => Feedback::Trimmed,
-            (true, true) => Feedback::Marked,
-            (true, false) => Feedback::Good,
+        let fate = match (nack.last_hop, m) {
+            (false, _) => Fate::Trimmed,
+            (true, true) => Fate::Marked,
+            (true, false) => Fate::Good,
         };
-        sender.feedback(now, path, feedback);
+        let fate = (fate, sent.bytes.into(), rtt);
+        sender.feedback(path, fate, (config, &mut self.paths), nic);
         self.wake(peer, nic);
     }
 
     /// every packet that left an RTO ago and is still in flight is taken for lost. if the
     /// last one left a tail loss time ago, asks for what has arrived
-    fn overdue<N: Nic<Uet>>(&mut self, peer: Peer, nic: &mut N) {
+    fn overdue<N: Nic<Uet<P>>>(&mut self, peer: Peer, nic: &mut N) {
         let busy = self.busy(peer.class());
         let (config, now) = (&self.config, nic.now());
         let Some(sender) = self.senders.get_mut(peer) else {
@@ -1178,7 +1425,8 @@ impl Uet {
         while let Some((at, psn)) = sender.oldest()
             && at + rto <= now
         {
-            sender.lose(now, psn, config, self.down).timeouts += 1;
+            let with = (&**config, &mut self.paths);
+            sender.lose(psn, with, self.down, nic).timeouts += 1;
             expired = true;
         }
         if expired {
@@ -1188,9 +1436,9 @@ impl Uet {
             && sender.last + early.tail_loss_time <= now
             && sender.oldest().is_some()
         {
-            sender.ask((config, &mut self.random), self.down, nic);
+            sender.ask((config, &mut self.paths), self.down, nic);
         }
-        sender.seek_credit((config, &mut self.random), (self.down, busy), nic);
+        sender.seek_credit((config, &mut self.paths), (self.down, busy), nic);
         sender.watch(config, nic);
         sender.keep_probing(config, nic);
         self.wake(peer, nic);
@@ -1198,7 +1446,7 @@ impl Uet {
 
     /// `src` wants credit up to `target`, by a packet that came as `trim` says. what it was
     /// given, if that is no news
-    fn wanted<N: Nic<Uet>>(
+    fn wanted<N: Nic<Uet<P>>>(
         &mut self,
         (src, target): (Peer, u32),
         back: (u32, Address, u32),
@@ -1229,7 +1477,7 @@ impl Uet {
     }
 
     /// the next Credit CP of a class, if any is to be sent
-    fn grant<N: Nic<Uet>>(&mut self, place: usize, nic: &mut N) {
+    fn grant<N: Nic<Uet<P>>>(&mut self, place: usize, nic: &mut N) {
         let Granting {
             class,
             pacer,
@@ -1245,7 +1493,7 @@ impl Uet {
         }
     }
 
-    fn give<N: Nic<Uet>>(
+    fn give<N: Nic<Uet<P>>>(
         &self,
         to: Peer,
         (port, address, entropy): (u32, Address, u32),
@@ -1257,20 +1505,73 @@ impl Uet {
         self.reply((to.host(), port, address), entropy, credit, nic);
     }
 
-    fn retry<N: Nic<Uet>>(&mut self, peer: Peer, nic: &mut N) {
+    fn retry<N: Nic<Uet<P>>>(&mut self, peer: Peer, nic: &mut N) {
         let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
         sender.probing = false;
         if !sender.flows.is_empty() {
-            sender.retry((&self.config, &mut self.random), self.down, nic);
+            sender.retry((&self.config, &mut self.paths), self.down, nic);
             sender.keep_probing(&self.config, nic);
         }
     }
 
-    fn probed<N: Nic<Uet>>(&mut self, (port, from): (u32, Address), probe: Probe, nic: &mut N) {
+    /// a timer that the path selection has set in a call about a PDC at `port`
+    fn connection_timer<N: Nic<Uet<P>>>(
+        &mut self,
+        (peer, port): (Peer, u32),
+        timer: P::Timer,
+        nic: &mut N,
+    ) {
+        let (config, paths) = (&self.config, &mut self.paths);
+        let (mut of, mut connection) = (None, None);
+        if let Some(sender) = self.senders.get_mut(peer) {
+            of = Some(sender.at(port));
+            connection = sender.planes[port as usize].connection.as_mut();
+        }
+        paths.timer(connection, timer, &mut HostEdge { nic, config, of });
+        self.wake(peer, nic);
+    }
+
+    /// `header` of a path selection came in `packet` at `port`
+    fn between_paths<N: Nic<Uet<P>>>(
+        &mut self,
+        port: u32,
+        packet: &Packet<Header<P::Message>>,
+        header: paths::Header<P::Message>,
+        nic: &mut N,
+    ) {
+        let Some(host) = nic.directory().host(packet.src) else {
+            return;
+        };
+        let (config, of) = (&self.config, None);
+        match header {
+            paths::Header::Probe(probe) if probe.marked.is_none() => {
+                let marked = Some(packet.ecn == Ecn::Ce);
+                let answer = paths::Header::Probe(paths::Probe { marked, ..probe });
+                let answer = Header::Paths(answer);
+                return self.reply((host, port, packet.src), packet.entropy, answer, nic);
+            }
+            paths::Header::Probe(probe) => {
+                let probed = Probed {
+                    host,
+                    port: probe.port.into(),
+                    path: probe.path,
+                    sent: probe.sent,
+                    marked: probe.marked == Some(true),
+                };
+                (self.paths).probed(None, probed, &mut HostEdge { nic, config, of });
+            }
+            paths::Header::Message(message) => {
+                (self.paths).message(host, message, &mut HostEdge { nic, config, of });
+            }
+        }
+        self.pump(nic);
+    }
+
+    fn probed<N: Nic<Uet<P>>>(&mut self, (port, from): (u32, Address), probe: Probe, nic: &mut N) {
         let trigger = Trigger {
-            psn: probe.number,
+            psn: probe.sent,
             path: probe.path,
             m: false,
             retx: false,
@@ -1356,21 +1657,27 @@ impl Receiver {
     }
 }
 
-impl Transport for Uet {
-    type Header = Header;
-    type Timer = Timer;
+impl<P: PathSelection> Transport for Uet<P> {
+    type Header = Header<P::Message>;
+    type Timer = Timer<P::Timer>;
     type Record = Completion;
 
     const FLOW_CLASSES: bool = true;
     const USES_ALL_PORTS: bool = true;
+    const BEGINS: bool = P::BEGINS;
 
-    fn share(&mut self, other: &Uet) {
+    fn share(&mut self, other: &Uet<P>) {
         if self.config == other.config {
             self.config = other.config.clone();
         }
     }
 
-    fn start<N: Nic<Uet>>(&mut self, flow: Flow, nic: &mut N) {
+    fn begin<N: Nic<Uet<P>>>(&mut self, nic: &mut N) {
+        let (config, of) = (&self.config, None);
+        self.paths.begin(&mut HostEdge { nic, config, of });
+    }
+
+    fn start<N: Nic<Uet<P>>>(&mut self, flow: Flow, nic: &mut N) {
         let packets = flow.packets(self.config.mss);
         let class = flow.class.unwrap_or(self.config.class);
         assert!(
@@ -1392,7 +1699,7 @@ impl Transport for Uet {
             self.serving.insert(place, serving);
         }
         let peer = Peer::new(flow.dst, class);
-        let make = || Sender::new(peer, &self.config, &mut self.random, nic);
+        let make = || Sender::new(peer, flow.id, (&self.config, &mut self.paths), nic);
         let sender = self.senders.get_or_make(peer, make);
         if sender.flows.is_empty() {
             sender.ccc.restart();
@@ -1416,7 +1723,12 @@ impl Transport for Uet {
 
     // large, and what it calls is inline in it, but not once it is itself inline in a visit
     #[inline(never)]
-    fn receive<N: Nic<Uet>>(&mut self, port: u32, packet: Packet<Header>, nic: &mut N) {
+    fn receive<N: Nic<Uet<P>>>(
+        &mut self,
+        port: u32,
+        packet: Packet<Header<P::Message>>,
+        nic: &mut N,
+    ) {
         match packet.header {
             Header::Request(request) => {
                 self.request(port, &packet, &request, nic);
@@ -1442,13 +1754,25 @@ impl Transport for Uet {
                     self.give(peer, back, given, nic);
                 }
             }
+            Header::Paths(header) => self.between_paths(port, &packet, header, nic),
         }
     }
 
-    fn timer<N: Nic<Uet>>(&mut self, timer: Timer, nic: &mut N) {
+    fn timer<N: Nic<Uet<P>>>(&mut self, timer: Timer<P::Timer>, nic: &mut N) {
         match timer {
             Timer::Loss { dst, class } => self.overdue(Peer::new(dst, class), nic),
             Timer::Probe { dst, class } => self.retry(Peer::new(dst, class), nic),
+            Timer::Connection {
+                dst,
+                class,
+                port,
+                timer,
+            } => self.connection_timer((Peer::new(dst, class), port.into()), timer, nic),
+            Timer::Paths(timer) => {
+                let (config, of) = (&self.config, None);
+                (self.paths).timer(None, timer, &mut HostEdge { nic, config, of });
+                self.pump(nic);
+            }
             Timer::Credit { class } => {
                 let mut all = self.granting.iter();
                 if let Some(place) = all.position(|granting| granting.class == class) {
@@ -1458,7 +1782,7 @@ impl Transport for Uet {
         }
     }
 
-    fn port_idle<N: Nic<Uet>>(&mut self, port: u32, nic: &mut N) {
+    fn port_idle<N: Nic<Uet<P>>>(&mut self, port: u32, nic: &mut N) {
         if nic.is_up(port) {
             self.down &= !bit(port);
         }
@@ -1471,7 +1795,7 @@ impl Transport for Uet {
         }
     }
 
-    fn link_changed<N: Nic<Uet>>(&mut self, port: u32, nic: &mut N) {
+    fn link_changed<N: Nic<Uet<P>>>(&mut self, port: u32, nic: &mut N) {
         self.down &= !bit(port);
         if !nic.is_up(port) {
             // `port_idle` says when it is up again

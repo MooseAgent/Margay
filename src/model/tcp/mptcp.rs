@@ -6,6 +6,7 @@
 //! has no receive window
 
 use super::congestion::{Algorithm, CongestionControl, Subflow};
+use super::route::{Connection, Host};
 use super::sender::Sender;
 use super::{Flags, Rank, Receiver, Tcp, Tdn};
 use crate::kernel::{Duration, Time};
@@ -13,6 +14,7 @@ use crate::model::app::ReceivedFlow;
 use crate::model::directory::{Directory, HostId};
 use crate::model::host::{Flow, Nic, Transport, ports_to, resolve};
 use crate::model::packet::{Address, Ecn, Packet};
+use crate::model::paths::Repathing;
 use crate::model::port::Admission;
 use crate::model::program::Signal;
 use std::collections::btree_map::Entry;
@@ -114,7 +116,7 @@ struct Outgoing<C> {
 
 #[derive(Clone)]
 struct Lane<C> {
-    sender: Sender<C>,
+    sender: Subsender<C>,
     /// what its segments carry, from the first that is not acknowledged on
     pieces: VecDeque<Piece>,
     /// number of that segment, and of the first that no other subflow has been given
@@ -124,6 +126,10 @@ struct Lane<C> {
     port: u32,
     entropy: u32,
 }
+
+/// a subflow keeps its path
+type Subsender<C> = Sender<C, Option<Repathing>>;
+const KEEPS: Option<Repathing> = None;
 
 /// payload of one segment
 #[derive(Clone, Copy)]
@@ -262,7 +268,7 @@ impl<C: CongestionControl> Lane<C> {
         &'a mut self,
         (subflow, size): (u8, u64),
         nic: &'a mut N,
-    ) -> (&'a mut Sender<C>, Below<'a, N>) {
+    ) -> (&'a mut Subsender<C>, Below<'a, N>) {
         let end = End::Sender {
             pieces: &self.pieces,
             first: self.first,
@@ -314,7 +320,8 @@ impl<C: CongestionControl> Outgoing<C> {
             lane.pieces.push_back(piece);
             lane.sender.extend(config.mss.into());
             let (sender, mut below) = lane.below(at, nic);
-            sender.fill(config, false, &mut below);
+            let (nic, paths) = (&mut below, &mut { KEEPS });
+            sender.fill(config, false, &mut Host { nic, paths });
         }
     }
 
@@ -360,7 +367,7 @@ impl<C: CongestionControl> Mptcp<C> {
             "MPTCP has neither the ranks and probes of pFabric nor the classes of PIAS"
         );
         assert!(
-            config.tcp.repathing.is_none() && !config.tcp.protective_reroute,
+            !config.tcp.protective_reroute,
             "a subflow of MPTCP keeps its path"
         );
         // checks the rest
@@ -437,14 +444,19 @@ impl<C: CongestionControl> Mptcp<C> {
         let at = incoming.subflows.entry(subflow).or_insert(new);
         (at.1, at.2) = (port, packet.src);
         let segment = packet.with(tcp);
-        at.0.on_data(&config.tcp, &segment, Tdn(0), &mut below);
+        let paths = &mut { KEEPS };
+        let mut host = Host {
+            nic: &mut below,
+            paths,
+        };
+        at.0.on_data(&config.tcp, &segment, Tdn(0), &mut host);
         if incoming.data.fin == Some(received) {
             // no ACK is delayed any longer
             for (subflow, (receiver, port, src)) in &mut incoming.subflows {
-                (below.subflow, below.port) = (*subflow, *port);
+                (host.nic.subflow, host.nic.port) = (*subflow, *port);
                 if let Some(delayed) = &mut receiver.delayed {
-                    delayed.due = Nic::<Mptcp<C>>::now(&*below.nic);
-                    receiver.on_delayed_ack(&config.tcp, (*src, flow), Tdn(0), &mut below);
+                    delayed.due = Nic::<Mptcp<C>>::now(&*host.nic.nic);
+                    receiver.on_delayed_ack(&config.tcp, (*src, flow), Tdn(0), &mut host);
                 }
             }
             self.incoming.remove(&key);
@@ -468,7 +480,12 @@ impl<C: CongestionControl> Mptcp<C> {
         let lane = &mut outgoing.subflows[usize::from(subflow)];
         lane.sender.path.congestion.on_subflows(&self.subflows);
         let (sender, mut below) = lane.below((subflow, outgoing.flow.size), nic);
-        sender.on_ack(config, tcp, &mut below);
+        let (nic_below, paths) = (&mut below, &mut { KEEPS });
+        let mut host = Host {
+            nic: nic_below,
+            paths,
+        };
+        sender.on_ack(config, tcp, &mut host);
         while lane.first < lane.sender.snd_una / u64::from(config.mss) {
             lane.pieces.pop_front();
             lane.first += 1;
@@ -476,7 +493,7 @@ impl<C: CongestionControl> Mptcp<C> {
         if outgoing.una < outgoing.flow.size {
             return outgoing.push(subflow, config, nic);
         }
-        let of = |count: fn(&Sender<C>) -> u32| {
+        let of = |count: fn(&Subsender<C>) -> u32| {
             let counts = outgoing.subflows.iter().map(|lane| count(&lane.sender));
             counts.sum()
         };
@@ -514,7 +531,9 @@ fn acknowledge<C: CongestionControl>(
         ece: packet.ecn == Ecn::Ce,
         tdn: Tdn(0),
     };
-    super::send_ack(config, (packet.src, packet.entropy), ack, nic);
+    let paths = &mut { KEEPS };
+    let to = (packet.src, flow, packet.entropy);
+    super::send_ack(config, to, ack, &mut Host { nic, paths });
 }
 
 impl<C: CongestionControl> Transport for Mptcp<C> {
@@ -528,29 +547,40 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));
         let ports = ports_to(nic, flow.dst);
-        let lane = |subflow: u32| {
+        let began = nic.now();
+        let mut lane = |subflow: u32| {
             let port = ports.get(subflow as usize % ports.len().max(1));
             let port = port.copied().unwrap_or(0);
             let dst = resolve(nic, port, flow.dst);
             // it gets its data piece by piece
             let nothing = Flow { size: 0, ..flow };
             let congestion = self.congestion.clone();
+            let entropy = (self.config.entropy)(flow.id, subflow as u8);
+            let mut below = Below {
+                nic,
+                subflow: subflow as u8,
+                port,
+                end: End::Receiver(0),
+            };
+            let (nic, paths) = (&mut below, &mut { KEEPS });
+            let connection = Connection::new(&nothing, dst, config, &mut Host { nic, paths });
+            let now = Nic::<Mptcp<C>>::now(&*below.nic);
             Lane {
-                sender: Sender::new(config, congestion, (nothing, dst), nic.now()),
+                sender: Sender::new(config, congestion, (nothing, dst), connection, now),
                 pieces: VecDeque::new(),
                 first: 0,
                 fresh: 0,
                 port,
-                entropy: (self.config.entropy)(flow.id, subflow as u8),
+                entropy,
             }
         };
         let mut outgoing = Outgoing {
             flow,
-            began: nic.now(),
+            began,
             next: 0,
             una: 0,
             again: VecDeque::new(),
-            subflows: (0..count).map(lane).collect(),
+            subflows: (0..count).map(&mut lane).collect(),
         };
         for subflow in 0..self.config.subflows {
             outgoing.push(subflow, config, nic);
@@ -575,9 +605,14 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                 let lane = &mut outgoing.subflows[usize::from(subflow)];
                 let before = lane.sender.timeouts;
                 let (sender, mut below) = lane.below((subflow, outgoing.flow.size), nic);
+                let paths = &mut { KEEPS };
+                let mut host = Host {
+                    nic: &mut below,
+                    paths,
+                };
                 match tcp {
-                    super::Timer::Pace { .. } => sender.on_pace_timer(config, &mut below),
-                    _ => sender.on_timer(config, &mut below),
+                    super::Timer::Pace { .. } => sender.on_pace_timer(config, &mut host),
+                    _ => sender.on_timer(config, &mut host),
                 }
                 let expired = lane.sender.timeouts > before;
                 outgoing.push(subflow, config, nic);
@@ -600,7 +635,8 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
                     port: *port,
                     end: End::Receiver(incoming.data.rcv_nxt),
                 };
-                receiver.on_delayed_ack(config, (src, flow), Tdn(0), &mut below);
+                let (nic, paths) = (&mut below, &mut { KEEPS });
+                receiver.on_delayed_ack(config, (src, flow), Tdn(0), &mut Host { nic, paths });
             }
         }
     }

@@ -45,7 +45,7 @@ The paper does not say how its TCP finds losses either. The table has RACK. With
 
 ## PLB
 
-PLB (Qureshi et al., SIGCOMM 2022) is `presets::linux_6_18::PLB`: a flow moves after 12 RTTs in a row with half of its packets marked, or after 3 if it has nothing in flight, and not within a minute after an RTO. A test checks these rules (`src/model/tcp/repath.rs`). We have not reproduced a result of its paper, which reports on Google's production network.
+PLB (Qureshi et al., SIGCOMM 2022) is `presets::linux_6_18::PLB`: a flow moves after 12 RTTs in a row with half of its packets marked, or after 3 if it has nothing in flight, and not within a minute after an RTO. A test checks these rules (`src/model/paths/repath.rs`). We have not reproduced a result of its paper, which reports on Google's production network.
 
 ## How to run
 

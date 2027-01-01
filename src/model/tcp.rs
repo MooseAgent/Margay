@@ -2,7 +2,7 @@
 //! control. `Algorithm` has those written here, and `CongestionControl` is what another one
 //! implements. DCTCP reacts to ECN on top, as its paper has it (Alizadeh et al., SIGCOMM
 //! 2010) or as Linux does (`Reduction`).
-//! simplified: no handshake, no receive window, and every segment but a flow's last is full
+//! simplified: the receive window is a constant, and every segment but a flow's last is full
 
 pub mod bbr;
 pub mod bbr3;
@@ -13,7 +13,7 @@ mod filter;
 mod lia;
 pub mod mptcp;
 mod reno;
-mod repath;
+mod route;
 mod sender;
 pub mod vegas;
 
@@ -27,18 +27,19 @@ pub use cubic::{Cubic, LinuxCubic};
 pub use lia::Lia;
 pub use mptcp::Mptcp;
 pub use reno::{Increase, Reno};
-pub use repath::Repathing;
 pub use vegas::Vegas;
 
 use super::app::ReceivedFlow;
 use super::directory::{HostId, Source};
 use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
+use super::paths::{self, PathSelection, Probed, Repathing, Reply};
 use crate::kernel::{Duration, Time};
-use repath::AckEntropy;
+use route::{Connection, Host, HostEdge};
 use sender::{Kept, Sender};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::convert::Infallible;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -104,10 +105,9 @@ pub struct Config {
     /// these that is less than the bytes of its flow before it
     pub demotion: &'static [u64],
     pub rank: Rank,
-    /// load balancing by the sender. needs DCTCP
-    pub repathing: Option<Repathing>,
     /// Protective ReRoute (Wetherall et al., SIGCOMM 2023): a connection moves to another path
-    /// at every RTO, and its ACKs do each time a segment arrives again, from the second on
+    /// at every RTO, and its ACKs do each time a segment arrives again, from the second on.
+    /// whatever its `PathSelection` says: 1 is added to the entropy value each time
     pub protective_reroute: bool,
 }
 
@@ -226,11 +226,11 @@ pub enum Reduction {
     Prr,
 }
 
-/// header of a TCP packet. `flow` is `Flow::id`, which is also the entropy value of the
-/// flow's packets until it moves to another path
+/// header of a TCP packet. `flow` is `Flow::id`, which is also the entropy value of its ACKs until
+/// they move to another path. `M`: `PathSelection::Message`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Header {
+pub enum Header<M = Infallible> {
     Data {
         flow: u32,
         /// first payload byte carried
@@ -257,6 +257,8 @@ pub enum Header {
         /// in use at the receiver
         tdn: Tdn,
     },
+    /// of no flow
+    Paths(paths::Header<M>),
 }
 
 /// of a data segment, where RFC 9293 has them
@@ -293,9 +295,10 @@ impl Flags {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct Tdn(pub u8);
 
+/// `T`: `PathSelection::Timer`
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
-pub enum Timer {
+pub enum Timer<T = Infallible> {
     /// also what RACK waits for
     Rto {
         flow: u32,
@@ -308,6 +311,13 @@ pub enum Timer {
         src: Address,
         flow: u32,
     },
+    /// of the path selection, for this flow
+    Flow {
+        flow: u32,
+        timer: T,
+    },
+    /// of the path selection, for none
+    Paths(T),
 }
 
 /// what a sender writes to the trace
@@ -352,18 +362,22 @@ pub enum Cause {
     Timeout,
 }
 
-/// TCP at one host
+/// a connection that waits for its next flow
+type Idle<C, P> = (Kept<C>, Connection<P>);
+
+/// TCP at one host. without a path selection each flow keeps its path
 #[derive(Clone)]
-pub struct Tcp<C = Algorithm> {
+pub struct Tcp<C = Algorithm, P: PathSelection = Option<Repathing>> {
     config: Config,
     /// in use
     tdn: Tdn,
     /// what every flow it sends starts with
     congestion: C,
+    paths: P,
     /// by `Flow::id`
-    senders: BTreeMap<u32, Box<Sender<C>>>,
+    senders: BTreeMap<u32, Box<Sender<C, P>>>,
     /// with `Config::persistent_connections`: what the last flow to a host has left
-    idle: BTreeMap<HostId, Box<Kept<C>>>,
+    idle: BTreeMap<HostId, Box<Idle<C, P>>>,
     /// by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
     /// the flows that have arrived: what is left to do for one is to acknowledge its late
@@ -389,6 +403,31 @@ struct Receiver {
     /// `EcnMode::Classic`: a mark has come, and no CWR since
     ece: bool,
     acks: AckEntropy,
+}
+
+/// the entropy value of the ACKs for a flow
+#[derive(Clone, Copy)]
+struct AckEntropy {
+    value: u32,
+    duplicates: u32,
+}
+
+impl AckEntropy {
+    fn new(value: u32) -> AckEntropy {
+        AckEntropy {
+            value,
+            duplicates: 0,
+        }
+    }
+
+    /// a segment has come that had come before. one may be a tail loss probe, and from the
+    /// second on they say that ACKs do not get through
+    fn duplicate(&mut self, config: &Config) {
+        self.duplicates += 1;
+        if config.protective_reroute && self.duplicates > 1 {
+            self.value = self.value.wrapping_add(1);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -438,7 +477,6 @@ impl Config {
             ack_class: 0,
             demotion: &[],
             rank: Rank::None,
-            repathing: None,
             protective_reroute: false,
         }
     }
@@ -451,8 +489,15 @@ impl Config {
 }
 
 impl<C: CongestionControl> Tcp<C> {
-    /// every flow it sends starts with a copy of `congestion`
+    /// every flow it sends starts with a copy of `congestion`, and keeps its path
     pub fn new(config: Config, congestion: C) -> Tcp<C> {
+        Tcp::with_paths(config, congestion, None)
+    }
+}
+
+impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
+    /// `paths` picks the path of each segment
+    pub fn with_paths(config: Config, congestion: C, paths: P) -> Tcp<C, P> {
         assert!(
             config.mss > 0 && config.initial_window > 0,
             "a flow must send at once"
@@ -464,12 +509,6 @@ impl<C: CongestionControl> Tcp<C> {
         assert!(
             config.tdns == 1 || config.tdns > 1 && config.recovery == Recovery::Rack,
             "a flow has one TDN, or with Recovery::Rack more"
-        );
-        assert!(
-            config
-                .repathing
-                .is_none_or(|repathing| repathing.rounds > 0),
-            "a flow that moves after 0 congested RTTs does at each"
         );
         assert!(
             config.rank != Rank::Srpt || config.recovery != Recovery::NewReno,
@@ -493,6 +532,7 @@ impl<C: CongestionControl> Tcp<C> {
             config,
             tdn: Tdn(0),
             congestion,
+            paths,
             senders: BTreeMap::new(),
             idle: BTreeMap::new(),
             receivers: BTreeMap::new(),
@@ -503,6 +543,16 @@ impl<C: CongestionControl> Tcp<C> {
     /// in bytes, of a flow it sends
     pub fn cwnd(&self, flow: u32) -> Option<u64> {
         Some(self.senders.get(&flow)?.path.cwnd)
+    }
+
+    /// the path selection of this host
+    pub fn paths(&self) -> &P {
+        &self.paths
+    }
+
+    /// what it keeps of a flow it sends
+    pub fn connection(&self, flow: u32) -> Option<&P::Connection> {
+        Some(&self.senders.get(&flow)?.connection.kept)
     }
 
     /// the congestion control of a flow it sends
@@ -590,30 +640,49 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
     (0, u32::try_from(before).unwrap_or(u32::MAX - 1) + 1)
 }
 
+/// `flow` if it still sends, as `HostEdge::new` takes it, and what the path selection keeps of it
+fn sending<C, P: PathSelection>(
+    senders: &mut BTreeMap<u32, Box<Sender<C, P>>>,
+    flow: Option<u32>,
+) -> (Option<(u32, bool)>, Option<&mut P::Connection>) {
+    let sender = flow.and_then(|flow| Some((flow, senders.get_mut(&flow)?)));
+    sender.map_or((None, None), |(flow, sender)| {
+        (Some((flow, true)), Some(&mut sender.connection.kept))
+    })
+}
+
 /// to host `src`
-fn send_ack<C: CongestionControl>(
+fn send_ack<C: CongestionControl, P: PathSelection>(
     config: &Config,
-    (src, entropy): (Address, u32),
-    ack: Header,
-    nic: &mut impl Nic<Tcp<C>>,
+    (src, flow, entropy): (Address, u32, u32),
+    ack: Header<P::Message>,
+    host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
 ) {
-    let packet = Packet {
+    let from = host.nic.address(0);
+    let reply = Reply {
+        from,
+        to: src,
+        flow,
         entropy,
-        class: config.ack_class,
-        ..Packet::new(src, nic.address(0), config.header, ack)
     };
-    nic.reply(0, packet);
+    let mut edge = HostEdge::new(host.nic, config, None);
+    let packet = Packet {
+        entropy: host.paths.reply(reply, &mut edge),
+        class: config.ack_class,
+        ..Packet::new(src, from, config.header, ack)
+    };
+    host.nic.reply(0, packet);
 }
 
 impl Receiver {
     /// a segment comes in, and the ACK for it leaves, or a timer is pending for that. returns
     /// whether the flow is complete by it
-    fn on_data<C: CongestionControl, N: Nic<Tcp<C>>>(
+    fn on_data<C: CongestionControl, P: PathSelection, N: Nic<Tcp<C, P>>>(
         &mut self,
         config: &Config,
-        packet: &Packet<Header>,
+        packet: &Packet<Header<P::Message>>,
         tdn: Tdn,
-        nic: &mut N,
+        host: &mut Host<'_, N, P>,
     ) -> bool {
         let Header::Data {
             flow,
@@ -635,8 +704,8 @@ impl Receiver {
         if duplicate {
             self.acks.duplicate(config);
         }
-        let to = (packet.src, self.acks.value);
-        let send_ack = |nic: &mut N, (ack, sack), ts_echo, ece| {
+        let to = (packet.src, flow, self.acks.value);
+        let send_ack = |host: &mut Host<'_, N, P>, (ack, sack), ts_echo, ece| {
             let ack = Header::Ack {
                 flow,
                 ack,
@@ -645,7 +714,7 @@ impl Receiver {
                 ece,
                 tdn,
             };
-            send_ack(config, to, ack, nic);
+            send_ack(config, to, ack, host);
         };
         if !config.ack_duplicates && end < before {
             return false;
@@ -668,7 +737,7 @@ impl Receiver {
         // DCTCP: the delayed ACK goes out with its own ECE if this segment's CE differs
         let first = match self.delayed.take() {
             Some(delayed) if delayed.ce != ce && !is_classic => {
-                send_ack(nic, (before, (0, 0)), delayed.ts, delayed.ce);
+                send_ack(host, (before, (0, 0)), delayed.ts, delayed.ce);
                 None
             }
             delayed => delayed,
@@ -679,15 +748,15 @@ impl Receiver {
                 self.delayed = Some(Delayed {
                     ts,
                     ce,
-                    due: nic.now() + wait,
+                    due: host.nic.now() + wait,
                 });
                 let src = packet.src;
-                nic.timer(wait, Timer::DelayedAck { src, flow });
+                host.nic.timer(wait, Timer::DelayedAck { src, flow });
             }
             // the second acknowledges both. out of order, every segment is acknowledged at once
             (_, _, first) => {
                 let ts = first.map_or(ts, |first| first.ts);
-                send_ack(nic, (rcv_nxt, sack), ts, ce);
+                send_ack(host, (rcv_nxt, sack), ts, ce);
             }
         }
         self.fin == Some(rcv_nxt) && !known
@@ -695,14 +764,14 @@ impl Receiver {
 
     /// the timer of a delayed ACK, which goes to `src`. one for a segment acknowledged since
     /// is left to fire. returns whether the ACK has left
-    fn on_delayed_ack<C: CongestionControl>(
+    fn on_delayed_ack<C: CongestionControl, P: PathSelection>(
         &mut self,
         config: &Config,
         (src, flow): (Address, u32),
         tdn: Tdn,
-        nic: &mut impl Nic<Tcp<C>>,
+        host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) -> bool {
-        let now = nic.now();
+        let now = host.nic.now();
         let Some(delayed) = self.delayed.take_if(|delayed| delayed.due <= now) else {
             return false;
         };
@@ -714,13 +783,13 @@ impl Receiver {
             ece: delayed.ce,
             tdn,
         };
-        send_ack(config, (src, self.acks.value), ack, nic);
+        send_ack(config, (src, flow, self.acks.value), ack, host);
         true
     }
 }
 
-impl<C: CongestionControl> Tcp<C> {
-    fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Header>, nic: &mut N) {
+impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
+    fn on_data<N: Nic<Tcp<C, P>>>(&mut self, packet: Packet<Header<P::Message>>, nic: &mut N) {
         let Header::Data {
             flow,
             seq,
@@ -733,6 +802,8 @@ impl<C: CongestionControl> Tcp<C> {
             return;
         };
         let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
+        let paths = &mut self.paths;
+        let mut host = Host { nic, paths };
         if flags.syn() {
             let ack = Header::Ack {
                 flow,
@@ -742,7 +813,7 @@ impl<C: CongestionControl> Tcp<C> {
                 ece: false,
                 tdn,
             };
-            return send_ack(config, (packet.src, flow), ack, nic);
+            return send_ack(config, (packet.src, flow, flow), ack, &mut host);
         }
         let receiver = match self.receivers.entry(key) {
             Entry::Occupied(known) => known.into_mut(),
@@ -757,12 +828,12 @@ impl<C: CongestionControl> Tcp<C> {
                         ece: packet.ecn == Ecn::Ce,
                         tdn,
                     };
-                    return send_ack(config, (packet.src, acks.value), ack, nic);
+                    return send_ack(config, (packet.src, flow, acks.value), ack, &mut host);
                 }
                 None => new.insert(Receiver::new(flow)),
             },
         };
-        let complete = receiver.on_data(config, &packet, tdn, nic);
+        let complete = receiver.on_data(config, &packet, tdn, &mut host);
         if receiver.delayed.is_none()
             && let Some(arrived) = receiver.arrived()
         {
@@ -775,26 +846,93 @@ impl<C: CongestionControl> Tcp<C> {
     }
 }
 
-impl<C: CongestionControl> Transport for Tcp<C> {
-    type Header = Header;
-    type Timer = Timer;
+impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
+    /// `header` of a path selection came in `packet` at `port`
+    fn between_paths<N: Nic<Tcp<C, P>>>(
+        &mut self,
+        port: u32,
+        packet: &Packet<Header<P::Message>>,
+        header: paths::Header<P::Message>,
+        nic: &mut N,
+    ) {
+        let Some(host) = nic.directory().host(packet.src) else {
+            return;
+        };
+        let config = &self.config;
+        match header {
+            paths::Header::Probe(probe) if probe.marked.is_none() => {
+                let marked = Some(packet.ecn == Ecn::Ce);
+                let answer = paths::Header::Probe(paths::Probe { marked, ..probe });
+                let answer = Header::Paths(answer);
+                let packet = Packet {
+                    entropy: packet.entropy,
+                    class: config.ack_class,
+                    ..Packet::new(packet.src, nic.address(port), config.header, answer)
+                };
+                nic.reply(port, packet);
+            }
+            paths::Header::Probe(probe) => {
+                let probed = Probed {
+                    host,
+                    port: probe.port.into(),
+                    path: probe.path,
+                    sent: probe.sent,
+                    marked: probe.marked == Some(true),
+                };
+                let (flow, sender) = sending(&mut self.senders, probe.connection);
+                let mut edge = HostEdge::new(nic, config, flow);
+                self.paths.probed(sender, probed, &mut edge);
+            }
+            paths::Header::Message(message) => {
+                let mut edge = HostEdge::new(nic, config, None);
+                self.paths.message(host, message, &mut edge);
+            }
+        }
+    }
+}
+
+impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
+    type Header = Header<P::Message>;
+    type Timer = Timer<P::Timer>;
     type Record = Record;
 
     const FLOW_CLASSES: bool = true;
+    const BEGINS: bool = P::BEGINS;
 
-    fn start<N: Nic<Tcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
+    fn begin<N: Nic<Tcp<C, P>>>(&mut self, nic: &mut N) {
+        self.paths
+            .begin(&mut HostEdge::new(nic, &self.config, None));
+    }
+
+    fn start<N: Nic<Tcp<C, P>>>(&mut self, flow: Flow, nic: &mut N) {
+        let (config, now) = (&self.config, nic.now());
         let dst = resolve(nic, 0, flow.dst);
         let congestion = self.congestion.clone();
-        let mut sender = Sender::new(&self.config, congestion, (flow, dst), nic.now());
-        if let Some(kept) = self.idle.remove(&flow.dst) {
-            sender.go_on(&self.config, *kept);
-        }
+        let paths = &mut self.paths;
+        let mut host = Host { nic, paths };
+        let mut sender = match self.idle.remove(&flow.dst) {
+            Some(idle) => {
+                let (kept, connection) = *idle;
+                let mut sender = Sender::new(config, congestion, (flow, dst), connection, now);
+                sender.go_on(config, kept);
+                sender
+            }
+            None => {
+                let connection = Connection::new(&flow, dst, config, &mut host);
+                Sender::new(config, congestion, (flow, dst), connection, now)
+            }
+        };
         sender.use_tdn(self.tdn);
-        sender.begin(&self.config, nic);
+        sender.begin(config, &mut host);
         self.senders.insert(flow.id, Box::new(sender));
     }
 
-    fn receive<N: Nic<Tcp<C>>>(&mut self, _: u32, packet: Packet<Header>, nic: &mut N) {
+    fn receive<N: Nic<Tcp<C, P>>>(
+        &mut self,
+        port: u32,
+        packet: Packet<Header<P::Message>>,
+        nic: &mut N,
+    ) {
         match packet.header {
             Header::Data { .. } => self.on_data(packet, nic),
             ack @ Header::Ack { flow, .. } => {
@@ -802,7 +940,8 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                     return;
                 };
                 sender.use_tdn(self.tdn);
-                if sender.on_ack(&self.config, ack, nic) {
+                let paths = &mut self.paths;
+                if sender.on_ack(&self.config, ack, &mut Host { nic, paths }) {
                     let done = Record::Completion {
                         flow,
                         dst: sender.flow.dst,
@@ -813,37 +952,52 @@ impl<C: CongestionControl> Transport for Tcp<C> {
                     };
                     nic.record(|| done);
                     nic.sent(sender.flow);
-                    if let Some(sender) = self.senders.remove(&flow)
-                        && self.config.persistent_connections.is_some()
-                    {
-                        let kept = sender.keep(nic.now());
-                        self.idle.insert(kept.dst, Box::new(kept));
+                    let Some(sender) = self.senders.remove(&flow) else {
+                        return;
+                    };
+                    let (kept, connection) = sender.keep(nic.now());
+                    if self.config.persistent_connections.is_some() {
+                        self.idle.insert(kept.dst, Box::new((kept, connection)));
+                    } else {
+                        let mut edge = HostEdge::new(nic, &self.config, Some((flow, false)));
+                        self.paths.close(connection.kept, &mut edge);
                     }
                 }
             }
+            Header::Paths(header) => self.between_paths(port, &packet, header, nic),
         }
     }
 
-    fn timer<N: Nic<Tcp<C>>>(&mut self, timer: Timer, nic: &mut N) {
+    fn timer<N: Nic<Tcp<C, P>>>(&mut self, timer: Timer<P::Timer>, nic: &mut N) {
+        let (config, paths) = (&self.config, &mut self.paths);
         match timer {
             Timer::Rto { flow } => {
                 if let Some(sender) = self.senders.get_mut(&flow) {
                     sender.use_tdn(self.tdn);
-                    sender.on_timer(&self.config, nic);
+                    sender.on_timer(config, &mut Host { nic, paths });
                 }
             }
             Timer::Pace { flow } => {
                 if let Some(sender) = self.senders.get_mut(&flow) {
                     sender.use_tdn(self.tdn);
-                    sender.on_pace_timer(&self.config, nic);
+                    sender.on_pace_timer(config, &mut Host { nic, paths });
                 }
+            }
+            Timer::Flow { flow, timer } => {
+                let (flow, sender) = sending(&mut self.senders, Some(flow));
+                paths.timer(sender, timer, &mut HostEdge::new(nic, config, flow));
+            }
+            Timer::Paths(timer) => {
+                let mut edge = HostEdge::new(nic, config, None);
+                paths.timer(None, timer, &mut edge);
             }
             Timer::DelayedAck { src, flow } => {
                 let Entry::Occupied(mut entry) = self.receivers.entry((src, flow)) else {
                     return;
                 };
                 let receiver = entry.get_mut();
-                if receiver.on_delayed_ack(&self.config, (src, flow), self.tdn, nic)
+                let mut host = Host { nic, paths };
+                if receiver.on_delayed_ack(config, (src, flow), self.tdn, &mut host)
                     && let Some(arrived) = receiver.arrived()
                 {
                     entry.remove();
@@ -854,9 +1008,9 @@ impl<C: CongestionControl> Transport for Tcp<C> {
     }
 }
 
-impl<C: CongestionControl> MessageHandler<Tdn> for Tcp<C> {
+impl<C: CongestionControl, P: PathSelection> MessageHandler<Tdn> for Tcp<C, P> {
     /// a sender goes over to it when its next ACK or timer comes, as that of the paper does
-    fn message<N: Nic<Tcp<C>>>(&mut self, _: Source, tdn: Tdn, _: &mut N) -> Option<Tdn> {
+    fn message<N: Nic<Tcp<C, P>>>(&mut self, _: Source, tdn: Tdn, _: &mut N) -> Option<Tdn> {
         if tdn.0 < self.config.tdns {
             self.tdn = tdn;
         }

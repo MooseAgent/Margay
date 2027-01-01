@@ -16,8 +16,9 @@
 mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
+use margay::model::paths::{Spray, Spraying};
 use margay::model::presets::uet_htsim_65ea315::{self, DELAY, HEADER, MSS};
-use margay::model::uet::{self, EarlyLoss, Spraying};
+use margay::model::uet::{self, EarlyLoss};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
     Application, Device, FatTree, Flow, Host, HostId, Link, MarkAt, Marking, Network, Queue,
@@ -164,7 +165,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
     ];
     let spraying = match options.word("spraying") {
-        None | Some("recycle") => Spraying::Recycle,
+        None | Some("recycle") => uet_htsim_65ea315::SPRAYING,
         Some("bitmap") => Spraying::Bitmap,
         Some("oblivious") => Spraying::Oblivious,
         Some("reps") => uet_htsim_65ea315::REPS,
@@ -177,8 +178,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let config = uet::Config {
         nscc: base.nscc.filter(|_| nscc),
         rccc: rccc.then_some(uet_htsim_65ea315::rccc(speed, base_rtt)),
-        spraying,
-        evs: options.number("evs", base.evs.into())? as u16,
         ack_gen_trigger: options.number("ack", base.ack_gen_trigger.into())? as u32,
         early_loss: (reordering > Duration::ZERO).then_some(EarlyLoss {
             reordering_window: reordering,
@@ -186,6 +185,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }),
         ..base
     };
+    let evs = options.number("evs", uet_htsim_65ea315::EVS.into())? as u16;
     let mut network = Network::new(seed);
     let k: u32 = k.parse()?;
     let hosts = k * k * k / 4;
@@ -217,10 +217,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let host = |number| {
         let waiting = std::mem::take(&mut waiting[number as usize]);
-        (
-            Uet::new(config, Random::new(seed, number, 0)),
-            Starts { waiting },
-        )
+        let spray = Spray::new(spraying, evs, Random::new(seed, number, 0));
+        (Uet::new(config, spray), Starts { waiting })
     };
     let tree = FatTree {
         k,

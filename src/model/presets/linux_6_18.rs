@@ -2,8 +2,9 @@
 
 use super::{Source, rfc_9438};
 use crate::kernel::Duration;
+use crate::model::paths::Repathing;
 use crate::model::tcp::{
-    Algorithm, Config, Dctcp, EcnMode, Increase, LinuxCubic, Reduction, Reno, Repathing, RtoRule,
+    Algorithm, Config, Dctcp, EcnMode, Increase, LinuxCubic, Reduction, Reno, RtoRule,
 };
 
 /// the kernel
@@ -53,7 +54,7 @@ pub const TCP_DCTCP: Config = Config {
     ..TCP
 };
 
-/// PLB (Qureshi et al., SIGCOMM 2022), for `Config::repathing`. a kernel has it off unless told
+/// PLB (Qureshi et al., SIGCOMM 2022), for `Tcp::with_paths`. a kernel has it off unless told
 pub const PLB: Repathing = Repathing {
     threshold: 500_000,
     rounds: 12,

@@ -6,6 +6,7 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::paths::Spray;
 use margay::model::presets::{
     bbr_2016, bfc_2022, bolt_2023, conweave_ns3_236a801 as conweave, dcpim_2022,
     draft_ietf_ccwg_bbr_07, hpcc_2019, linux_6_18, low_2000, ns2_xpass_f4e38bc as ns2_xpass,
@@ -436,7 +437,8 @@ fn uet(name: &str, change: impl Fn(uet::Config, &Case) -> uet::Config) {
             let queues = &queues[..1 + usize::from(case.classes).max(1)];
             case.check(name, (), queues, |number| {
                 let random = Random::new(case.seed, number, 2);
-                case.clocked(number, Uet::new(config, random))
+                let spray = Spray::new(htsim::SPRAYING, htsim::EVS, random);
+                case.clocked(number, Uet::new(config, spray))
             });
         }
     }

@@ -81,6 +81,8 @@ The application starts flows, and the transport reports when a flow is acknowled
 
 The scheduler of a port picks the traffic class at hosts too. A transport whose flows are in several classes keeps 1 packet of each class at the port, so a class that is paused or out of credits holds up no other. An application can name the class of a flow.
 
+The path of a packet follows from its entropy value, and with TCP and Ultra Ethernet a `PathSelection` at the host gives each packet its value. The transport tells it what has become of every packet: acknowledged, marked, trimmed or lost, with the RTT. There is one for all connections of a host, so what one of them finds out can serve the others. It can also send probes and messages to other hosts, which take up their bytes on every link like other packets and can get lost. Spraying, PLB, FlowBender and Hermes are written against this interface, and none of them is known to a transport.
+
 The flow ids of a host always increase. A packet that arrives after its flow has completed can thus never be taken for a packet of a newer flow. A sender has 2^32 ids.
 
 ### Switches

@@ -5,6 +5,7 @@ mod common;
 use common::Both;
 use margay::kernel::{Duration, NodeId, Sequential, Time};
 use margay::model::app::Completion;
+use margay::model::paths::Spray;
 use margay::model::presets::{
     csg_htsim_841d9e7, ns3_datacenter_4dd55d8, ue_1_1, uet_htsim_65ea315,
 };
@@ -440,7 +441,11 @@ fn a_flow_leaves_at_a_port_that_leads_to_its_receiver() {
     let speed = Speed::gbps(1_600);
     let rtt = Duration::from_us(2);
     let config = uet_htsim_65ea315::uet(speed, rtt, ue_1_1::bdp(speed, rtt), true);
-    let uet = |number| Uet::new(config, Random::new(1, number, 0));
+    let uet = |number| {
+        let random = Random::new(1, number, 0);
+        let spray = Spray::new(uet_htsim_65ea315::SPRAYING, uet_htsim_65ea315::EVS, random);
+        Uet::new(config, spray)
+    };
     let [own, shared] = two_fabrics(uet);
     assert!(own > 0 && own < shared, "{own} and {shared}");
 }

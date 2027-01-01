@@ -133,7 +133,8 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     assert_eq!(log.dues, [us(1), us(1) + Duration::from_ns(64)]);
     assert!(!port.tx_done(us(1), &mut log));
     port.pause(us(1), HeldBy::FarEnd, (0, true), &mut log);
-    assert!(port.tx_done(us(1) + Duration::from_ns(64), &mut log));
+    // nothing may go, so the port is not due any more
+    assert!(!port.tx_done(us(1) + Duration::from_ns(64), &mut log));
     assert_eq!(log.sent, [0]);
     enqueue(&mut port, us(2), packet(0, 0, 2), &mut log);
     assert_eq!((log.sent.len(), port.queue_length()), (1, 2_000));

@@ -53,7 +53,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | Paper | Compared with | Agreement |
 | --- | --- | --- |
 | [CONGA](conga-2014/README.md) (SIGCOMM 2014), LetFlow (NSDI 2017) and DRILL (SIGCOMM 2017) | the Hermes authors' ns-3, 32 hosts | mean FCT over 10 runs: with ECMP, LetFlow and CONGA the ranges overlap in all 12 cases, and averages are within 5%. With DRILL it is 6% and 10% lower |
-| [Silent failures](hermes-2017/README.md) as in Hermes, SIGCOMM 2017, under ECMP, LetFlow and CONGA | the Hermes authors' ns-3, 128 hosts | mean FCT over 10 runs: ranges overlap in all 27 cases, and averages are within 6%. At 50% load a black hole keeps 14% to 16% of flows from completing under CONGA, and 16% to 17% in ns-3 |
+| [Hermes](hermes-2017/README.md), SIGCOMM 2017, with silent failures | the paper, and the Hermes authors' ns-3, 128 hosts | mean FCT over 10 runs: lower than under ECMP in all 16 cases without losses. Behind CONGA by up to 33%, and 17% in the paper. Beside ns-3, with silent failures too: averages within 6% in all 27 cases under ECMP, LetFlow and CONGA, and within 16% under Hermes, whose published code has other rules than the paper |
 | [ConWeave](conweave-2023/README.md), SIGCOMM 2023 | the authors' ns-3, 128 hosts | mean FCT slowdown under IRN within 1.4% for ConWeave and ECMP, and 2.6% for LetFlow |
 | [FlowBender](flowbender-2014/README.md), CoNEXT 2014 | the Hermes authors' ns-3, 32 hosts | mean FCT over 10 runs: ranges overlap in 3 of 4 cases, and it is 4% lower in 1 |
 | | the paper, 8 to 24 flows between 2 racks | mean FCT within 10% |

@@ -1,3 +1,12 @@
+scheme=sird workload=a load=25 us=360000 warm=324000
+scheme=sird workload=a load=14 us=321429 warm=289286 fabric=core
+scheme=sird workload=a load=25 us=360000 warm=324000 incast=7
+scheme=sird workload=b load=25 us=1600000 warm=1440000
+scheme=sird workload=b load=14 us=1428571 warm=1285713 fabric=core
+scheme=sird workload=b load=25 us=1600000 warm=1440000 incast=7
+scheme=sird workload=c load=25 us=2000000 warm=1800000
+scheme=sird workload=c load=14 us=1785714 warm=1607142 fabric=core
+scheme=sird workload=c load=25 us=2000000 warm=1800000 incast=7
 scheme=homa workload=a load=25 us=360000 warm=324000
 scheme=homa workload=a load=14 us=321429 warm=289286 fabric=core
 scheme=homa workload=a load=25 us=360000 warm=324000 incast=7
@@ -22,6 +31,15 @@ scheme=expresspass workload=b load=25 us=1600000 warm=1440000 incast=7
 scheme=expresspass workload=c load=25 us=2000000 warm=1800000
 scheme=expresspass workload=c load=14 us=1785714 warm=1607142 fabric=core
 scheme=expresspass workload=c load=25 us=2000000 warm=1800000 incast=7
+scheme=sird workload=a load=50 us=180000 warm=162000
+scheme=sird workload=a load=28 us=160714 warm=144642 fabric=core
+scheme=sird workload=a load=50 us=180000 warm=162000 incast=7
+scheme=sird workload=b load=50 us=800000 warm=720000
+scheme=sird workload=b load=28 us=714286 warm=642857 fabric=core
+scheme=sird workload=b load=50 us=800000 warm=720000 incast=7
+scheme=sird workload=c load=50 us=1000000 warm=900000
+scheme=sird workload=c load=28 us=892857 warm=803571 fabric=core
+scheme=sird workload=c load=50 us=1000000 warm=900000 incast=7
 scheme=homa workload=a load=50 us=180000 warm=162000
 scheme=homa workload=a load=28 us=160714 warm=144642 fabric=core
 scheme=homa workload=a load=50 us=180000 warm=162000 incast=7
@@ -49,6 +67,15 @@ scheme=expresspass workload=b load=50 us=800000 warm=720000 incast=7
 scheme=expresspass workload=c load=50 us=1000000 warm=900000
 scheme=expresspass workload=c load=28 us=892857 warm=803571 fabric=core
 scheme=expresspass workload=c load=50 us=1000000 warm=900000 incast=7
+scheme=sird workload=a load=60 us=150000 warm=135000
+scheme=sird workload=a load=34 us=132353 warm=119117 fabric=core
+scheme=sird workload=a load=60 us=150000 warm=135000 incast=7
+scheme=sird workload=b load=60 us=666667 warm=600000
+scheme=sird workload=b load=34 us=588235 warm=529411 fabric=core
+scheme=sird workload=b load=60 us=666667 warm=600000 incast=7
+scheme=sird workload=c load=60 us=833333 warm=749999
+scheme=sird workload=c load=34 us=735294 warm=661764 fabric=core
+scheme=sird workload=c load=60 us=833333 warm=749999 incast=7
 scheme=homa workload=a load=60 us=150000 warm=135000
 scheme=homa workload=a load=34 us=132353 warm=119117 fabric=core
 scheme=homa workload=a load=60 us=150000 warm=135000 incast=7
@@ -73,6 +100,15 @@ scheme=expresspass workload=b load=60 us=666667 warm=600000 incast=7
 scheme=expresspass workload=c load=60 us=833333 warm=749999
 scheme=expresspass workload=c load=34 us=735294 warm=661764 fabric=core
 scheme=expresspass workload=c load=60 us=833333 warm=749999 incast=7
+scheme=sird workload=a load=70 us=128571 warm=115713
+scheme=sird workload=a load=39 us=115385 warm=103846 fabric=core
+scheme=sird workload=a load=70 us=128571 warm=115713 incast=7
+scheme=sird workload=b load=70 us=571429 warm=514286
+scheme=sird workload=b load=39 us=512821 warm=461538 fabric=core
+scheme=sird workload=b load=70 us=571429 warm=514286 incast=7
+scheme=sird workload=c load=70 us=714286 warm=642857
+scheme=sird workload=c load=39 us=641026 warm=576923 fabric=core
+scheme=sird workload=c load=70 us=714286 warm=642857 incast=7
 scheme=homa workload=a load=70 us=128571 warm=115713
 scheme=homa workload=a load=39 us=115385 warm=103846 fabric=core
 scheme=homa workload=a load=70 us=128571 warm=115713 incast=7
@@ -97,6 +133,15 @@ scheme=expresspass workload=b load=70 us=571429 warm=514286 incast=7
 scheme=expresspass workload=c load=70 us=714286 warm=642857
 scheme=expresspass workload=c load=39 us=641026 warm=576923 fabric=core
 scheme=expresspass workload=c load=70 us=714286 warm=642857 incast=7
+scheme=sird workload=a load=80 us=112500 warm=101250
+scheme=sird workload=a load=45 us=100000 warm=90000 fabric=core
+scheme=sird workload=a load=80 us=112500 warm=101250 incast=7
+scheme=sird workload=b load=80 us=500000 warm=450000
+scheme=sird workload=b load=45 us=444444 warm=399999 fabric=core
+scheme=sird workload=b load=80 us=500000 warm=450000 incast=7
+scheme=sird workload=c load=80 us=625000 warm=562500
+scheme=sird workload=c load=45 us=555556 warm=500000 fabric=core
+scheme=sird workload=c load=80 us=625000 warm=562500 incast=7
 scheme=homa workload=a load=80 us=112500 warm=101250
 scheme=homa workload=a load=45 us=100000 warm=90000 fabric=core
 scheme=homa workload=a load=80 us=112500 warm=101250 incast=7
@@ -121,6 +166,15 @@ scheme=expresspass workload=b load=80 us=500000 warm=450000 incast=7
 scheme=expresspass workload=c load=80 us=625000 warm=562500
 scheme=expresspass workload=c load=45 us=555556 warm=500000 fabric=core
 scheme=expresspass workload=c load=80 us=625000 warm=562500 incast=7
+scheme=sird workload=a load=85 us=105882 warm=95293
+scheme=sird workload=a load=48 us=93750 warm=84375 fabric=core
+scheme=sird workload=a load=85 us=105882 warm=95293 incast=7
+scheme=sird workload=b load=85 us=470588 warm=423529
+scheme=sird workload=b load=48 us=416667 warm=375000 fabric=core
+scheme=sird workload=b load=85 us=470588 warm=423529 incast=7
+scheme=sird workload=c load=85 us=588235 warm=529411
+scheme=sird workload=c load=48 us=520833 warm=468749 fabric=core
+scheme=sird workload=c load=85 us=588235 warm=529411 incast=7
 scheme=homa workload=a load=85 us=105882 warm=95293
 scheme=homa workload=a load=48 us=93750 warm=84375 fabric=core
 scheme=homa workload=a load=85 us=105882 warm=95293 incast=7
@@ -145,6 +199,15 @@ scheme=expresspass workload=b load=85 us=470588 warm=423529 incast=7
 scheme=expresspass workload=c load=85 us=588235 warm=529411
 scheme=expresspass workload=c load=48 us=520833 warm=468749 fabric=core
 scheme=expresspass workload=c load=85 us=588235 warm=529411 incast=7
+scheme=sird workload=a load=90 us=100000 warm=90000
+scheme=sird workload=a load=51 us=88235 warm=79411 fabric=core
+scheme=sird workload=a load=90 us=100000 warm=90000 incast=7
+scheme=sird workload=b load=90 us=444444 warm=399999
+scheme=sird workload=b load=51 us=392157 warm=352941 fabric=core
+scheme=sird workload=b load=90 us=444444 warm=399999 incast=7
+scheme=sird workload=c load=90 us=555556 warm=500000
+scheme=sird workload=c load=51 us=490196 warm=441176 fabric=core
+scheme=sird workload=c load=90 us=555556 warm=500000 incast=7
 scheme=homa workload=a load=90 us=100000 warm=90000
 scheme=homa workload=a load=51 us=88235 warm=79411 fabric=core
 scheme=homa workload=a load=90 us=100000 warm=90000 incast=7
@@ -169,6 +232,15 @@ scheme=expresspass workload=b load=90 us=444444 warm=399999 incast=7
 scheme=expresspass workload=c load=90 us=555556 warm=500000
 scheme=expresspass workload=c load=51 us=490196 warm=441176 fabric=core
 scheme=expresspass workload=c load=90 us=555556 warm=500000 incast=7
+scheme=sird workload=a load=95 us=94737 warm=85263
+scheme=sird workload=a load=53 us=84906 warm=76415 fabric=core
+scheme=sird workload=a load=95 us=94737 warm=85263 incast=7
+scheme=sird workload=b load=95 us=421053 warm=378947
+scheme=sird workload=b load=53 us=377358 warm=339622 fabric=core
+scheme=sird workload=b load=95 us=421053 warm=378947 incast=7
+scheme=sird workload=c load=95 us=526316 warm=473684
+scheme=sird workload=c load=53 us=471698 warm=424528 fabric=core
+scheme=sird workload=c load=95 us=526316 warm=473684 incast=7
 scheme=homa workload=a load=95 us=94737 warm=85263
 scheme=homa workload=a load=53 us=84906 warm=76415 fabric=core
 scheme=homa workload=a load=95 us=94737 warm=85263 incast=7
@@ -193,6 +265,15 @@ scheme=expresspass workload=b load=95 us=421053 warm=378947 incast=7
 scheme=expresspass workload=c load=95 us=526316 warm=473684
 scheme=expresspass workload=c load=53 us=471698 warm=424528 fabric=core
 scheme=expresspass workload=c load=95 us=526316 warm=473684 incast=7
+scheme=sird workload=a load=50 us=180000 warm=162000 independent=1
+scheme=sird workload=a load=28 us=160714 warm=144642 fabric=core independent=1
+scheme=sird workload=a load=50 us=180000 warm=162000 incast=7 independent=1
+scheme=sird workload=b load=50 us=800000 warm=720000 independent=1
+scheme=sird workload=b load=28 us=714286 warm=642857 fabric=core independent=1
+scheme=sird workload=b load=50 us=800000 warm=720000 incast=7 independent=1
+scheme=sird workload=c load=50 us=1000000 warm=900000 independent=1
+scheme=sird workload=c load=28 us=892857 warm=803571 fabric=core independent=1
+scheme=sird workload=c load=50 us=1000000 warm=900000 incast=7 independent=1
 scheme=homa workload=a load=50 us=180000 warm=162000 independent=1
 scheme=homa workload=a load=28 us=160714 warm=144642 fabric=core independent=1
 scheme=homa workload=a load=50 us=180000 warm=162000 incast=7 independent=1

@@ -8,7 +8,7 @@
 //! from one random number, as in the runs of the paper, so a long message follows a long pause:
 //! `independent=1` draws two. `fabric=core` has 200 Gb/s to each spine in place of 400. `incast`
 //! percent of the load are messages of 500 kB from 30 hosts at once to one. a receiver answers each
-//! message with 20 bytes.
+//! message with 4 bytes.
 //! prints for the messages that start after `warm` microseconds, without those of incasts and in
 //! the paper's 4 groups by size, the median and the 99th percentile of the slowdown: the time over
 //! that of propagation and of the payload on the link of a host. then the goodput of a host, and
@@ -41,7 +41,7 @@ const HOSTS: u32 = FABRIC.leaves * FABRIC.hosts_per_leaf;
 /// what the leaves hold is looked at so often
 const STEP: Duration = Duration::from_us(10);
 /// bytes of an answer, and its tag
-const ANSWER: (u64, u64) = (20, u64::MAX);
+const ANSWER: (u64, u64) = (4, u64::MAX);
 /// each of an incast, and the bit in their tags
 const INCAST: (u64, u64) = (500_000, 1 << 63);
 /// by letter: the file, the bytes that one unit of size stands for, and the mean that the scripts
@@ -247,7 +247,7 @@ fn read(text: &str) -> Result<Messages, Fail> {
     Ok(messages)
 }
 
-/// of one host: the links and the payload
+/// ns that a message takes at least: the links, and its payload on that of a host
 fn alone(size: u64, same_rack: bool) -> f64 {
     let way = if same_rack { 2_500.0 } else { 3_500.0 };
     way + size as f64 * 0.08

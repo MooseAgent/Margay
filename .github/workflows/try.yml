@@ -33,6 +33,13 @@ jobs:
       fail-fast: false
       matrix:
         case:
+          - sird 5000 workload=a load=50
+          - sird 20000 workload=b load=50
+          - sird 20000 workload=b load=70
+          - sird 40000 workload=c load=70
+          - sird 20000 workload=b load=34 fabric=core
+          - sird 40000 workload=c load=34 fabric=core
+          - sird 20000 workload=b load=50 incast=7
           - homa 5000 workload=a load=50
           - homa 20000 workload=b load=50
           - homa 40000 workload=c load=50

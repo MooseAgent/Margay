@@ -39,8 +39,9 @@ pub trait PathSelection: Clone + Send {
     /// a connection begins
     fn connect<E: Edge<Self>>(&mut self, route: Route, edge: &mut E) -> Self::Connection;
 
-    /// the path of the next packet. none: no path will do, and the packet waits until there is
-    /// feedback, an answer to a probe, a message or a timer
+    /// the path of the next packet. none: no path will do. with Ultra Ethernet the packet then waits
+    /// until there is feedback, an answer to a probe, a message or a timer, and with TCP it takes
+    /// the path of the one before
     fn next<E: Edge<Self>>(
         &mut self,
         connection: &mut Self::Connection,

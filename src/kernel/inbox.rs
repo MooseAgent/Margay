@@ -453,6 +453,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         Time::from_ps(self.input)
     }
 
+    #[inline(always)]
     pub fn input(&mut self) -> Option<(Time, I)> {
         if self.input == END {
             return None;

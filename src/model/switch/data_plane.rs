@@ -94,7 +94,10 @@ impl<H, S: Program<H>> DataPlane<H, S> {
             Frame::Control(Control::Credits(update, counts)) => {
                 self.credits(now, from, (update, counts), out);
             }
-            Frame::Packet(_) | Frame::Control(Control::Connect(_) | Control::LinkSpeed { .. }) => {}
+            Frame::Control(Control::LinkSpeed { eight_bytes }) => {
+                self.hardware.ports[from as usize].set_inbound_speed(eight_bytes);
+            }
+            Frame::Packet(_) | Frame::Control(Control::Connect(_)) => {}
         }
         if let Some(headers) = delivery.body {
             out.free(headers);

@@ -987,7 +987,7 @@ impl<G: Copy> Port<G> {
     #[inline(always)]
     fn has_next(&self) -> bool {
         match self.slow_path() {
-            Some(slow_path) if slow_path.has_shapers() => self.queued > 0,
+            Some(slow_path) if slow_path.has_shapers() => self.waiting & !self.holders() != 0,
             _ => self.waiting & !self.held != 0,
         }
     }

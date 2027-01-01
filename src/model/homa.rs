@@ -11,6 +11,7 @@ use super::app::ReceivedFlow;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
+use super::pieces::Pieces;
 use crate::kernel::{Duration, Time};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -154,45 +155,12 @@ struct Receiving {
     from: Address,
     size: u64,
     tag: u64,
-    /// all before this byte have arrived, and these beyond it: from, to
-    until: u64,
-    beyond: BTreeMap<u64, u64>,
-    arrived: u64,
+    pieces: Pieces,
     /// may be sent
     offset: u64,
     began: Time,
     heard: Time,
     asked: bool,
-}
-
-impl Receiving {
-    /// bytes `from..to` arrive
-    fn add(&mut self, mut from: u64, mut to: u64) {
-        from = from.max(self.until);
-        if from >= to {
-            return;
-        }
-        // merges with what it touches
-        while let Some((start, end)) = self.beyond.range(..=to).next_back()
-            && *end >= from
-        {
-            let start = *start;
-            (from, to) = (from.min(start), to.max(*end));
-            self.arrived -= self.beyond.remove(&start).expect("found") - start;
-        }
-        self.arrived += to - from;
-        if from == self.until {
-            self.until = to;
-        } else {
-            self.beyond.insert(from, to);
-        }
-    }
-
-    /// the first bytes that could have arrived and have not
-    fn missing(&self) -> Option<(u64, u64)> {
-        let end = (self.beyond.keys().next().copied()).unwrap_or(self.offset);
-        (self.until < end).then_some((self.until, end))
-    }
 }
 
 impl Homa {
@@ -337,7 +305,8 @@ impl Homa {
             // in whole packets: with the bytes of the last unscheduled packet, a short one, one
             // of every RTT would be short
             let mss = u64::from(self.config.mss);
-            let ahead = message.arrived.next_multiple_of(mss) + self.config.rtt_bytes;
+            let arrived = message.pieces.arrived();
+            let ahead = arrived.next_multiple_of(mss) + self.config.rtt_bytes;
             let offset = message.size.min(ahead);
             if offset <= message.offset {
                 continue;
@@ -368,9 +337,7 @@ impl Homa {
                 from,
                 size: data.size,
                 tag: data.tag,
-                until: 0,
-                beyond: BTreeMap::new(),
-                arrived: 0,
+                pieces: Pieces::default(),
                 offset,
                 began: data.began,
                 heard: nic.now(),
@@ -389,8 +356,9 @@ impl Homa {
         }
         let message = self.receiving.get_mut(&key).expect("it is there");
         message.heard = nic.now();
-        message.add(data.at, data.at + u64::from(data.payload));
-        if message.arrived == message.size {
+        let to = data.at + u64::from(data.payload);
+        message.pieces.add(data.at, to);
+        if message.pieces.arrived() == message.size {
             if message.asked {
                 self.repeated.insert(key);
             }
@@ -460,7 +428,7 @@ impl Transport for Homa {
         let silent = nic.now() - message.heard;
         if silent < next {
             next = next - silent;
-        } else if let Some((at, end)) = message.missing() {
+        } else if let Some((at, end)) = message.pieces.missing(message.offset) {
             message.asked = true;
             let data = Data {
                 src: key.0,
@@ -489,7 +457,6 @@ impl Transport for Homa {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Random, SwitchId};
 
     fn config(cutoffs: &[u64], by_bytes_left: bool) -> Config {
         Config {
@@ -537,39 +504,5 @@ mod tests {
         assert_eq!(classes(false, 9_000), [2, 2, 2, 2, 2, 6, 6, 6, 6]);
         assert_eq!(classes(true, 9_000), [2, 2, 2, 2, 2, 2, 2, 1, 1]);
         assert_eq!(classes(true, 13_000)[5..8], [6, 6, 6]);
-    }
-
-    /// against a list of all bytes
-    #[test]
-    fn pieces_in_any_order_make_the_message() {
-        let mut dice = Random::new(1, 0, 0);
-        for _ in 0..500 {
-            let size = 1 + dice.below(60);
-            let mut message = Receiving {
-                from: Address::new(SwitchId(0), 0),
-                size,
-                tag: 0,
-                until: 0,
-                beyond: BTreeMap::new(),
-                arrived: 0,
-                offset: size,
-                began: Time::ZERO,
-                heard: Time::ZERO,
-                asked: false,
-            };
-            let mut here = vec![false; size as usize];
-            while let Some((from, to)) = message.missing() {
-                let first = here.iter().position(|here| !here).expect("one is missing");
-                let run = here[first..].iter().take_while(|here| !**here).count();
-                assert_eq!((from, to), (first as u64, (first + run) as u64));
-                let at = dice.below(size);
-                let end = size.min(at + 1 + dice.below(9));
-                message.add(at, end);
-                here[at as usize..end as usize].fill(true);
-                let arrived = here.iter().filter(|here| **here).count();
-                assert_eq!(message.arrived, arrived as u64);
-            }
-            assert_eq!(message.arrived, size);
-        }
     }
 }

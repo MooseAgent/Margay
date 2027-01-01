@@ -1,19 +1,20 @@
 Changes for ns3-load-balance at commit 41a13506, which is under the GPL, version 2.
 
-conga-simulation-large.cc: prints the slow links, and for each flow when it starts and how long until its receiver has all of it. The flow and link monitors, which take most of the time, run only with MONITOR in the environment. std::make_pair<int, int> of variables does not compile today. With --draws=N, N > 0, the same flows run with other random numbers: for ties, drops and the paths of ECMP.
+conga-simulation-large.cc: prints the slow links, and for each flow when it starts and how long until its receiver has all of it. The flow and link monitors, which take most of the time, run only with MONITOR in the environment. std::make_pair<int, int> of variables does not compile today. With --draws=N, N > 0, the same flows run with other random numbers: for ties, drops and the paths of ECMP. --rto=N is the first RTO and the least in ms, 5 as published.
 tcp-socket-base.cc: the flow ID, which ECMP hashes, depends on N.
 ipv4-conga-routing.cc: AgingEvent erased entries of a map while it went through the map, and RouteInput read the entry of a leaf that was not there. With the C++ library of GCC 13 the first ends the program.
 ipv4-tlb.cc, ipv4-tlb-probing.cc: PathAging and DoDispose did the same, and the first ends the program too.
 
 diff --git a/examples/load-balance/conga-simulation-large.cc b/examples/load-balance/conga-simulation-large.cc
-index ff1ea20..3ca4187 100644
+index ff1ea20..ca18b09 100644
 --- a/examples/load-balance/conga-simulation-large.cc
 +++ b/examples/load-balance/conga-simulation-large.cc
-@@ -45,8 +45,21 @@ extern "C"
+@@ -45,8 +45,22 @@ extern "C"
  
  #define PRESTO_RATIO 10
  
 +namespace ns3 { extern uint32_t margayDraws; }
++static uint32_t margayRto = 5;
 +
  using namespace ns3;
  
@@ -31,7 +32,7 @@ index ff1ea20..3ca4187 100644
  NS_LOG_COMPONENT_DEFINE ("CongaSimulationLarge");
  
  enum RunMode {
-@@ -219,6 +232,8 @@ void install_applications (int fromLeafId, NodeContainer servers, double request
+@@ -219,6 +233,8 @@ void install_applications (int fromLeafId, NodeContainer servers, double request
              ApplicationContainer sinkApp = sink.Install (servers. Get (destServerIndex));
              sinkApp.Start (Seconds (START_TIME));
              sinkApp.Stop (Seconds (END_TIME));
@@ -40,18 +41,32 @@ index ff1ea20..3ca4187 100644
  
              /*
              NS_LOG_INFO ("\tFlow from server: " << fromServerIndex << " to server: "
-@@ -406,7 +421,10 @@ int main (int argc, char *argv[])
+@@ -406,7 +422,11 @@ int main (int argc, char *argv[])
      cmd.AddValue ("enableFastReConnection", "Whether the SYN gap will be very small when reconnecting", enableFastReConnection);
      cmd.AddValue ("enableLargeDataRetries", "Whether the data retransmission will be more than 6 times", enableLargeDataRetries);
  
 +    cmd.AddValue ("draws", "margay: another number runs the same flows with other random numbers", margayDraws);
++    cmd.AddValue ("rto", "margay: the first RTO and the least, in milliseconds", margayRto);
 +
      cmd.Parse (argc, argv);
 +    RngSeedManager::SetRun (1 + margayDraws);
  
      uint64_t SPINE_LEAF_CAPACITY = spineLeafCapacity * LINK_CAPACITY_BASE;
      uint64_t LEAF_SERVER_CAPACITY = leafServerCapacity * LINK_CAPACITY_BASE;
-@@ -898,6 +916,7 @@ int main (int argc, char *argv[])
+@@ -565,10 +585,10 @@ int main (int argc, char *argv[])
+     }
+     else
+     {
+-        Config::SetDefault ("ns3::TcpSocket::ConnTimeout", TimeValue (MilliSeconds (5)));
++        Config::SetDefault ("ns3::TcpSocket::ConnTimeout", TimeValue (MilliSeconds (margayRto)));
+     }
+     Config::SetDefault ("ns3::TcpSocket::InitialCwnd", UintegerValue (10));
+-    Config::SetDefault ("ns3::TcpSocketBase::MinRto", TimeValue (MilliSeconds (5)));
++    Config::SetDefault ("ns3::TcpSocketBase::MinRto", TimeValue (MilliSeconds (margayRto)));
+     Config::SetDefault ("ns3::TcpSocketBase::ClockGranularity", TimeValue (MicroSeconds (100)));
+     Config::SetDefault ("ns3::RttEstimator::InitialEstimation", TimeValue (MicroSeconds (80)));
+     Config::SetDefault ("ns3::TcpSocket::SndBufSize", UintegerValue (160000000));
+@@ -898,6 +918,7 @@ int main (int argc, char *argv[])
              {
                  spineLeafCapacity = SPINE_LEAF_CAPACITY / 5;
                  asymLink.insert (std::make_pair (i, j));
@@ -59,7 +74,7 @@ index ff1ea20..3ca4187 100644
                  asymLink.insert (std::make_pair (j, i));
              }
  
-@@ -957,10 +976,10 @@ int main (int argc, char *argv[])
+@@ -957,10 +978,10 @@ int main (int argc, char *argv[])
  
              if (runMode == TLB || runMode == DRB || runMode == PRESTO || runMode == WEIGHTED_PRESTO || runMode == Clove)
              {
@@ -72,7 +87,7 @@ index ff1ea20..3ca4187 100644
                  spineToLeafPath[spineToLeaf] = netDeviceContainer.Get (1)->GetIfIndex ();
              }
  
-@@ -1245,6 +1264,9 @@ int main (int argc, char *argv[])
+@@ -1245,6 +1266,9 @@ int main (int argc, char *argv[])
          install_applications(fromLeafId, servers, requestRate, cdfTable, flowCount, totalFlowSize, SERVER_COUNT, LEAF_COUNT, START_TIME, END_TIME, FLOW_LAUNCH_END_TIME, applicationPauseThresh, applicationPauseTime);
      }
  
@@ -82,7 +97,7 @@ index ff1ea20..3ca4187 100644
      NS_LOG_INFO ("Total flow: " << flowCount);
  
      NS_LOG_INFO ("Actual average flow size: " << static_cast<double> (totalFlowSize) / flowCount);
-@@ -1253,7 +1275,7 @@ int main (int argc, char *argv[])
+@@ -1253,7 +1277,7 @@ int main (int argc, char *argv[])
  
      Ptr<FlowMonitor> flowMonitor;
      FlowMonitorHelper flowHelper;
@@ -91,7 +106,7 @@ index ff1ea20..3ca4187 100644
  
      NS_LOG_INFO ("Enabling link monitor");
  
-@@ -1277,10 +1299,8 @@ int main (int argc, char *argv[])
+@@ -1277,10 +1301,8 @@ int main (int argc, char *argv[])
        leafLinkProbe->SetDataRateAll (DataRate (SPINE_LEAF_CAPACITY));
      }
  
@@ -103,7 +118,7 @@ index ff1ea20..3ca4187 100644
  
      std::stringstream flowMonitorFilename;
      std::stringstream linkMonitorFilename;
-@@ -1446,10 +1466,11 @@ int main (int argc, char *argv[])
+@@ -1446,10 +1468,11 @@ int main (int argc, char *argv[])
      Simulator::Stop (Seconds (END_TIME));
      Simulator::Run ();
  

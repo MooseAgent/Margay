@@ -691,21 +691,38 @@ fn dctcp_down_and_up_again() {
 const REROUTES: u32 = 9;
 const FIBERS: u32 = 10;
 const SPEEDS: u32 = 11;
+/// whether it is aligned
+const ALIGNED: u32 = 13;
+
+/// of a packet of 1,000 bytes at 100 Gb/s, with preamble and gap
+const SLOT: u64 = 81_600;
 
 /// draws a network
-struct Dice(Random);
+struct Dice {
+    random: Random,
+    /// speeds, distances and packets are alike and flows start by the same clock, so that much
+    /// happens at the same time
+    is_aligned: bool,
+}
 
 impl Dice {
+    fn new(seed: u64, what: u32) -> Dice {
+        Dice {
+            random: Random::new(seed, what, 0),
+            is_aligned: false,
+        }
+    }
+
     fn between(&mut self, least: u64, most: u64) -> u64 {
-        least + self.0.below(most - least + 1)
+        least + self.random.below(most - least + 1)
     }
 
     fn one<T: Copy>(&mut self, of: &[T]) -> T {
-        of[self.0.below(of.len() as u64) as usize]
+        of[self.random.below(of.len() as u64) as usize]
     }
 
     fn is(&mut self, percent: u64) -> bool {
-        self.0.below(100) < percent
+        self.random.below(100) < percent
     }
 
     fn some<T>(&mut self, percent: u64, what: impl FnOnce(&mut Dice) -> T) -> Option<T> {
@@ -713,12 +730,21 @@ impl Dice {
     }
 
     fn time(&mut self, us: u64) -> Time {
-        Time::from_ps(self.0.below(us * 1_000_000))
+        let time = self.random.below(us * 1_000_000);
+        Time::from_ps(if self.is_aligned {
+            time / SLOT * SLOT
+        } else {
+            time
+        })
     }
 
     fn cable(&mut self, gbps: u64) -> Link {
         let most = self.one(&[20, 500, 3_000]);
-        ethernet(gbps, Duration::from_ns(self.between(1, most)))
+        let delay = self.between(1, most);
+        match self.is_aligned {
+            true => ethernet(100, Duration::from_ps(SLOT * (1 + delay / 500))),
+            false => ethernet(gbps, Duration::from_ns(delay)),
+        }
     }
 
     fn link(&mut self) -> Link {
@@ -887,7 +913,7 @@ impl Dice {
         // with headers
         let ns = sizes.iter().sum::<u64>() * 9 / gbps;
         let window = ns * self.between(50, 150) / 100 + 1;
-        let mut starts: Vec<u64> = sizes.iter().map(|_| self.0.below(window)).collect();
+        let mut starts: Vec<u64> = sizes.iter().map(|_| self.random.below(window)).collect();
         starts.sort_unstable();
         for (id, (start, size)) in (0..).zip(starts.into_iter().zip(sizes)) {
             let from = self.between(1, hosts.len() as u64 - 1);
@@ -907,6 +933,12 @@ impl Dice {
         input: Option<S::Input>,
     ) -> Network<OpenLoop, (), S> {
         let seed = self.between(0, 1_000);
+        self.is_aligned = Dice::new(seed, ALIGNED).is(30);
+        let is_aligned = self.is_aligned;
+        let stream = |what| Dice {
+            is_aligned,
+            ..Dice::new(seed, what)
+        };
         let by = match S::FLOWS_BY_ENTROPY {
             true => &[Multipath::Ecmp, Multipath::RoundRobin][..],
             false => &[
@@ -924,6 +956,10 @@ impl Dice {
         };
         let shares = lossless != 0 || self.is(50);
         let (count, latency) = (self.between(2, 4), self.between(0, 600));
+        let latency = match is_aligned {
+            true => Duration::from_ps(latency / 200 * SLOT),
+            false => Duration::from_ns(latency),
+        };
         let mut network =
             Network::with_program(seed, make(self, classes, count, has_circuits.into()));
         network.multipath(by);
@@ -934,7 +970,6 @@ impl Dice {
             network.buffer(self.buffer(lossless));
         }
 
-        let latency = Duration::from_ns(latency);
         let switches: Vec<SwitchId> = (0..count).map(|_| network.switch(latency)).collect();
         for (switch, input) in switches.iter().zip(input.iter().cycle()) {
             (network.program_input(Time::ZERO, *switch, input.clone())).unwrap();
@@ -963,6 +998,7 @@ impl Dice {
         for switch in &switches {
             for _ in 0..3 {
                 let (bytes, class) = (self.between(200, 4_000), self.between(0, classes - 1));
+                let bytes = if is_aligned { 1_000 } else { bytes };
                 let host = OpenLoop::new(open_loop::Config {
                     mss: bytes as u32 - 64,
                     header: 64,
@@ -975,7 +1011,7 @@ impl Dice {
             }
         }
         // some hosts are on the circuit switch as well, and some flows go that way
-        let dice = &mut Dice(Random::new(seed, FIBERS, 0));
+        let dice = &mut stream(FIBERS);
         let mut fibers: Vec<Option<u32>> = vec![None; hosts.len()];
         if let Some(ocs) = ocs.filter(|_| dice.is(50)) {
             for (host, fiber) in hosts.iter().zip(&mut fibers) {
@@ -1004,7 +1040,11 @@ impl Dice {
                 self.between(1, 3 * count - 1),
             );
             let (from, to) = (from as usize, ((from + to) % (3 * count)) as usize);
-            let mut flow = Flow::new(hosts[to], id, self.between(1, 60_000));
+            let size = match self.between(1, 60_000) {
+                size if is_aligned => (1 + size / 1_000) * (1_000 - 64),
+                size => size,
+            };
+            let mut flow = Flow::new(hosts[to], id, size);
             if fibers[from].is_some() && fibers[to].is_some() && dice.is(50) {
                 flow.port = Some(1);
             }
@@ -1026,7 +1066,7 @@ impl Dice {
             network.reconfigure(self.time(80), *ocs, 0, to).unwrap();
         }
         // some switches hear that a cable is down, each at a time of its own, if it is or not
-        let dice = &mut Dice(Random::new(seed, REROUTES, 0));
+        let dice = &mut stream(REROUTES);
         let changes = dice.some(40, |dice| dice.between(1, 3));
         for _ in 0..changes.unwrap_or(0) {
             let mut links = LinkState::default();
@@ -1046,7 +1086,7 @@ impl Dice {
             }
         }
         // some cables get slower, and perhaps faster again
-        let dice = &mut Dice(Random::new(seed, SPEEDS, 0));
+        let dice = &mut stream(SPEEDS);
         let changes = dice.some(40, |dice| dice.between(1, 6));
         for _ in 0..changes.unwrap_or(0) {
             let port = match dice.is(50) {
@@ -1103,10 +1143,10 @@ where
 #[test]
 fn any_network_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    // the last two have found something that others had not
-    for seed in (0..300).chain([1_067, 1_226]) {
+    // the last have found something that others had not
+    for seed in (0..300).chain([1_067, 1_226, 7_779]) {
         println!("seed {seed}");
-        let dice = &mut Dice(Random::new(seed, 0, 0));
+        let dice = &mut Dice::new(seed, 0);
         let network = dice.network(|_, _, _, _| (), None);
         let ran = fares_the_same(network, dice, 100);
         counts = [0, 1, 2].map(|at| counts[at] + ran[at]);
@@ -1122,9 +1162,9 @@ fn any_network_fares_the_same_in_both_orders() {
 #[test]
 fn any_program_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..300 {
+    for seed in (0..300).chain([1_776, 7_615]) {
         println!("seed {seed}");
-        let dice = &mut Dice(Random::new(seed, 2, 0));
+        let dice = &mut Dice::new(seed, 2);
         let ran = match dice.between(0, 5) {
             0 => {
                 let network = dice.network(Anything::<false, false>::draw, Some(()));
@@ -1156,9 +1196,9 @@ fn any_program_fares_the_same_in_both_orders() {
 #[test]
 fn any_traffic_manager_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
-    for seed in 0..300 {
+    for seed in (0..300).chain([537]) {
         println!("seed {seed}");
-        let dice = &mut Dice(Random::new(seed, 3, 0));
+        let dice = &mut Dice::new(seed, 3);
         let ran = match dice.between(0, 2) {
             0 => {
                 let network = dice.network(
@@ -1196,7 +1236,7 @@ fn any_port_fares_the_same_in_both_orders() {
     let mut counts = [0; 3];
     for seed in 0..400 {
         println!("seed {seed}");
-        let dice = &mut Dice(Random::new(seed, 1, 0));
+        let dice = &mut Dice::new(seed, 1);
         let ran = match dice.between(0, 3) {
             0 | 1 => {
                 let (network, us) = dice.port(|_, _, _, _| (), None);

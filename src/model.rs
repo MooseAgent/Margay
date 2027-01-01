@@ -233,6 +233,13 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Device<T, 
         }
     }
 
+    pub fn host_mut(&mut self) -> Option<&mut HostNode<T, A, S>> {
+        match self {
+            Device::Host(host) => Some(host),
+            _ => None,
+        }
+    }
+
     pub fn switch(&self) -> Option<&Switch<T::Header, S>> {
         match self {
             Device::Switch(switch) => Some(switch),

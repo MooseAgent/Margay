@@ -395,6 +395,11 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
         &self.stack.transport
     }
 
+    /// prototype: between runs
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.stack.transport
+    }
+
     pub fn app(&self) -> &A {
         &self.stack.app
     }

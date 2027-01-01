@@ -307,6 +307,13 @@ impl<N: Node> Parallel<N> {
         &worker.nodes[worker.states[place as usize].node as usize]
     }
 
+    /// prototype: between runs. what the node has scheduled may not change
+    pub fn node_mut(&mut self, id: NodeId) -> &mut N {
+        let (thread, place) = self.placement[self.first[id.0 as usize] as usize];
+        let worker = &mut self.workers[thread as usize];
+        &mut worker.nodes[worker.states[place as usize].node as usize]
+    }
+
     /// in the order added
     pub fn nodes(&self) -> impl Iterator<Item = &N> {
         (0..self.first.len() as u32).map(|id| self.node(NodeId(id)))

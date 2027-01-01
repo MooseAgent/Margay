@@ -8,6 +8,8 @@ use crate::kernel::{Duration, Time};
 #[derive(Clone)]
 pub(super) struct Ccc {
     nscc: Option<Nscc>,
+    /// prototype: as it was when it stopped, and when
+    stopped: Option<(Option<Nscc>, Time)>,
     credit: Option<Credit>,
     /// nominal bytes of the packets to send, those to send again included
     backlog: u64,
@@ -21,6 +23,7 @@ impl Ccc {
     pub fn new(config: &Config, now: Time) -> Ccc {
         Ccc {
             nscc: (config.nscc.as_ref()).map(|nscc| Nscc::new(nscc, now)),
+            stopped: None,
             credit: config.rccc.as_ref().map(Credit::new),
             backlog: 0,
             dry: None,
@@ -37,6 +40,19 @@ impl Ccc {
     /// it arrived, was NACKed or was taken for lost. the receiver rounds what it counts up
     pub fn drained(&self) -> bool {
         (self.nscc.as_ref()).is_none_or(|nscc| (-255..=0).contains(&nscc.inflight()))
+    }
+
+    /// prototype: sends nothing until `go_on`
+    pub fn stop(&mut self, now: Time) {
+        self.stopped = Some((self.nscc.clone(), now));
+    }
+
+    pub fn go_on(&mut self, now: Time) {
+        if let Some((Some(before), at)) = self.stopped.take()
+            && let Some(nscc) = &mut self.nscc
+        {
+            nscc.go_on(before, now - at);
+        }
     }
 
     /// there is something to send again, after a time without
@@ -59,7 +75,8 @@ impl Ccc {
 
     pub fn can_send(&self, config: &Config) -> bool {
         let window = self.nscc.as_ref().zip(config.nscc.as_ref());
-        self.backlog > 0
+        self.stopped.is_none()
+            && self.backlog > 0
             && window.is_none_or(|(nscc, config)| nscc.can_send(config))
             && self.credit.as_ref().is_none_or(Credit::has_some)
     }

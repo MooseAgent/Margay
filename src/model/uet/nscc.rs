@@ -122,6 +122,18 @@ impl Nscc {
         self.cwnd
     }
 
+    /// prototype: as it was `time` ago, but for what is in flight
+    pub fn go_on(&mut self, before: Nscc, time: Duration) {
+        let inflight = self.inflight;
+        *self = Nscc {
+            inflight,
+            last_adjust_time: before.last_adjust_time + time,
+            last_dec_time: before.last_dec_time + time,
+            qa_endtime: before.qa_endtime.map(|at| at + time),
+            ..before
+        };
+    }
+
     pub fn inflight(&self) -> i64 {
         self.inflight
     }

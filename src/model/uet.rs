@@ -1103,6 +1103,49 @@ impl<P: PathSelection> Uet<P> {
             .cwnd()
     }
 
+    /// prototype: of a flow to `dst`, packets that never left and packets not acknowledged
+    pub fn to_send(&self, dst: HostId, flow: u32) -> Option<(u32, u32)> {
+        let sender = self.senders.get(Peer::new(dst, self.config.class))?;
+        let sending = sender
+            .flows
+            .iter()
+            .find(|sending| sending.flow.id == flow)?;
+        Some((
+            sending.packets - sending.sent,
+            sending.packets - sending.acked,
+        ))
+    }
+
+    /// prototype: nothing new leaves for `dst` until `go_on`
+    pub fn stop(&mut self, dst: HostId, now: Time) {
+        let sender = self.senders.get_mut(Peer::new(dst, self.config.class));
+        sender.expect("a flow goes there").ccc.stop(now);
+    }
+
+    pub fn go_on(&mut self, dst: HostId, now: Time) {
+        let sender = self.senders.get_mut(Peer::new(dst, self.config.class));
+        sender.expect("a flow goes there").ccc.go_on(now);
+    }
+
+    /// prototype: the flow has `packets` less to send, as if they had been delivered. those are
+    /// fewer than have not left yet
+    pub fn skip(&mut self, dst: HostId, flow: u32, packets: u32) {
+        let (mss, header) = (self.config.mss, self.config.header);
+        let peer = Peer::new(dst, self.config.class);
+        let sender = self.senders.get_mut(peer).expect("a flow goes there");
+        let sending = sender
+            .flows
+            .iter_mut()
+            .find(|sending| sending.flow.id == flow);
+        let sending = sending.expect("it is not done");
+        assert!(sending.sent + packets < sending.packets);
+        sending.packets -= packets;
+        sending.flow.size -= u64::from(packets) * u64::from(mss);
+        sender
+            .ccc
+            .remove(u64::from(packets) * u64::from(mss + header));
+    }
+
     /// bytes of the packets that have arrived from `src`, headers included, none twice
     pub fn rcvd_bytes(&self, src: HostId) -> u64 {
         self.receivers

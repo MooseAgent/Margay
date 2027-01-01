@@ -1,12 +1,14 @@
 //! message slowdown, goodput and queues under SIRD (Prasopoulos et al., NSDI 2025), and under what
 //! its paper compares it with, on the paper's 144 hosts:
-//!   cargo run --release --features mimalloc --example sird_2025 -- SIZES [scheme=sird] [workload=b] [load=50] [fabric=balanced] [incast=0] [us=10000] [warm=5000] [seed=1] [threads=1] [write=FILE] [flows=FILE] [each=0]
+//!   cargo run --release --features mimalloc --example sird_2025 -- SIZES [scheme=sird] [workload=b] [load=50] [fabric=balanced] [incast=0] [independent=0] [us=10000] [warm=5000] [seed=1] [threads=1] [write=FILE] [flows=FILE] [each=0]
 //! SIZES is the directory `homa-size-distributions` of github.com/epfl-dcsl/SIRD-Simulator, whose
 //! files have the sizes of workloads a, b and c. `scheme` is sird, homa, dcpim or expresspass.
 //! messages start for `us` microseconds as a Poisson process at every host, each to another host,
-//! and carry `load` Gb/s of payload from every host. `fabric=core` has 200 Gb/s to each spine in
-//! place of 400. `incast` percent of the load are messages of 500 kB from 30 hosts at once to one.
-//! a receiver answers each message with 20 bytes.
+//! and carry `load` Gb/s of payload from every host. the pause before a message and its size come
+//! from one random number, as in the runs of the paper, so a long message follows a long pause:
+//! `independent=1` draws two. `fabric=core` has 200 Gb/s to each spine in place of 400. `incast`
+//! percent of the load are messages of 500 kB from 30 hosts at once to one. a receiver answers each
+//! message with 20 bytes.
 //! prints for the messages that start after `warm` microseconds, without those of incasts and in
 //! the paper's 4 groups by size, the median and the 99th percentile of the slowdown: the time over
 //! that of propagation and of the payload on the link of a host. then the goodput of a host, and
@@ -42,11 +44,12 @@ const STEP: Duration = Duration::from_us(10);
 const ANSWER: (u64, u64) = (20, u64::MAX);
 /// each of an incast, and the bit in their tags
 const INCAST: (u64, u64) = (500_000, 1 << 63);
-/// by letter: the file, and the bytes that one unit of size stands for
-const WORKLOADS: [(&str, &str, f64); 3] = [
-    ("a", "Google_AllRPC", 1.0),
-    ("b", "Facebook_HadoopDist_All", 1.0),
-    ("c", "DCTCP_MsgSizeDist", 1_442.0),
+/// by letter: the file, the bytes that one unit of size stands for, and the mean that the scripts
+/// of the paper make a load with. what is drawn has a mean 1.3%, 0.1% and 1.5% lower
+const WORKLOADS: [(&str, &str, f64, f64); 3] = [
+    ("a", "Google_AllRPC", 1.0, 2_927.354),
+    ("b", "Facebook_HadoopDist_All", 1.0, 121_848.0),
+    ("c", "DCTCP_MsgSizeDist", 1_442.0, 2_515_857.4),
 ];
 
 /// a CDF of message sizes, and between its points a line over the logarithm of the size
@@ -54,7 +57,7 @@ struct Sizes(Vec<(f64, f64)>);
 
 impl Sizes {
     fn read(text: &str, unit: f64) -> Result<Sizes, Fail> {
-        // the first line is the mean
+        // the first line is a mean
         let points = text.lines().skip(1).map(|line| -> Result<_, Fail> {
             let (size, share) = line.trim().split_once(char::is_whitespace).ok_or(line)?;
             let (size, share): (f64, f64) = (size.trim().parse()?, share.trim().parse()?);
@@ -80,7 +83,7 @@ struct Poisson {
     host: u32,
     sizes: Arc<Sizes>,
     gap: Duration,
-    paired: bool,
+    independent: bool,
     at: Time,
     end: Time,
     random: Random,
@@ -90,13 +93,15 @@ impl Iterator for Poisson {
     type Item = Message;
 
     fn next(&mut self) -> Option<Message> {
-        let mut pause = exponential(self.gap, &mut self.random);
+        let pause = exponential(self.gap, &mut self.random);
         let other = self.random.below(u64::from(HOSTS) - 1) as u32;
         let to = HostId(other + u32::from(other >= self.host));
         let share = (self.random.next() >> 11) as f64 / (1u64 << 53) as f64;
-        if self.paired {
-            pause = Duration::from_ps((-(1.0 - share).ln() * self.gap.as_ps() as f64) as u64);
-        }
+        let of_share = (-(1.0 - share).ln() * self.gap.as_ps() as f64) as u64;
+        let pause = match self.independent {
+            true => pause,
+            false => Duration::from_ps(of_share),
+        };
         self.at = self.at + pause.max(Duration::from_ns(1));
         let size = self.sizes.quantile(share).max(4);
         (self.at < self.end).then_some((self.at, to, size, false))
@@ -338,10 +343,11 @@ fn main() -> Result<(), Fail> {
     let (directory, rest) = words
         .split_first()
         .ok_or("the directory of the size files?")?;
-    let names = "scheme workload load fabric incast paired us warm seed threads write flows each";
+    let names =
+        "scheme workload load fabric incast independent us warm seed threads write flows each";
     let options = Options::new(rest, names)?;
     let letter = options.word("workload").unwrap_or("b");
-    let (_, name, unit) =
+    let (_, name, unit, mean) =
         (WORKLOADS.iter().find(|(known, ..)| *known == letter)).ok_or("workload=a, b or c")?;
     let time = |name, default| -> Result<Time, Fail> {
         Ok(Time::ZERO + Duration::from_us(options.number(name, default)?))
@@ -365,12 +371,8 @@ fn main() -> Result<(), Fail> {
     }
     let text = std::fs::read_to_string(format!("{directory}/{name}.txt"))?;
     let sizes = Arc::new(Sizes::read(&text, *unit)?);
-    let sample: Vec<u64> = (0..1_000_000)
-        .map(|at| sizes.quantile((f64::from(at) + 0.5) / 1e6))
-        .collect();
-    let mean = sample.iter().sum::<u64>() as f64 / sample.len() as f64;
     let gap = Duration::from_ps((mean * 8_000.0 / (load * (1.0 - share))) as u64);
-    let paired = options.number("paired", 0)? > 0;
+    let independent = options.number("independent", 0)? > 0;
     let given = match options.word("flows") {
         Some(file) => read(&std::fs::read_to_string(file)?)?,
         None if share > 0.0 => incast(load * share, window.end, window.seed),
@@ -382,7 +384,7 @@ fn main() -> Result<(), Fail> {
                 host,
                 sizes: sizes.clone(),
                 gap,
-                paired,
+                independent,
                 at: Time::ZERO,
                 end: window.end,
                 random: Random::new(window.seed, host, 7),
@@ -410,6 +412,9 @@ fn main() -> Result<(), Fail> {
             run(setup, |_, _| Ok(()), |_| Sird::new(config))
         }
         Some("homa") => {
+            let sample: Vec<u64> = (0..1_000_000)
+                .map(|at| sizes.quantile((f64::from(at) + 0.5) / 1e6))
+                .collect();
             let scheduled = if letter == "a" { 5 } else { 7 };
             let mut config = homa::Config {
                 rtt_bytes: BDP,

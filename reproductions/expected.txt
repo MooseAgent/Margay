@@ -157,6 +157,7 @@ $ for lb in ecmp letflow conga drill flowbender; do conga_2014 flows.txt lb=$lb 
 200 351257330
 200 365426229
 200 353286059
+$ for fault in drops hole; do for lb in ecmp letflow conga; do conga_2014 flows.txt lb=$lb fault=$fault >$lb; awk '{ sum += $6; ended += $6 > 0 } END { print ended, sum }' $lb; done; done
 $ for buffer in dt fab cs abm-ns3 abm; do abm_2022 buffer=$buffer racks=2 load=60 queries=20 ms=30; done
 3868 packets dropped, 181 timeouts
 FCT slowdown       flows  median    mean     99%

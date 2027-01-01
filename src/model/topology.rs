@@ -9,7 +9,7 @@ use super::network::{Network, NetworkError};
 use super::packet::SwitchId;
 use super::port::{Link, Queue, Speed};
 use super::program::Program;
-use crate::kernel::Duration;
+use crate::kernel::{Duration, Time};
 
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Topology {
@@ -181,9 +181,15 @@ fn cable(at: usize, line: &str, nodes: u32) -> Result<Cable, FormatError> {
         let (number, scale) = (units.iter())
             .find_map(|(unit, scale)| Some((word.strip_suffix(unit)?, *scale)))
             .unwrap_or((word, 1.0));
-        let number = number.parse::<f64>().ok().filter(|number| *number > 0.0);
-        let number = number.ok_or_else(|| FormatError::at(at, word))?;
-        Ok((number * scale).round() as u64)
+        let number = number
+            .parse::<f64>()
+            .ok()
+            .map(|number| (number * scale).round());
+        // infinity parses too
+        let number = number.filter(|number| (1.0..Time::MAX.as_ps() as f64).contains(number));
+        number
+            .map(|number| number as u64)
+            .ok_or_else(|| FormatError::at(at, word))
     };
     let bits = with_unit(speed, &[("Gbps", 1e9), ("Mbps", 1e6), ("bps", 1.0)])?;
     // what `Cable` holds, and `Speed`: a byte takes whole picoseconds
@@ -277,7 +283,9 @@ mod tests {
             Some(5),
             "400500000000.0",
         );
-        stops("1000ns", "-1ns", Some(3), "-1ns");
+        for delay in ["-1ns", "0ns", "infns", "NaNs", "9223373s"] {
+            stops("1000ns", delay, Some(3), delay);
+        }
         stops("1000ns 0", "1000ns 0.1", Some(3), "0.1");
         stops("1000ns 0", "1000ns", Some(3), "0 3 100Gbps 1000ns");
     }

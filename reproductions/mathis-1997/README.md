@@ -14,10 +14,10 @@ The table shows C in margay. With delayed ACKs the receiver acknowledges every s
 
 | Loss rate | ACK for every packet | Delayed ACKs | Delayed ACKs, byte counting |
 | --- | --- | --- | --- |
-| 1% | 1.076 | 0.762 | 1.043 |
-| 0.33% | 1.151 | 0.784 | 1.150 |
-| 0.1% | 1.170 | 0.810 | 1.160 |
-| 0.033% | 1.190 | 0.832 | 1.191 |
+| 1% | 1.076 | 0.762 | 1.042 |
+| 0.33% | 1.151 | 0.785 | 1.151 |
+| 0.1% | 1.170 | 0.810 | 1.159 |
+| 0.033% | 1.190 | 0.832 | 1.190 |
 | 0.01% | 1.205 | 0.855 | 1.205 |
 | derived in the paper | 1.22 | 0.87 | not derived |
 
@@ -32,10 +32,10 @@ The table shows C over 3 seeds. The paper derives 1.31 with an ACK for every pac
 | Loss rate | ACK for every packet, ns-2.35 | margay | Delayed ACKs, ns-2.35 | margay |
 | --- | --- | --- | --- | --- |
 | 1% | 1.133 to 1.149 | 1.111 to 1.113 | 0.770 to 0.781 | 0.723 to 0.731 |
-| 0.33% | 1.235 to 1.240 | 1.214 to 1.222 | 0.850 to 0.857 | 0.828 to 0.830 |
-| 0.1% | 1.267 to 1.274 | 1.261 to 1.265 | 0.883 to 0.886 | 0.873 to 0.878 |
+| 0.33% | 1.235 to 1.240 | 1.214 to 1.222 | 0.850 to 0.857 | 0.827 to 0.830 |
+| 0.1% | 1.267 to 1.274 | 1.262 to 1.265 | 0.883 to 0.886 | 0.873 to 0.877 |
 | 0.033% | 1.286 to 1.291 | 1.283 to 1.287 | 0.901 to 0.906 | 0.897 to 0.900 |
-| 0.01% | 1.297 to 1.307 | 1.289 to 1.301 | 0.911 to 0.917 | 0.906 to 0.915 |
+| 0.01% | 1.297 to 1.307 | 1.289 to 1.301 | 0.911 to 0.917 | 0.907 to 0.915 |
 
 ns-2 halves the congestion window with its fraction where RFC 5681 halves the data in flight, and it also grows the window on the ACK that ends a recovery. Windows are small at a high loss rate, so the fraction counts there. With the same packets lost, 1 in 58, ns-2 gets 84,810 segments through in 1,000 s and margay 82,630. With ns-2's two rules in its sender, margay gets 84,977 through.
 

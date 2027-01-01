@@ -58,7 +58,7 @@ The next table is the 99th percentile slowdown at 50 Gb/s per host, or 28 Gb/s i
 | ExpressPass | paper | unstable | 36.94 | 29.26 | unstable | 28.56 | 24.42 | unstable | 47.45 | 47.45 |
 | | margay | unstable | 37.58 | 27.97 | unstable | 28.63 | 24.28 | unstable | 48.50 | 33.34 |
 
-Without incasts, SIRD, Homa and ExpressPass are within 5% of the paper in all 16 cases, and SIRD and Homa within 3%. With incasts, b and c depend on which messages meet one. Over 6 seeds SIRD has 5.43 to 5.99 for c with incast, and Homa 6.66 to 7.49, so both ranges include the value of the paper. For b with incast Homa stays 8% to 10% below it, which we have not traced. For ExpressPass the paper's table has the same 3 numbers for b and for c with incast, so one of the two may be a slip.
+Without incasts, SIRD, Homa and ExpressPass are within 5% of the paper in all 16 cases, and SIRD and Homa within 3%. With incasts, b and c depend on which messages meet one. Over 6 seeds SIRD has 3.61 to 3.71 for b and 5.43 to 5.99 for c, and Homa 5.31 to 5.43 and 6.76 to 7.83. 3 of these 4 ranges include the paper's value, and SIRD's for b ends 1% below it. For ExpressPass the paper's table has the same 3 numbers for b and for c with incast, so one of the two may be a slip.
 
 The next table is the largest goodput of a host over the 8 loads, in Gb/s.
 
@@ -88,12 +88,13 @@ The last one is the largest queue of a ToR switch over the 8 loads, in MB.
 
 Workload a has the most headers. At 51 and 53 Gb/s per host they bring it above what the core can carry, so its queues there grow until the run ends. The paper ran dcPIM in the simulator of dcPIM's authors, and margay sets the parameters by the rules of [dcPIM's paper](../dcpim-2022/README.md) for an RTT of 7 µs. This dcPIM sustains 15% to 33% more of workload a, and its 99th percentile slowdown in b and c is 10% to 18% higher in 5 of 6 cases.
 
-## Two details that are not in the paper
+## Three details that are not in the paper
 
-We found both in the authors' code, and the published numbers depend on them.
+We found them in the authors' code and scripts, and the published numbers depend on them.
 
 - A host draws the interval before a message and the size of the message from 2 generators with the same seed. So a long message always follows a long interval, in which its sender can finish the ones before. The example does the same by default, and `independent=1` draws them independently. With that, the 99th percentile slowdown of SIRD at 50 Gb/s is 1.73, 4.05 and 5.35 in place of 1.67, 3.52 and 4.09 for a, b and c in the balanced configuration. For Homa it is 1.32, 2.59 and 4.36 in place of 1.28, 2.48 and 3.72.
 - Algorithm 1 of the paper adjusts the limit of a sender for every DATA packet. The code does it for every packet from that host, its CREDITs and REQUESTs too. With DATA packets alone, the 99th percentile slowdown in b at 50 Gb/s is the same after 20 ms, but 4.10 after 800 ms, where it is 3.52 with all packets and 3.53 in the paper. The preset has `every_packet: true`.
+- A host sends RTTbytes of each Homa message without a grant. For 10,000 bytes on the wire Homa's authors set 9,328 bytes of payload, and for 100,000 the scripts of SIRD's runs set 100,000. So the 30 hosts of an incast send 200 kB more than RTTbytes, and short messages to that receiver wait up to 16 µs longer. With `unscheduled=93758`, the payload of 100,000 bytes on the wire, the 99th percentile slowdown of Homa in b with incast is 4.80 to 4.92 in place of 5.31 to 5.43.
 
 ## Differences
 

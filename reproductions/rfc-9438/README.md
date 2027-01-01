@@ -15,7 +15,7 @@ The table shows the average window in segments at an RTT of 100 ms, where the cu
 | Loss rate | margay | Cubic function | RFC 9438, Table 1 | margay, fast convergence |
 | --- | --- | --- | --- | --- |
 | 0.01% | 200.2 | 205.1 | 187 | 172.4 |
-| 0.001% | 1,142.3 | 1,158.8 | 1,054 | 1,005.5 |
+| 0.001% | 1,142.3 | 1,159.0 | 1,054 | 1,005.6 |
 
 margay is 2.4% and 1.4% below the function. The window does not grow during the RTT of fast recovery, which is 1 RTT in about 50 and 88, and the function has no such RTT. We did not trace the rest. With fast convergence, which is meant for flows that share a link, the average is 8% and 5% below the RFC's value.
 

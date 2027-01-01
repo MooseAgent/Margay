@@ -23,6 +23,7 @@ use super::switch::{Specification, Switch};
 use super::uplinks::{Direction, uplinks};
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
+use crate::rapid::hash;
 pub use failures::NodeInputs;
 use failures::{Cables, Failures};
 use graph::Graph;
@@ -205,8 +206,8 @@ pub enum NetworkError {
     Pfabric,
     /// the program of the switches does not go with the transport or the multipath
     Program(&'static str),
-    /// `reroute` of this switch by the routes of another, or by some that were made before all
-    /// switches were there
+    /// `reroute` of this switch by the routes of another one or of another network, or by some that
+    /// were made before all switches, hosts and cables were there
     Routes(SwitchId),
     /// `cable_speed` at this port asks for more than the cable was made with, or is for a fiber to an
     /// optical circuit switch
@@ -972,7 +973,21 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             endpoints: self.endpoints().collect(),
             circuits: self.ocs.iter().map(peers).collect(),
             down: BTreeSet::new(),
+            wiring: self.wiring_hash(),
         }
+    }
+
+    /// another network has another one, and so has this one before all its cables are there
+    fn wiring_hash(&self) -> u64 {
+        let word = |end: &CableEnd| match *end {
+            CableEnd::Switch(switch) => switch.into(),
+            CableEnd::Host(host) => 1 << 62 | host as u64,
+            CableEnd::Ocs(ocs, port) => 1 << 63 | u64::from(ocs) << 32 | u64::from(port),
+        };
+        let ports = self.switches.iter().map(|(_, ports)| ports);
+        let words = ports
+            .flat_map(|ports| std::iter::once(ports.len() as u64).chain(ports.iter().map(word)));
+        hash(&words.collect::<Vec<u64>>(), 0)
     }
 
     /// the switches that have hosts
@@ -1250,9 +1265,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     }
 
     fn check_reroutes(&self) -> Result<(), NetworkError> {
-        let switches = self.switches.len() + self.endpoints().count();
-        let short = |(_, _, routes): &&(_, _, Routes)| routes.switches() != switches;
-        match self.reroutes.iter().find(short) {
+        let wiring = self.wiring_hash();
+        let other = |(_, _, routes): &&(_, _, Routes)| !routes.is_for(wiring);
+        match self.reroutes.iter().find(other) {
             Some((_, switch, _)) => Err(NetworkError::Routes(SwitchId(*switch))),
             None => Ok(()),
         }

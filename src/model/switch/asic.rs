@@ -94,8 +94,7 @@ impl<H, S: Program<H>, E: Execution<H, S>> Asic<H, S> for AsicContext<'_, H, S, 
 
     fn set_routes(&mut self, routes: Routes) {
         assert!(
-            routes.switch() == self.switch()
-                && routes.switches() == self.hardware.routes.switches(),
+            routes.can_replace(&self.hardware.routes),
             "routes that are not those of this switch"
         );
         self.hardware.routes = routes;

@@ -53,6 +53,8 @@ pub(super) struct Graph<'a> {
     pub circuits: Circuits,
     /// switch and port at both ends of the cables that are down
     pub down: BTreeSet<(u32, u32)>,
+    /// says which network it is: a hash of what each port of each switch leads to, up or down
+    pub wiring: u64,
 }
 
 /// by switch, of the shortest paths from there to one switch: how many hops, and how many paths
@@ -206,7 +208,7 @@ impl Graph<'_> {
             let table = tables.get(&made).cloned().unwrap_or(made);
             tables.insert(table.clone());
             let salt = Random::new(self.seed, switch, SALT).next();
-            Routes::new(switch, self.multipath, salt, table)
+            Routes::new((switch, self.wiring), self.multipath, salt, table)
         });
         routes.collect()
     }

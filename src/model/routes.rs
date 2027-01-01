@@ -32,6 +32,8 @@ pub enum Multipath {
 #[derive(Clone)]
 pub struct Routes {
     number: u32,
+    /// of the network that they were made for
+    wiring: u64,
     multipath: Multipath,
     seed: Seed,
     /// one for all switches it is the same for, as for all spines of a Clos: read for each
@@ -157,9 +159,16 @@ impl Hash for Routes {
 }
 
 impl Routes {
-    pub(super) fn new(number: u32, multipath: Multipath, salt: u64, table: Arc<Table>) -> Routes {
+    /// `wiring`: `Graph::wiring`
+    pub(super) fn new(
+        (number, wiring): (u32, u64),
+        multipath: Multipath,
+        salt: u64,
+        table: Arc<Table>,
+    ) -> Routes {
         Routes {
             number,
+            wiring,
             multipath,
             seed: Seed::new(salt),
             table,
@@ -171,8 +180,18 @@ impl Routes {
         SwitchId(self.number)
     }
 
+    /// both are of one switch of one network
+    pub(super) fn can_replace(&self, other: &Routes) -> bool {
+        (self.number, self.wiring) == (other.number, other.wiring)
+    }
+
+    /// they were made for a network with this wiring
+    pub(super) fn is_for(&self, wiring: u64) -> bool {
+        self.wiring == wiring
+    }
+
     /// how many the network has
-    pub(super) fn switches(&self) -> usize {
+    fn switches(&self) -> usize {
         self.table.next_hops.len()
     }
 
@@ -303,7 +322,7 @@ mod tests {
         for to in 1..4 {
             builder.set(to, vec![(0, 1), (1, 2)]);
         }
-        let mut routes = Routes::new(0, Multipath::Ecmp, 0, Arc::new(builder.done(0)));
+        let mut routes = Routes::new((0, 0), Multipath::Ecmp, 0, Arc::new(builder.done(0)));
         let sets: [&[u32]; 5] = [&[5, 6], &[7], &[], &[8, 8, 9], &[6]];
         for change in 0..10_000 {
             let set = sets[change % 5];

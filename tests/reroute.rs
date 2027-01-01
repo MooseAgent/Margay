@@ -4,11 +4,12 @@
 mod common;
 
 use common::Both;
-use margay::kernel::{Duration, Time};
+use margay::kernel::{Duration, InputError, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Asic, Descriptor, Events, Flow, HostId, Link, LinkState, Loss, LossReason, Multipath, Network,
-    NetworkError, OpenLoop, Program, Queue, Random, Record, Routes, SwitchId, WhileDown, open_loop,
+    Asic, Descriptor, Events, Flow, HostId, Input, Link, LinkState, Loss, LossReason, Multipath,
+    Network, NetworkError, OpenLoop, Program, Queue, Random, Record, Routes, SwitchId, WhileDown,
+    open_loop,
 };
 use std::convert::Infallible;
 
@@ -340,9 +341,37 @@ fn routes_of_another_switch_or_network_are_refused() {
     let refused = network.reroute(Time::ZERO, SwitchId(1), routes[0].clone());
     assert_eq!(refused, Err(NetworkError::Routes(SwitchId(1))));
     (network.reroute(Time::ZERO, SwitchId(0), routes[0].clone())).unwrap();
-    network.switch(LATENCY);
+    // with as many switches and one more host it is another network, before the run and in it
+    (network.host(
+        SwitchId(0),
+        LINK,
+        (&ROOMY, &ROOMY),
+        OpenLoop::new(SPRAY),
+        (),
+    ))
+    .unwrap();
     let refused = network.build().map(|_| ());
     assert_eq!(refused, Err(NetworkError::Routes(SwitchId(0))));
+    let (mut network, _) = clos(());
+    let (mut wider, _) = clos(());
+    (wider.host(
+        SwitchId(0),
+        LINK,
+        (&ROOMY, &ROOMY),
+        OpenLoop::new(SPRAY),
+        (),
+    ))
+    .unwrap();
+    let own = network.routes(&LinkState::default()).unwrap();
+    let other = wider.routes(&LinkState::default()).unwrap();
+    network.dynamic_routing();
+    let (inputs, nodes) = network.build().unwrap();
+    let mut run = Both::new(inputs);
+    let node = nodes.switches[0];
+    let mut give = |routes: &Routes| run.event(us(1), node, Input::Reroute(routes.clone()));
+    assert_eq!(give(&other[0]), Err(InputError::Refused(node)));
+    assert_eq!(give(&own[1]), Err(InputError::Refused(node)));
+    assert_eq!(give(&own[0]), Ok(()));
     let (network, _) = clos(());
     let nowhere = LinkState::default().cable_down((SwitchId(0), 9));
     assert_eq!(

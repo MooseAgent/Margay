@@ -12,7 +12,7 @@ Items are in order of work, without dates.
 
 Much can change after 0.1.0 without breaking a study: a rule can be relaxed, an error can take the place of a panic, and a field, a method with a default or a faster executor can be added. What cannot change is what margay accepts and [what that means](design.md#what-a-run-means). So only that has to be right before, and the rest can wait.
 
-1. Every input that has no meaning is refused. Flows, queues, connection matrices and the commands of circuit switches are done. Still to go through, field by field: the configuration of each transport and switch program, the readers of topologies and of GOAL, and routes that were computed for another network, which a switch takes if that has as many switches.
+1. Every input that has no meaning is refused. Flows, queues, routes, the commands of circuit switches and the files that margay reads are done. Still to go through, field by field: the configuration of each transport, congestion control and switch program.
 2. Someone who has not worked on margay reads every public name, and writes a small study of their own against the interfaces. What they stumble over is changed.
 3. No path is slower than in 0.0.18. Each version is compared with the one before, and steps too small to see there add up: plain forwarding takes 1.6% more instructions than in 0.0.18, and Ultra Ethernet 2.3%.
 

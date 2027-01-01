@@ -116,9 +116,7 @@ impl<H, S: Program<H>> Switch<H, S> {
     /// the routes are its own. and it is no switch of two parts, where a packet that has come in
     /// from an uplink cannot leave by another
     pub(super) fn can_reroute(&self, routes: &Routes) -> bool {
-        let own = &self.data_plane.hardware.routes;
-        let is_own = own.switch() == routes.switch() && own.switches() == routes.switches();
-        is_own && self.parts[0].others.is_none()
+        routes.can_replace(&self.data_plane.hardware.routes) && self.parts[0].others.is_none()
     }
 
     pub fn ports(&self) -> &[Port<S::Shim>] {

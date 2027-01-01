@@ -133,9 +133,15 @@ impl<T: Transport> Transport for Clocked<T> {
     const FLOW_CLASSES: bool = T::FLOW_CLASSES;
     const FLOW_PORTS: bool = T::FLOW_PORTS;
     const USES_ALL_PORTS: bool = T::USES_ALL_PORTS;
+    const BEGINS: bool = T::BEGINS;
 
     fn share(&mut self, other: &Self) {
         self.runs.share(&other.runs);
+    }
+
+    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
+        let (transport, mut nic) = self.parts(nic);
+        transport.begin(&mut nic);
     }
 
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {

@@ -31,16 +31,16 @@ In Figure 16 of the paper, 64 hosts with 4 ports of 100 Gb/s run a ring all-redu
 
 | Message size | No loss, paper | margay | 0.1% loss, paper | margay | 1% loss, paper | margay |
 | --- | --- | --- | --- | --- | --- | --- |
-| 4 MB | 43 | 34 | 12 | 16 | 6 | 6 |
-| 16 MB | 104 | 106 | 31 | 34 | 17 | 14 |
-| 64 MB | 183 | 228 | 81 | 71 | 45 | 40 |
-| 256 MB | 272 | 325 | 131 | 156 | 75 | 77 |
-| 1 GB | 378 | 365 | 220 | 281 | 106 | 110 |
-| 4 GB | 381 | 377 | 339 | 349 | 146 | 158 |
+| 4 MB | 43 | 34 | 12 | 15 | 6 | 6 |
+| 16 MB | 104 | 106 | 31 | 36 | 17 | 14 |
+| 64 MB | 183 | 228 | 81 | 69 | 45 | 40 |
+| 256 MB | 272 | 325 | 131 | 156 | 75 | 80 |
+| 1 GB | 378 | 365 | 220 | 280 | 106 | 104 |
+| 4 GB | 381 | 377 | 339 | 349 | 146 | 159 |
 
-The paper leaves 3 timers open: the RTO, the reordering window and the probe interval of retired paths. We fitted them to the points with loss up to 1 GB, which gives 144 µs, 72 µs and 1.73 ms. One set of values explains both loss rates within 32%. The 4 GB row was not part of the fit, so it is a prediction: 1%, 3% and 8% off. The fit does not pin down the reordering window: any value from 22 to 144 µs gives a typical error of 16% to 20% up to 256 MB.
+The paper leaves 3 timers open: the RTO, the reordering window and the probe interval of retired paths. We fitted them to the points with loss up to 1 GB, which gives 144 µs, 72 µs and 1.73 ms. One set of values explains both loss rates within 28%. The 4 GB row was not part of the fit, so it is a prediction: 1%, 3% and 9% off. The fit does not pin down the reordering window: any value from 22 to 144 µs gives a typical error of 16% to 19% up to 256 MB.
 
-At 1% loss the throughput is limited by the rule that a path carries data only until its first loss. Paths then retire about as fast as probes bring them back. During the 1 GB run the median host has about 222 of its 256 paths retired, against about 40 at 0.1% loss. Probing 4 times as often raises the throughput of this run to 241 Gb/s.
+At 1% loss the throughput is limited by the rule that a path carries data only until its first loss. Paths then retire about as fast as probes bring them back. During the 1 GB run the median host has about 225 of its 256 paths retired, against about 41 at 0.1% loss. Probing 4 times as often raises the throughput of this run to 240 Gb/s.
 
 The paper does not describe the software that runs its ring. margay's ring waits for the ACK of each chunk before it sends the next one (`window=1`). NCCL sends data on as soon as it has arrived. A connection has 8 buffers, and a chunk of an all-reduce [takes 4 of them](https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/coll_sizes.h#L17), so 2 chunks can be on their way. With `window=2` and the same timers margay is within 2% of the paper at 1 GB and 4 GB without loss, and 28% to 52% above it for shorter messages, where the time that a GPU takes to reduce a chunk would count. margay leaves that at 0. With loss it is between 1% below and 67% above the paper.
 
@@ -94,8 +94,8 @@ In the all-to-all every host sends to all others at once. The table shows throug
 | RoCEv2, 0.1% | 12 | 4.6 | 66 | 63 | 239 | 288 |
 | RoCEv2, 1% | 1.9 | 3.1 | 13 | 34 | 44 | 202 |
 | MRC, none | 225 | 182 | 387 | 341 | 362 | 377 |
-| MRC, 0.1% | 83 | 121 | 245 | 334 | 300 | 374 |
-| MRC, 1% | 57 | 70 | 176 | 300 | 213 | 366 |
+| MRC, 0.1% | 83 | 121 | 245 | 334 | 300 | 375 |
+| MRC, 1% | 57 | 70 | 176 | 300 | 213 | 367 |
 
 With loss MRC is far ahead for short messages, and at 0.1% both lose little for long ones, as in the paper. At 1% margay is up to 4.6x too fast for RoCEv2 and 1.7x for MRC. This is not traced.
 

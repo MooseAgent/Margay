@@ -11,8 +11,8 @@ $ ue_1_1 4 incast.cm cc=rccc >rccc && tail -n 2 rccc
 uet::Flow uet_9_0 finished at 258.178 retransmissions 48 trimmed 48 missed 0 timeouts 0
 flows 15 trimmed 607 dropped 0 marked 377 events 22563
 $ ue_1_1 4 incast.cm trim=0 reordering=18 spraying=reps >reps && tail -n 2 reps
-uet::Flow uet_9_0 finished at 302.282 retransmissions 12 trimmed 0 missed 12 timeouts 0
-flows 15 trimmed 0 dropped 170 marked 712 events 11470
+uet::Flow uet_12_0 finished at 275.393 retransmissions 13 trimmed 0 missed 13 timeouts 0
+flows 15 trimmed 0 dropped 170 marked 760 events 11403
 $ ue_1_1 4 all-to-all peers=2 >all-to-all && tail -n 1 all-to-all
 flows 240 trimmed 460 dropped 0 marked 13857 events 541323
 $ ue_1_1_core
@@ -39,9 +39,9 @@ $ mrc_2026 ports >ports && tail -n 6 ports
 2.5 ms   763.2  762.5  EVs retired 0
 2.6 ms   763.2  763.8  EVs retired 0
 $ mrc_2026 ring megabytes=4 permille=10
-4 MB, 10 in 1,000 lost: 5.9 Gb/s, 11.155 ms, 829737 events
+4 MB, 10 in 1,000 lost: 5.9 Gb/s, 11.260 ms, 832643 events
 $ mrc_2026 ring megabytes=4 permille=10 window=2
-4 MB, 10 in 1,000 lost: 7.4 Gb/s, 8.978 ms, 821318 events
+4 MB, 10 in 1,000 lost: 7.5 Gb/s, 8.837 ms, 823132 events
 $ mrc_2026_roce 1 2
 balance, 1 queue pairs, PFC alone:
   194 389 389 194 194 194 389 389
@@ -61,7 +61,7 @@ victim, 8 queue pairs, DCQCN:
   45 49 47 64 42 59 60 68
 $ for t in roce mrc; do mrc_2026_collectives ring mb=4 transport=$t permille=1; done
 4 MB, 1 in 1,000 lost: 1.1 Gb/s, 57.455 ms
-4 MB, 1 in 1,000 lost: 15.6 Gb/s, 4.226 ms
+4 MB, 1 in 1,000 lost: 15.0 Gb/s, 4.417 ms
 $ mrc_2026_collectives all-to-all mb=16 qps=16
 16 MB, 0 in 1,000 lost: 365.3 Gb/s, 0.362 ms
 $ ndp_2017 4 incast.cm gbps=10 queue=8 window=30 >ndp && tail -n 2 ndp
@@ -157,13 +157,18 @@ $ for lb in ecmp letflow conga drill flowbender; do conga_2014 flows.txt lb=$lb 
 200 374897072
 200 406650809
 200 383399708
-$ for fault in drops hole; do for lb in ecmp letflow conga; do conga_2014 flows.txt lb=$lb fault=$fault >$lb; awk '{ sum += $6; ended += $6 > 0 } END { print ended, sum }' $lb; done; done
+$ for fault in drops hole; do for lb in ecmp letflow conga hermes; do conga_2014 flows.txt lb=$lb fault=$fault >$lb; awk '{ sum += $6; ended += $6 > 0 } END { print ended, sum }' $lb; done; done
 200 421833189
 200 420163746
 200 440502159
+200 404255762
 173 318246055
 200 618313448
 129 166835157
+200 505362181
+$ for lb in letflow hermes; do conga_2014 load=50 ms=10 lb=$lb slow=20 fault=half gap=150 rto=10; done
+mean FCT 4.32 ms, up to 100 kB 3.150 ms, above 10 MB NaN ms. 50 of 50 flows completed, 128 packets dropped. if the others count until the end, mean FCT 4.32 ms
+mean FCT 3.29 ms, up to 100 kB 0.980 ms, above 10 MB NaN ms. 50 of 50 flows completed, 6374 packets dropped. if the others count until the end, mean FCT 3.29 ms
 $ for buffer in dt fab cs abm-ns3 abm; do abm_2022 buffer=$buffer racks=2 load=60 queries=20 ms=30; done
 3868 packets dropped, 181 timeouts
 FCT slowdown       flows  median    mean     99%

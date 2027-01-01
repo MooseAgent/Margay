@@ -1,4 +1,4 @@
-# experiments, on this branch alone: the figures of the paper on Hermes
+# experiments, on this branch alone. runners of one kind differ, so each has several copies
 name: try
 
 on:
@@ -13,15 +13,19 @@ defaults:
     shell: bash
 
 jobs:
-  half:
-    name: half ${{ matrix.load }} ${{ matrix.scheme }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 180
+  try:
+    name: ${{ matrix.machine }} ${{ matrix.copy }}
+    runs-on: ${{ matrix.machine }}
     strategy:
       fail-fast: false
       matrix:
-        load: [30, 50, 70]
-        scheme: [ecmp, letflow, conga, hermes]
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        copy: [1, 2, 3, 4]
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
-      - run: try/hermes.sh ${{ matrix.load }} ${{ matrix.scheme }} half 10 web-search 2000 7000
+        with:
+          fetch-depth: 0
+      # the first version may be one of main
+      - run: git fetch -q origin main
+      - run: try/seeds.sh ${{ matrix.machine }} ${{ matrix.copy }}

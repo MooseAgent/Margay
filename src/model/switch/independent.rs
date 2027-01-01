@@ -542,6 +542,9 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
         match (&delivery.message, delivery.body) {
             (Frame::Packet(packet), Some(headers)) => {
                 let mut packet = *packet;
+                if at.is_lost_on_its_way(now, &packet, headers, wire) {
+                    return;
+                }
                 let (class, bytes) = (packet.class(), packet.bytes());
                 let packet = (&mut packet, headers);
                 let admission = at.admit(now, class, packet, |_, _| u64::MAX, wire);

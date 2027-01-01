@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - run: lscpu | sed -n 's/^Model name: */@cpu /p'
+      - run: |
+          lscpu | sed -n 's/^Model name: */@cpu /p'
       - run: sudo apt-get install -y -q valgrind >/dev/null
       - run: benches/compare.py ${{ matrix.before }} HEAD layouts=6 forwarding forwarding-2048 forwarding-4-threads ultra-ethernet | sed 's/^/@/'

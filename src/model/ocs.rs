@@ -1,10 +1,11 @@
 //! an optical circuit switch: light in at a port leaves at its peer, or is lost.
 //! simplified: a packet is acted on at its last bit, so nothing behind the switch cuts through
 
+use super::loss::{Loss, LossModel, LossReason};
 use super::packet::{Control, Frame, Headers, SwitchId};
-use super::port::{LossModel, Outage, Speed, WhileDown};
+use super::port::{Speed, WhileDown};
 use super::random::Random;
-use super::{Input, Loss, Wire};
+use super::{Input, Wire};
 use crate::kernel::{
     Delivery, Duration, Effects, Handler, Inbox, OutEdge, Outbox, Slot, Time, Timers, handle,
 };
@@ -257,6 +258,10 @@ impl Ocs {
         self.circuits.counters
     }
 
+    pub(super) fn has(&self, port: u32) -> bool {
+        (port as usize) < self.circuits.ports.len()
+    }
+
     /// the same switch with `a` and `b` connected before the run: lit, and locked
     pub(super) fn connected(mut self, a: u32, b: u32) -> Ocs {
         self.circuits.connect(Time::ZERO, (a, b), None);
@@ -336,10 +341,7 @@ where
         match input {
             Input::Reconfigure { port, peer } => self.0.reconfigure(now, [(port, peer)], out),
             Input::Rotate => self.timer(now, Rotate, out),
-            Input::LinkDown {
-                port,
-                outage: Outage::CableCut { until },
-            } => self.0.fiber_cut(now, port, until, out),
+            Input::CableCut { port, until } => self.0.fiber_cut(now, port, until, out),
             _ => {}
         }
     }
@@ -532,12 +534,12 @@ impl Circuits {
                 let Frame::Packet(packet) = frame else {
                     return;
                 };
-                let (dst, src, bytes) = (packet.dst(), packet.src(), packet.bytes());
                 self.counters.no_circuit += u64::from(!corrupted);
-                out.lost(now, || match corrupted {
-                    true => Loss::Corrupted { dst, src, bytes },
-                    false => Loss::NoCircuit { dst, src, bytes },
-                });
+                let (reason, port) = match corrupted {
+                    true => (LossReason::Corrupted, to),
+                    false => (LossReason::NoCircuit, None),
+                };
+                out.lost(now, || Loss::of(&packet, reason, port));
             }
         }
     }

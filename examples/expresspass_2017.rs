@@ -32,8 +32,8 @@ use margay::model::presets::ns2_xpass_f4e38bc::{
 };
 use margay::model::workload::{self, Arrival, FlowSizeCdf};
 use margay::model::{
-    Address, Device, ExpressPass, Flow, HostId, Link, Loss, Multipath, Network, NodeMap, Queue,
-    Random, Rate, Record, SwitchId,
+    Address, Device, ExpressPass, Flow, HostId, Link, Loss, LossReason, Multipath, Network,
+    NodeMap, Queue, Random, Rate, Record, SwitchId,
 };
 use options::Options;
 use std::error::Error;
@@ -337,7 +337,11 @@ fn fat_tree(flows: &str, options: &Options) -> Result<(), Fail> {
                 let fct = done.fct.as_ps() as f64 / 1e6;
                 println!("{} {fct:.3}", started[done.flow as usize].1);
             }
-            Record::Loss(Loss::Dropped { bytes, .. }) if *bytes >= 1_000 => lost += 1,
+            Record::Loss(Loss {
+                reason: LossReason::QueueFull,
+                bytes,
+                ..
+            }) if *bytes >= 1_000 => lost += 1,
             _ => {}
         }
     }

@@ -12,9 +12,10 @@ use margay::model::tcp::{self, Algorithm};
 use margay::model::{
     Admission, Alpha, Asic, Buffer, Cbfc, CreditLimit, Descriptor, DeviceId, Events, ExpressPass,
     FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, Managed, MarkAt, Marking,
-    MessageHandler, Multipath, Ndp, Network, OpenLoop, Packet, Pfc, PortCounters, PortId, Program,
-    Queue, QueueDiscipline, Queues, Random, Rate, Record, RoundRobin, Shaper, Source, Speed,
-    SwitchId, Tcp, TrafficManager, Transport, Trimming, Uet, WhileDown, Xoff, open_loop,
+    Match, MessageHandler, Multipath, Ndp, Network, OpenLoop, Packet, PacketLoss, Pfc,
+    PortCounters, PortId, Program, Queue, QueueDiscipline, Queues, Random, Rate, Record,
+    RoundRobin, Shaper, Source, Speed, SwitchId, Tcp, TrafficManager, Transport, Trimming, Uet,
+    WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -691,6 +692,8 @@ fn dctcp_down_and_up_again() {
 const REROUTES: u32 = 9;
 const FIBERS: u32 = 10;
 const SPEEDS: u32 = 11;
+/// and for faults
+const FAULTS: u32 = 12;
 /// whether it is aligned
 const ALIGNED: u32 = 13;
 
@@ -748,20 +751,25 @@ impl Dice {
     }
 
     fn link(&mut self) -> Link {
-        let loss = match self.between(0, 14) {
-            0 => LossModel::Every(NonZeroU64::new(self.between(5, 40)).unwrap()),
-            1 => LossModel::Bernoulli(self.between(1, 1 << 28) as u32),
-            2 => LossModel::LinkLayerRetry {
-                chance: self.between(1, 1 << 28) as u32,
-                turnaround: Duration::from_ns(self.between(0, 2_000)),
-            },
-            _ => LossModel::None,
+        let (loss, retry) = match self.between(0, 14) {
+            0 => (self.every(5, 40), None),
+            1 => (LossModel::Bernoulli(self.between(1, 1 << 28) as u32), None),
+            2 => {
+                let loss = LossModel::Bernoulli(self.between(1, 1 << 28) as u32);
+                (loss, Some(Duration::from_ns(self.between(0, 2_000))))
+            }
+            _ => (LossModel::None, None),
         };
         let gbps = self.one(&[10, 25, 100, 400, 3_200]);
         Link {
             loss,
+            retry,
             ..self.cable(gbps)
         }
+    }
+
+    fn every(&mut self, least: u64, most: u64) -> LossModel {
+        LossModel::Every(NonZeroU64::new(self.between(least, most)).unwrap())
     }
 
     /// those of a port, for `classes`. bit `c` of `lossless`: class `c` is under PFC.
@@ -1100,6 +1108,38 @@ impl Dice {
                 let speed = dice.one(&speeds.collect::<Vec<_>>());
                 let _ = network.cable_speed(dice.time(60), port, speed);
             }
+        }
+        // some ports are late to notice a cut, and some lose packets that nobody misses
+        let dice = &mut stream(FAULTS);
+        if dice.is(40) {
+            network.detection_time(Duration::from_ns(dice.between(0, 5_000)));
+        }
+        let faults = dice.some(40, |dice| dice.between(1, 4));
+        for _ in 0..faults.unwrap_or(0) {
+            let switch = dice.one(&switches);
+            let port = match dice.is(50) {
+                true => PortId::from((switch, dice.between(0, 3) as u32)),
+                false => PortId::from((dice.one(&hosts), 0)),
+            };
+            let share = |dice: &mut Dice| dice.some(30, |dice| dice.between(0, 1 << 31) as u32);
+            let packets = Match {
+                src: dice.some(30, |dice| dice.one(&switches)),
+                dst: dice.some(30, |dice| dice.one(&switches)),
+                pairs: share(dice).unwrap_or(u32::MAX),
+                flows: share(dice).unwrap_or(u32::MAX),
+                ..Match::ALL
+            };
+            let model = match dice.is(50) {
+                true => dice.every(1, 5),
+                false => LossModel::Bernoulli(dice.between(0, 1 << 31) as u32),
+            };
+            let (time, until) = (dice.time(60), dice.time(90));
+            let loss = PacketLoss { packets, model };
+            // there may be no such port
+            let _ = match dice.is(70) {
+                true => network.link_loss(time, port, until, loss),
+                false => network.switch_loss(time, switch, until, loss),
+            };
         }
         network
     }

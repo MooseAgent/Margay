@@ -33,8 +33,8 @@ use margay::model::presets::pias_2015;
 use margay::model::tcp::{self, Config, Rank, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
-    Dcpim, Fastpass, Flow, HostId, LeafSpine, Link, Loss, Multipath, Network, Phost, Queue, Random,
-    Rate, Record, Transport,
+    Dcpim, Fastpass, Flow, HostId, LeafSpine, Link, Loss, LossReason, Multipath, Network, Phost,
+    Queue, Random, Rate, Record, Transport,
 };
 use options::Options;
 use std::error::Error;
@@ -200,7 +200,12 @@ where
                     fcts[flow as usize] = Some(fct);
                 }
             }
-            Record::Loss(Loss::Dropped { dst, bytes, .. }) => {
+            Record::Loss(Loss {
+                reason: LossReason::QueueFull,
+                dst,
+                bytes,
+                ..
+            }) => {
                 let last = nodes.switches[dst.switch().0 as usize];
                 let place = match run.node(node).host() {
                     Some(_) => 0,

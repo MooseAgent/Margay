@@ -7,7 +7,7 @@ use common::Both;
 use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Asic, Descriptor, Events, Flow, HostId, Link, LinkState, Loss, Multipath, Network,
+    Asic, Descriptor, Events, Flow, HostId, Link, LinkState, Loss, LossReason, Multipath, Network,
     NetworkError, OpenLoop, Program, Queue, Random, Record, Routes, SwitchId, WhileDown, open_loop,
 };
 use std::convert::Infallible;
@@ -130,7 +130,10 @@ where
     let mut trace = Vec::new();
     run.run(Time::MAX, &mut trace).unwrap();
     let lost = trace.iter().filter_map(|(time, _, record)| match record {
-        Record::Loss(Loss::Dropped { .. } | Loss::Corrupted { .. }) => Some(*time),
+        Record::Loss(Loss {
+            reason: LossReason::LinkDown | LossReason::CableCut,
+            ..
+        }) => Some(*time),
         _ => None,
     });
     let leaf = run.node(nodes.switches[0]).switch().unwrap();

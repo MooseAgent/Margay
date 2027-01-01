@@ -1,6 +1,7 @@
 //! builds a network: switches, hosts, links, and shortest-path routes.
 //! simplified: routes follow the circuits connected before the run, unless `reroute` changes them
 
+mod failures;
 mod graph;
 
 use super::app::Application;
@@ -8,6 +9,7 @@ use super::buffer::{Buffer, Shared};
 use super::cbfc::{Credits, SET};
 use super::directory::{DeviceId, Directory, HostId, OcsId, Wiring};
 use super::host::{HostNode, MessageHandler, Transport};
+use super::loss::LossModel;
 use super::ocs::{CircuitSchedule, Fiber, Ocs, RotorSchedule, Uplink};
 use super::packet::{Address, CONTROL, SwitchId};
 use super::port::{
@@ -21,6 +23,8 @@ use super::switch::{Specification, Switch};
 use super::uplinks::{Direction, uplinks};
 use super::{Device, Input};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
+pub use failures::NodeInputs;
+use failures::{Cables, Failures};
 use graph::Graph;
 pub use graph::LinkState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,9 +82,11 @@ pub struct Network<T: Transport, A: Application<S::Message> = (), S: Program<T::
     program_inputs: Vec<(Time, u32, S::Input)>,
     /// time, optical circuit switch, port, peer
     reconfigurations: Vec<(Time, u32, u32, Option<u32>)>,
-    /// time, end, port
-    outages: Vec<(Time, CableEnd, u32, Outage)>,
-    speeds: Vec<(Time, PortId, Speed)>,
+    failures: Failures,
+    /// `Network::detection_time`
+    detection_time: Duration,
+    /// `Network::dynamic_routing`
+    dynamic_routing: bool,
     /// time, switch
     reroutes: Vec<(Time, u32, Routes)>,
 }
@@ -147,6 +153,7 @@ pub struct NodeMap {
     /// by its number
     pub ocs: Vec<NodeId>,
     pub directory: Arc<Directory>,
+    cables: Cables,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,6 +208,8 @@ pub enum NetworkError {
     /// `cable_speed` at this port asks for more than the cable was made with, or is for a fiber to an
     /// optical circuit switch
     CableSpeed(PortId),
+    /// link layer retry on a link that corrupts every packet: none would get through
+    Retry,
     Input(InputError),
 }
 
@@ -295,6 +304,9 @@ impl std::fmt::Display for NetworkError {
                 f,
                 "{port:?}: a cable cannot get faster than it was made, and a fiber keeps its speed"
             ),
+            NetworkError::Retry => {
+                write!(f, "link layer retry on a link that corrupts every packet")
+            }
             NetworkError::Input(error) => error.fmt(f),
         }
     }
@@ -351,8 +363,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             starts: Vec::new(),
             program_inputs: Vec::new(),
             reconfigurations: Vec::new(),
-            outages: Vec::new(),
-            speeds: Vec::new(),
+            failures: Failures::default(),
+            detection_time: Duration::ZERO,
+            dynamic_routing: false,
             reroutes: Vec::new(),
         }
     }
@@ -642,33 +655,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         Ok(side)
     }
 
-    /// at `time` the cable at `port` is cut. a packet that is leaving either end is lost, and so is
-    /// what waits there. the cable is whole again at `until`, or once every other cut of it has
-    /// ended too
-    pub fn cable_down(
-        &mut self,
-        time: Time,
-        port: impl Into<PortId>,
-        until: Time,
-    ) -> Result<(), NetworkError> {
-        let port = port.into();
-        for (end, port) in [self.locate(port)?, self.far_end(port)] {
-            (self.outages).push((time, end, port, Outage::CableCut { until }));
-        }
-        Ok(())
-    }
-
-    /// every cable at `switch` is cut, as by a switch that fails. other switches find no
-    /// way around unless `reroute` shows them one
-    pub fn switch_down(
-        &mut self,
-        time: Time,
-        switch: SwitchId,
-        until: Time,
-    ) -> Result<(), NetworkError> {
-        (0..self.ports(switch)?).try_for_each(|port| self.cable_down(time, (switch, port), until))
-    }
-
     /// the other end of the cable at `port`, which there is, and its port there
     fn far_end(&self, port: PortId) -> (CableEnd, u32) {
         let (near, port) = match port {
@@ -693,39 +679,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             CableEnd::Ocs(_, port) => Some(port as usize),
         };
         (far, at.expect("a cable has two ends") as u32)
-    }
-
-    /// from `time` on the cable at `port` goes on at `speed` in both directions, as with fewer lanes. a
-    /// packet that is leaving goes on as it began. it cannot be faster than it was made, and a
-    /// fiber to an optical circuit switch keeps its speed
-    pub fn cable_speed(
-        &mut self,
-        time: Time,
-        port: impl Into<PortId>,
-        speed: Speed,
-    ) -> Result<(), NetworkError> {
-        let port = port.into();
-        self.locate(port)?;
-        if let (CableEnd::Ocs(..), _) = self.far_end(port) {
-            return Err(NetworkError::CableSpeed(port));
-        }
-        self.speeds.push((time, port, speed));
-        Ok(())
-    }
-
-    /// at `time` the link is down for what `port` sends, until `until`, or up if that is not
-    /// after `time`. takes the place of what this said before, and leaves a cable cut that is
-    pub fn link_down(
-        &mut self,
-        time: Time,
-        port: impl Into<PortId>,
-        until: Time,
-        packets: WhileDown,
-    ) -> Result<(), NetworkError> {
-        let (end, port) = self.locate(port.into())?;
-        let outage = Outage::Disabled { until, packets };
-        self.outages.push((time, end, port, outage));
-        Ok(())
     }
 
     fn locate(&self, port: PortId) -> Result<(CableEnd, u32), NetworkError> {
@@ -997,6 +950,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
     }
 
+    fn check_retries(&self) -> Result<(), NetworkError> {
+        let mut links = self.cables.iter().flat_map(|cable| &cable.links);
+        match links.any(|link| link.retry.is_some() && link.loss == LossModel::ALL) {
+            true => Err(NetworkError::Retry),
+            false => Ok(()),
+        }
+    }
+
     fn graph(&self) -> Graph<'_> {
         let peers = |optical: &OcsConfig| optical.ports.iter().map(|port| port.peer).collect();
         Graph {
@@ -1060,6 +1021,12 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
         let builders = graph.builders(self.destinations(), |_, _| ());
         Ok(graph.finish(builders, &mut BTreeSet::new()))
+    }
+
+    /// routes will change in the run by an `Input::Reroute` that it is given as it goes on. a
+    /// switch refuses that otherwise, as it may be run in two parts
+    pub fn dynamic_routing(&mut self) {
+        self.dynamic_routing = true;
     }
 
     /// `switch` forwards by `routes` from `time` on, which are its own of `Network::routes`. what
@@ -1327,6 +1294,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.check_lossless()?;
         self.check_circuits()?;
         self.check_pfabric()?;
+        self.check_retries()?;
         let planes = self.planes();
         if !T::USES_ALL_PORTS {
             self.check_ports(&planes)?;
@@ -1476,25 +1444,12 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             }
         }
 
-        let mut speeds = Vec::new();
-        for (time, at, speed) in &self.speeds {
-            let ends = [self.locate(*at)?, self.far_end(*at)];
-            let is_no_faster = |(end, port): (CableEnd, u32)| {
-                let made = unit(end).map(|unit| ports[unit][port as usize].speed());
-                made.is_some_and(|made| made.time(8) <= speed.time(8))
-            };
-            if !ends.into_iter().all(is_no_faster) {
-                return Err(NetworkError::CableSpeed(*at));
-            }
-            speeds.push((*time, ends, *speed));
-        }
-
         let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
         // ports that share nothing, and links that nothing but packets cross
         let is_plain =
             Switch::<T::Header, S>::IS_DIVISIBLE && self.buffer.is_none() && self.ocs.is_empty();
         // nor do packets go back up from a switch that has other routes
-        let is_plain = is_plain && self.reroutes.is_empty();
+        let is_plain = is_plain && self.reroutes.is_empty() && !self.dynamic_routing;
         let up = match is_plain {
             true => {
                 let ways = edges.as_chunks::<2>().0.iter();
@@ -1522,6 +1477,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             }
         }
 
+        let cables = self.wired(node);
         let mut inputs = Inputs::new();
         inputs.seed(Random::new(self.seed, 0, TIES).next());
         let mut switches = Vec::new();
@@ -1607,14 +1563,14 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 Input::Reconfigure { port, peer: to },
             )?;
         }
-        for (time, end, port, outage) in self.outages {
-            inputs.event(time, node(end), Input::LinkDown { port, outage })?;
-        }
-        for (time, ends, speed) in speeds {
-            for (end, port) in ends {
-                inputs.event(time, node(end), Input::LinkSpeed { port, speed })?;
-            }
-        }
+        let nodes = NodeMap {
+            switches,
+            hosts,
+            ocs,
+            directory,
+            cables,
+        };
+        self.failures.begin(&nodes, &mut inputs)?;
         for (time, switch, routes) in self.reroutes {
             inputs.event(time, NodeId(switch), Input::Reroute(routes))?;
         }
@@ -1623,14 +1579,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
         // after the links: a host that starts as its link goes down finds it down
         for (time, host, start) in self.starts {
-            inputs.event(time, hosts[host], Input::App(start))?;
+            inputs.event(time, nodes.hosts[host], Input::App(start))?;
         }
-        let nodes = NodeMap {
-            switches,
-            hosts,
-            ocs,
-            directory,
-        };
         Ok((inputs, nodes))
     }
 }

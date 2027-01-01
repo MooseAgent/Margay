@@ -18,8 +18,8 @@ use margay::model::program::Events;
 use margay::model::program::scheduled::RoutingSchedule;
 use margay::model::rotor_lb::{self, Direct, RotorLb};
 use margay::model::{
-    Asic, Descriptor, Flow, HostId, Link, Loss, Ndp, Network, Program, Queue, Random, Record,
-    RotorSchedule, SwitchId, Transport, ndp,
+    Asic, Descriptor, Flow, HostId, Link, Loss, LossReason, Ndp, Network, Program, Queue, Random,
+    Record, RotorSchedule, SwitchId, Transport, ndp,
 };
 use options::Options;
 use std::convert::Infallible;
@@ -374,7 +374,10 @@ where
                 println!("FCT {from} {to} {size} {fct:.6} {at:.6}");
                 done += 1;
             }
-            Record::Loss(Loss::Trimmed { .. }) => {}
+            Record::Loss(Loss {
+                reason: LossReason::Trimmed,
+                ..
+            }) => {}
             Record::Loss(_) => lost += 1,
             _ => {}
         }

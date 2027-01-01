@@ -7,7 +7,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::open_loop::Header;
 use margay::model::program::ucmp::{Config, Paths, Step, Ucmp};
 use margay::model::{
-    Clock, Clocked, Flow, HostId, Link, Loss, Network, OpenLoop, Queue, Random, Record,
+    Clock, Clocked, Flow, HostId, Link, Loss, LossReason, Network, OpenLoop, Queue, Random, Record,
     RotorSchedule, Speed, SwitchId, open_loop,
 };
 use std::collections::BTreeSet;
@@ -338,7 +338,10 @@ fn random_flows_arrive_or_find_no_room() {
         for (.., record) in &trace {
             match record {
                 Record::Transport(done) => arrived += done.size.div_ceil(936),
-                Record::Loss(Loss::Dropped { .. }) => dropped += 1,
+                Record::Loss(Loss {
+                    reason: LossReason::QueueFull | LossReason::Program,
+                    ..
+                }) => dropped += 1,
                 other => panic!("{other:?}"),
             }
         }

@@ -138,8 +138,8 @@ pub(super) struct Credits {
     waiting: PortSet,
     /// when the next CC_Update leaves
     cc_update: Time,
-    /// a link of the node can corrupt a packet
-    loses: bool,
+    /// until then a link of the node may lose a packet
+    lossy_until: Time,
     /// the packet being handled, while nothing has queued it
     arriving: Option<Held>,
 }
@@ -165,12 +165,12 @@ impl Costs {
     }
 }
 
-/// packets and bytes that a port has sent, and packets that its link corrupted, before it may send
+/// packets and bytes that a port has sent, and packets that got lost on its link, before it may send
 /// one more
 pub(super) struct Before {
     packets: u64,
     bytes: u64,
-    corrupted: u64,
+    lost: u64,
     /// how long its wire has been free, in ps
     idle: u64,
 }
@@ -200,7 +200,10 @@ impl Credits {
             releases: ports.iter().map(|_| Releases::default()).collect(),
             waiting: PortSet::new(ports.len()),
             cc_update: Time::MAX,
-            loses: ports.iter().any(Port::loses_packets),
+            lossy_until: match ports.iter().any(Port::loses_packets) {
+                true => Time::MAX,
+                false => Time::ZERO,
+            },
             arriving: None,
         }
     }
@@ -245,11 +248,16 @@ impl Credits {
         self.cc_update
     }
 
-    /// a CC_Update may leave by `until`. it says what has left by then, so it has its place in the
+    /// a CC_Update may leave from `since` to `until`. it says what has left by then, so it has its place in the
     /// order of a node
     #[inline(always)]
-    pub(super) fn may_synchronize(&self, until: Time) -> bool {
-        self.loses || self.cc_update <= until
+    pub(super) fn may_synchronize(&self, since: Time, until: Time) -> bool {
+        since < self.lossy_until || self.cc_update <= until
+    }
+
+    /// until `until` a link of the node loses packets
+    pub(super) fn may_lose(&mut self, until: Time) {
+        self.lossy_until = self.lossy_until.max(until);
     }
 
     /// those that are due leave
@@ -303,7 +311,7 @@ impl Credits {
         Before {
             packets,
             bytes,
-            corrupted: port.corrupted_for_good(),
+            lost: port.lost_on_link(),
             idle,
         }
     }
@@ -344,7 +352,7 @@ impl Credits {
         let PortCounters { packets, bytes, .. } = port.counters();
         let link = &mut self.links[at as usize];
         // the new packet, or the one before if the cable is cut
-        if port.corrupted_for_good() > before.corrupted && self.costs.cbfc.is_lossless(class) {
+        if port.lost_on_link() > before.lost && self.costs.cbfc.is_lossless(class) {
             link.resynchronize(now, &self.costs.cbfc);
             self.cc_update = self.cc_update.min(link.cc_update);
         }

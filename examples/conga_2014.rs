@@ -1,11 +1,13 @@
 //! load balancing in a leaf-spine fabric under DCTCP: ECMP, LetFlow (Vanini et al.,
 //! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014), DRILL (Ghorbani et al., SIGCOMM 2017)
 //! and FlowBender (Kabbani et al., CoNEXT 2014), as ns3-load-balance has them:
-//!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
+//!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [fault=drops] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
 //! FLOWS has a line `FLOW from to bytes start` per flow, the start in nanoseconds, and
 //! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga,
-//! drill, or flowbender, `gap` the pause between flowlets in microseconds. runs until `until`
-//! milliseconds and prints each flow again with its flow completion time (FCT) in
+//! drill, or flowbender, `gap` the pause between flowlets in microseconds. `fault` is one of the
+//! first spine that no device notices, as in Hermes (Zhang et al., SIGCOMM 2017): with drops 2%
+//! of all packets are lost there, with hole all those from hosts of the first leaf. runs until
+//! `until` milliseconds and prints each flow again with its flow completion time (FCT) in
 //! nanoseconds, from its first byte at the sender to its last at the receiver, or 0
 
 mod options;
@@ -19,7 +21,8 @@ use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
 use margay::model::tcp::{self, Header, Repathing, Tcp};
 use margay::model::{
-    Application, Flow, Host, Link, Network, ReceivedFlow, Record, Speed, SwitchId,
+    Application, Flow, Host, Link, LossModel, Match, Network, PacketLoss, ReceivedFlow, Record,
+    Speed, SwitchId,
 };
 use options::Options;
 use std::collections::BTreeSet;
@@ -61,6 +64,14 @@ struct Scenario {
     /// from, to, bytes and start
     flows: Vec<[u64; 4]>,
     repathing: Option<Repathing>,
+    fault: Option<Fault>,
+}
+
+/// of the first spine
+#[derive(Clone, Copy)]
+enum Fault {
+    Drops,
+    Hole,
 }
 
 fn link(speed: Speed) -> Link {
@@ -93,6 +104,17 @@ impl Scenario {
                 let queues = (&preset::QUEUES[..], &preset::QUEUES[..]);
                 hosts.push(network.host(*at, link(SPEED), queues, tcp, Receive)?);
             }
+        }
+        if let Some(fault) = self.fault {
+            let src = Some(leaves[0]);
+            let loss = match fault {
+                Fault::Drops => LossModel::random(0.02).into(),
+                Fault::Hole => PacketLoss {
+                    packets: Match { src, ..Match::ALL },
+                    model: LossModel::ALL,
+                },
+            };
+            network.switch_loss(Time::ZERO, spines[0], Time::MAX, loss)?;
         }
         for (id, [from, to, size, start]) in (0..).zip(&self.flows) {
             let (dst, size) = (hosts[*to as usize], *size);
@@ -129,12 +151,12 @@ fn main() -> Result<(), Fail> {
     let args: Vec<String> = std::env::args().collect();
     let [_, file, rest @ ..] = &args[..] else {
         return Err(
-            "usage: conga_2014 <flows> [lb=conga] [leaves=4] [spines=4] [hosts=8] [gap=500] \
-             [until=400] [seed=1] [threads=1]"
+            "usage: conga_2014 <flows> [lb=conga] [fault=drops] [leaves=4] [spines=4] [hosts=8] \
+             [gap=500] [until=400] [seed=1] [threads=1]"
                 .into(),
         );
     };
-    let options = Options::new(rest, "lb leaves spines hosts gap until seed threads")?;
+    let options = Options::new(rest, "lb fault leaves spines hosts gap until seed threads")?;
     let (mut slow, mut flows) = (BTreeSet::new(), Vec::new());
     for line in std::fs::read_to_string(file)?.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -160,6 +182,12 @@ fn main() -> Result<(), Fail> {
         slow,
         flows,
         repathing: (options.word("lb") == Some("flowbender")).then_some(FLOWBENDER),
+        fault: match options.word("fault") {
+            None => None,
+            Some("drops") => Some(Fault::Drops),
+            Some("hole") => Some(Fault::Hole),
+            Some(other) => return Err(format!("fault={other}: drops or hole").into()),
+        },
     };
     let flowlets = FlowletTable::new(
         Duration::from_us(options.number("gap", 500)?),

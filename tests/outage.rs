@@ -7,8 +7,9 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, Network,
-    NetworkError, OpenLoop, Pfc, PortId, Queue, Random, Record, Speed, SwitchId, Xoff, open_loop,
+    Alpha, Buffer, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, LossReason,
+    Network, NetworkError, OpenLoop, Pfc, PortCounters, PortId, Queue, Random, Record, Speed,
+    SwitchId, Xoff, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -125,10 +126,18 @@ fn a_packet_needs_its_cables_whole() {
         let mut run = Both::with_checksum(network.build().unwrap().0);
         let mut trace = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
-        let gone = |record: &_| matches!(record, Record::Loss(Loss::Corrupted { .. }));
+        let gone = |record: &_| {
+            matches!(
+                record,
+                Record::Loss(Loss {
+                    reason: LossReason::CableCut,
+                    ..
+                })
+            )
+        };
         let gone = trace.iter().filter(|(_, _, record)| gone(record)).count();
         let ports = run.nodes().flat_map(Device::ports);
-        let counted: u64 = ports.map(|port| port.counters().corrupted).sum();
+        let counted: u64 = ports.map(|port| port.counters().lost).sum();
         assert_eq!(gone as u64, counted, "seed {seed}: {cuts:?}");
         hit += gone;
         let mut arrived = BTreeSet::new();
@@ -153,10 +162,8 @@ fn a_retry_needs_its_cable_whole() {
         let switch = network.switch(LATENCY);
         let hosts = [(); 2].map(|()| host(&mut network, switch));
         let port = (hosts[0], 0);
-        network.link_from(port).unwrap().loss = LossModel::LinkLayerRetry {
-            chance: 1 << 31,
-            turnaround,
-        };
+        let link = network.link_from(port).unwrap();
+        (link.loss, link.retry) = (LossModel::Bernoulli(1 << 31), Some(turnaround));
         let flow = Flow::new(hosts[1], 0, PAYLOAD);
         network.start(Time::ZERO, hosts[0], flow).unwrap();
         if let Some((from, until)) = cut {
@@ -171,11 +178,15 @@ fn a_retry_needs_its_cable_whole() {
             Record::Transport(done) => Some(done.fct),
             _ => None,
         });
-        (fct, sender.port(0).counters().corrupted)
+        let PortCounters {
+            corrupted, lost, ..
+        } = sender.port(0).counters();
+        (fct, corrupted, lost)
     };
     let mut most = 0;
     for seed in 0..60 {
-        let (whole, tries) = run(seed, None);
+        let (whole, tries, lost) = run(seed, None);
+        assert_eq!(lost, 0);
         let first = ((WIRE + turnaround) * tries).as_ps();
         let last = first + WIRE.as_ps();
         let alone = LATENCY + (CABLE + WIRE) * 2;
@@ -187,7 +198,7 @@ fn a_retry_needs_its_cable_whole() {
                 let is_lost = from < until && *from < last && first < *until;
                 let fct = whole.filter(|_| !is_lost);
                 let ran = run(seed, Some((*from, *until)));
-                assert_eq!(ran, (fct, tries + u64::from(is_lost)), "{from} {until}");
+                assert_eq!(ran, (fct, tries, is_lost.into()), "{from} {until}");
             }
         }
         most = most.max(tries);
@@ -208,14 +219,11 @@ fn a_lossless_class_goes_on_after_a_cut() {
         xon_offset: xoff,
     };
     let cbfc = Some(ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000)));
-    let retry = LossModel::LinkLayerRetry {
-        chance: 1,
-        turnaround: CABLE * 3,
-    };
+    let retry = (LossModel::Bernoulli(1), Some(CABLE * 3));
     let mut hit = 0;
-    for (pfc, cbfc, loss) in [
-        (Some(pfc), None, LossModel::None),
-        (None, cbfc, LossModel::None),
+    for (pfc, cbfc, (loss, retry)) in [
+        (Some(pfc), None, (LossModel::None, None)),
+        (None, cbfc, (LossModel::None, None)),
         (None, cbfc, retry),
     ] {
         for moment in 0..40 {
@@ -228,7 +236,8 @@ fn a_lossless_class_goes_on_after_a_cut() {
             });
             let switch = network.switch(LATENCY);
             let hosts = [(); 3].map(|()| host(&mut network, switch));
-            network.link_from((hosts[1], 0)).unwrap().loss = loss;
+            let link = network.link_from((hosts[1], 0)).unwrap();
+            (link.loss, link.retry) = (loss, retry);
             let mut start = |at, from: usize, id, packets| {
                 let flow = Flow::new(hosts[0], id, packets * PAYLOAD);
                 network.start(at, hosts[from], flow).unwrap();
@@ -256,10 +265,18 @@ fn a_lossless_class_goes_on_after_a_cut() {
             assert_eq!(device.port(0).queue_length(), 0);
             let sender = run.node(nodes.hosts[1]).host().unwrap();
             assert_eq!(sender.credits_used(0, 1).unwrap_or(0), 0);
-            hit += sender.port(0).counters().corrupted;
-            let gone = |record: &_| matches!(record, Record::Loss(Loss::Corrupted { .. }));
+            hit += sender.port(0).counters().lost;
+            let gone = |record: &_| {
+                matches!(
+                    record,
+                    Record::Loss(Loss {
+                        reason: LossReason::CableCut,
+                        ..
+                    })
+                )
+            };
             let gone = trace.iter().filter(|(_, _, record)| gone(record)).count();
-            assert_eq!(gone as u64, sender.port(0).counters().corrupted);
+            assert_eq!(gone as u64, sender.port(0).counters().lost);
         }
     }
     assert!((40..80).contains(&hit), "{hit}");
@@ -383,14 +400,10 @@ fn a_packet_goes_on_as_it_began_when_its_cable_is_cut() {
                 let [(.., record)] = &trace[..] else {
                     panic!("{trace:?}");
                 };
-                let corrupted = run.node(nodes.hosts[0]).port(0).counters().corrupted;
+                let counted = run.node(nodes.hosts[0]).port(0).counters().lost;
                 let is_there = matches!(record, Record::Transport(_));
                 let case = (before, after, change, cut);
-                assert_eq!(
-                    (is_there, corrupted),
-                    (!is_lost, is_lost.into()),
-                    "{case:?}"
-                );
+                assert_eq!((is_there, counted), (!is_lost, is_lost.into()), "{case:?}");
                 lost[usize::from(is_lost)] += 1;
             }
         }
@@ -448,7 +461,7 @@ fn a_switch_in_two_parts_hears_of_a_new_speed() {
         let (inputs, _) = network.build().unwrap();
         let (mut run, mut trace) = (Both::with_checksum(inputs), Vec::new());
         run.run(Time::MAX, &mut trace).unwrap();
-        let gone = |record: &_| matches!(record, Record::Loss(Loss::Corrupted { .. }));
+        let gone = |record: &_| matches!(record, Record::Loss(loss) if loss.reason == LossReason::CableCut);
         lost += trace.iter().filter(|(_, _, record)| gone(record)).count();
     }
     assert!(lost > 100, "{lost} packets on a cable as it was cut");

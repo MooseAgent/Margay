@@ -165,7 +165,7 @@ impl<N: Node> Sequential<N> {
     /// the start, after the others of its node at that time
     pub fn event(&mut self, time: Time, node: NodeId, input: N::Input) -> Result<(), InputError> {
         let parts = own_parts(&self.first, self.parts.len(), node)?;
-        let parts = meant(parts, node, self.nodes[node.0 as usize].part(&input))?;
+        let parts = meant(parts, (node, &self.nodes[node.0 as usize]), &input)?;
         if self.events() > 0 && time <= self.now() {
             return Err(InputError::Past(time));
         }

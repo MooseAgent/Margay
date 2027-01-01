@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
-    Buffer, Flow, HostId, Link, Loss, Multipath, Network, NetworkError, OpenLoop, Queue,
-    QueueDiscipline, Random, Record, SwitchId, open_loop,
+    Buffer, Flow, HostId, Link, Loss, LossReason, Multipath, Network, NetworkError, OpenLoop,
+    Queue, QueueDiscipline, Random, Record, SwitchId, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -291,7 +291,14 @@ fn expired(mut network: Network<OpenLoop>, [src, dst]: [HostId; 2]) -> (Vec<u64>
     run.run(Time::MAX, &mut trace).unwrap();
     let ends = nodes.switches.iter().map(|switch| {
         let expired = |(_, node, record): &&(_, _, _)| {
-            node == switch && matches!(record, Record::Loss(Loss::TtlExceeded { .. }))
+            node == switch
+                && matches!(
+                    record,
+                    Record::Loss(Loss {
+                        reason: LossReason::TtlExceeded,
+                        ..
+                    })
+                )
         };
         trace.iter().filter(expired).count() as u64
     });

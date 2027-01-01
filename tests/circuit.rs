@@ -6,8 +6,8 @@ use common::Both;
 use margay::kernel::{Duration, NodeId, Time};
 use margay::model::program::scheduled::ScheduledRouting;
 use margay::model::{
-    Device, Flow, HostId, Link, Loss, LossModel, Network, NetworkError, OcsId, OpenLoop, Queue,
-    Record, RotorSchedule, Speed, SwitchId, WhileDown, open_loop,
+    Device, Flow, HostId, Link, Loss, LossModel, LossReason, Network, NetworkError, OcsId,
+    OpenLoop, Queue, Record, RotorSchedule, Speed, SwitchId, WhileDown, open_loop,
 };
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -199,7 +199,14 @@ fn a_circuit_passes_the_share_of_frames_it_is_lit_for() {
     let (packets, no_circuit) = (9_000, 1_000);
     assert_eq!(ran.counters(), (packets, no_circuit, 0));
     let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Completion>)| {
-        matches!(record, Record::Loss(Loss::NoCircuit { bytes: 1_000, .. }))
+        matches!(
+            record,
+            Record::Loss(Loss {
+                reason: LossReason::NoCircuit,
+                bytes: 1_000,
+                ..
+            })
+        )
     };
     assert_eq!(ran.trace.iter().filter(lost).count(), 1_000);
     ran.conserves();
@@ -454,7 +461,14 @@ fn a_packet_can_be_lost_on_both_fibers_of_its_circuit() {
         fabric.send(from, to, 12);
         let ran = fabric.run();
         let lost = |(.., record): &&(Time, NodeId, Record<open_loop::Completion>)| {
-            matches!(record, Record::Loss(Loss::Corrupted { bytes: 1_000, .. }))
+            matches!(
+                record,
+                Record::Loss(Loss {
+                    reason: LossReason::Corrupted,
+                    bytes: 1_000,
+                    ..
+                })
+            )
         };
         assert_eq!(ran.trace.iter().filter(lost).count(), 6);
         assert_eq!(ran.counters(), (12 - sent, 0, 6 - sent));

@@ -11,11 +11,13 @@ mod in_order;
 mod independent;
 
 use super::cuts::Cuts;
+use super::loss::{Loss, LossReason};
 use super::packet::{Fields, Frame};
 use super::port::Port;
 use super::port_set::PortSet;
 use super::program::{HeadersOf, Program};
-use super::{Input, Loss, NO_PORT, Record};
+use super::routes::Routes;
+use super::{Input, NO_PORT, Record};
 use crate::kernel::{Effects, Inbox, Outbox, Time, Timers};
 use data_plane::DataPlane;
 use due_ports::DuePorts;
@@ -71,11 +73,11 @@ const fn is_possible<T>() -> bool {
 /// why a packet goes no further, which has its TTL as it came
 #[cold]
 fn undeliverable<G>(packet: &Fields<G>) -> Loss {
-    let (dst, src) = (packet.dst(), packet.src());
-    match packet.ttl() {
-        1 => Loss::TtlExceeded { dst, src },
-        _ => Loss::Unroutable { dst },
-    }
+    let reason = match packet.ttl() {
+        1 => LossReason::TtlExceeded,
+        _ => LossReason::Unroutable,
+    };
+    Loss::of(packet, reason, None)
 }
 
 impl<H, S: Program<H>> Switch<H, S> {
@@ -109,6 +111,14 @@ impl<H, S: Program<H>> Switch<H, S> {
     pub(super) fn part(&self, port: u32) -> u32 {
         let others = self.parts[0].others.as_ref();
         u32::from(others.is_some_and(|others| others.contains(port)))
+    }
+
+    /// the routes are its own. and it is no switch of two parts, where a packet that has come in
+    /// from an uplink cannot leave by another
+    pub(super) fn can_reroute(&self, routes: &Routes) -> bool {
+        let own = &self.data_plane.hardware.routes;
+        let is_own = own.switch() == routes.switch() && own.switches() == routes.switches();
+        is_own && self.parts[0].others.is_none()
     }
 
     pub fn ports(&self) -> &[Port<S::Shim>] {

@@ -146,9 +146,15 @@ This matters where circuits change by a timetable. A ToR that is ahead sends bef
 
 ### Failures
 
-Failures are input events with a time. `Network::cable_down` cuts a cable. A packet gets through if the cable is whole from the moment its first bit leaves the port until its last bit has left. What waits at the 2 ends is lost, and so is what they are given to send before the repair. A switch passes a packet on long before its last bit leaves, so the end that receives it decides whether it was hit. It looks for a cut only until the last packet that can have been on the cable has arrived. At any other time this costs one comparison per visit. Cuts can overlap, as when a switch fails at the end of a cable that is already cut.
+Failures are input events with a time. What a failure does to packets and what a port knows of it are different inputs, so that a study can have one without the other.
 
-`Network::link_down` disables a port, by command or after loss of signal, and holds or drops its packets. The packet on the wire is not affected. PFC pauses and credits get through in both cases, because a real port repeats them until they do. Links can also drop packets at random, with or without link layer retry.
+`Input::CableCut` cuts a cable. A packet gets through if the cable is whole from the moment its first bit leaves the port until its last bit has left. A port passes a packet on long before its last bit leaves, so the end that receives it decides whether a cut hit it. It looks for a cut only until the last packet that can have been on the cable has arrived. At any other time this costs one comparison per visit. What a port puts on a cable that is cut is lost at once. Cuts can overlap, as when a switch fails at the end of a cable that is already cut.
+
+`Input::LinkDown` tells a port that its link is down. It sends nothing and holds or drops its packets, and the host or the program hears of it. The packet on the wire is not affected. `Network::cable_down` gives a port both inputs, the second one `detection_time` later.
+
+`Input::LinkLoss` and `Input::SwitchLoss` are gray failures, which nobody is told of. A link loses packets that a port has sent, and a switch loses packets before they come to the queues of a port. `Match` says which packets it can hit, by the switches of source and destination, by class, or as a share of all pairs of hosts or of all flows. A share always means the same pairs, as with a broken entry of a forwarding table. Of these `LossModel` picks some or all. A fault draws from a stream of its own, so the rest of a run draws the same numbers with it and without.
+
+PFC pauses and credits get through in all of these cases, because a real port repeats them until they do. A port with a failure goes the slower of its [ways](#switches), and is back on the fast ones once it is over.
 
 `Network::cable_speed` lets a cable go on at a lower speed, as a link does that has lost some of its lanes. A packet on the wire goes on as it began, and the next one leaves at the new speed. The lookahead of a run depends on the speed that a cable is made with, so a cable cannot become faster than that.
 

@@ -59,6 +59,11 @@ pub trait Node {
     fn part(&self, _input: &Self::Input) -> Option<u32> {
         Some(0)
     }
+
+    /// whether it can be given that. a run refuses other inputs
+    fn accepts(&self, _input: &Self::Input) -> bool {
+        true
+    }
 }
 
 pub type InboxOf<'a, N> = Inbox<'a, <N as Node>::Message, <N as Node>::Input>;

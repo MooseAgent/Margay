@@ -8,8 +8,8 @@ use margay::kernel::{Duration, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Application, Asic, Connections, Destination, Device, DeviceId, Host, HostId, Link, Loss,
-    MessageHandler, Network, OcsId, OpenLoop, Program, Queue, Record, Source, SwitchId, WhileDown,
-    open_loop,
+    LossReason, MessageHandler, Network, OcsId, OpenLoop, Program, Queue, Record, Source, SwitchId,
+    WhileDown, open_loop,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -228,7 +228,18 @@ fn a_message_waits_and_is_lost_as_any_packet() {
         )
     };
     assert_eq!(trace, [heard(first, 0), heard(second, 1)]);
-    let [(time, node, Loss::Dropped { bytes: 100, .. })] = lost[..] else {
+    let [
+        (
+            time,
+            node,
+            Loss {
+                reason: LossReason::LinkDown,
+                bytes: 100,
+                ..
+            },
+        ),
+    ] = lost[..]
+    else {
         panic!("{lost:?}");
     };
     assert_eq!((time, node), (at(10_000) + hop(100).times(2), NodeId(1)));

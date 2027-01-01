@@ -10,9 +10,9 @@ use margay::model::roce::control::FixedRate;
 use margay::model::tcp::{self, Algorithm};
 use margay::model::{
     Address, Application, Device, DeviceId, Flow, Forwarding, Homa, Host, HostId, Link, LinkState,
-    Loss, MessageHandler, Mptcp, Ndp, Network, NetworkError, NodeMap, OcsId, OpenLoop, PerPort,
-    Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Source, SwitchId, Tcp, Transport,
-    Uet, WhileDown, homa, open_loop,
+    Loss, LossReason, MessageHandler, Mptcp, Ndp, Network, NetworkError, NodeMap, OcsId, OpenLoop,
+    PerPort, Program, Queue, Random, Rate, ReceivedFlow, Record, Roce, Source, SwitchId, Tcp,
+    Transport, Uet, WhileDown, homa, open_loop,
 };
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -354,8 +354,16 @@ fn hosts_send_over_circuits() {
     let ends = trace.into_iter().filter_map(|(time, node, record)| {
         let end = match record {
             Record::App(Heard::Flow(_, id)) => End::Arrived(id),
-            Record::Loss(Loss::Unroutable { dst, .. }) => End::Astray(to(dst)),
-            Record::Loss(Loss::NoCircuit { dst, .. }) => End::Dark(to(dst)),
+            Record::Loss(Loss {
+                reason: LossReason::Unroutable,
+                dst,
+                ..
+            }) => End::Astray(to(dst)),
+            Record::Loss(Loss {
+                reason: LossReason::NoCircuit,
+                dst,
+                ..
+            }) => End::Dark(to(dst)),
             _ => return None,
         };
         Some((time, node, end))

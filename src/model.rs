@@ -17,6 +17,7 @@ mod format;
 pub mod homa;
 mod host;
 mod leaf_spine;
+mod loss;
 pub mod ndp;
 pub mod negotiator;
 mod network;
@@ -61,9 +62,10 @@ pub use format::FormatError;
 pub use homa::Homa;
 pub use host::{Flow, HostNode, MessageHandler, Nic, Transport};
 pub use leaf_spine::{LeafSpine, LeafSpineIds};
+pub use loss::{Loss, LossModel, LossReason, Match, PacketLoss};
 pub use ndp::Ndp;
 pub use negotiator::Negotiator;
-pub use network::{LinkState, Network, NetworkError, NetworkInputs, NodeMap, PortId};
+pub use network::{LinkState, Network, NetworkError, NetworkInputs, NodeInputs, NodeMap, PortId};
 pub use ocs::{Ocs, OcsCounters, RotorSchedule};
 pub use open_loop::OpenLoop;
 pub use operations::{OperationGraph, OperationId};
@@ -71,8 +73,8 @@ pub use packet::{Address, Connections, Descriptor, Ecn, Fields, Headers, Packet,
 pub use per_port::PerPort;
 pub use phost::Phost;
 pub use port::{
-    Admission, Link, LossModel, MarkAt, Marking, Outage, Port, PortCounters, PortView, Queue,
-    QueueDiscipline, RoundRobin, Speed, Trimming, WhileDown, cable,
+    Admission, Link, MarkAt, Marking, Outage, Port, PortCounters, PortView, Queue, QueueDiscipline,
+    RoundRobin, Speed, Trimming, WhileDown, cable,
 };
 pub use program::{
     Asic, Events, Forwarding, Hop, Managed, Program, Queues, Signal, TrafficManager,
@@ -111,55 +113,26 @@ pub enum Input<A, S = Infallible> {
     Reconfigure { port: u32, peer: Option<u32> },
     /// to an optical circuit switch: go on to the next matching now, and after every slot
     Rotate,
-    /// the link at `port`. an optical circuit switch sees `Outage::CableCut` alone
+    /// the cable at `port` is cut until `until`, and what is on it or goes on it is lost. each of
+    /// its ends gets this, and `LinkDown` once it notices
+    CableCut { port: u32, until: Time },
+    /// until `until` the link loses packets that `port` sends, and nobody is told
+    LinkLoss {
+        port: u32,
+        until: Time,
+        loss: PacketLoss,
+    },
+    /// until `until` a switch loses packets on their way to the queues of `port`, and nobody is
+    /// told
+    SwitchLoss {
+        port: u32,
+        until: Time,
+        loss: PacketLoss,
+    },
+    /// the link is down for `port` of a switch or a host
     LinkDown { port: u32, outage: Outage },
     /// the cable at `port` goes on at `speed`, both ways
     LinkSpeed { port: u32, speed: Speed },
-}
-
-/// a packet that did not get through whole
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[non_exhaustive]
-pub enum Loss {
-    /// queue full
-    #[non_exhaustive]
-    Dropped {
-        dst: Address,
-        src: Address,
-        bytes: u32,
-    },
-    /// queue full: forwarded without its payload
-    #[non_exhaustive]
-    Trimmed { dst: Address, src: Address },
-    /// on a link, as its `LossModel` says, or because its cable was cut meanwhile
-    #[non_exhaustive]
-    Corrupted {
-        dst: Address,
-        src: Address,
-        bytes: u32,
-    },
-    /// at an optical circuit switch, with no circuit or before it is lit
-    #[non_exhaustive]
-    NoCircuit {
-        dst: Address,
-        src: Address,
-        bytes: u32,
-    },
-    /// a switch had no route, or a host got a packet for another address
-    #[non_exhaustive]
-    Unroutable { dst: Address },
-    /// at a switch, as `Packet::ttl` says
-    TtlExceeded { dst: Address, src: Address },
-}
-
-impl Loss {
-    fn corrupted<G>(packet: &Fields<G>) -> Loss {
-        Loss::Corrupted {
-            dst: packet.dst(),
-            src: packet.src(),
-            bytes: packet.bytes(),
-        }
-    }
 }
 
 /// `R` and `A`: the records of the transport and of the application at a host. `S`: of the
@@ -318,13 +291,45 @@ where
     }
 
     fn part(&self, input: &Self::Input) -> Option<u32> {
-        let cut = |outage: &Outage| matches!(outage, Outage::CableCut { .. });
         match (self, input) {
-            // one part sends over the cable and another hears what comes in
-            (Device::Switch(_), Input::LinkDown { outage, .. }) if cut(outage) => None,
-            (Device::Switch(_), Input::LinkSpeed { .. }) => None,
-            (Device::Switch(switch), Input::LinkDown { port, .. }) => Some(switch.part(*port)),
+            // one part sends over the cable, and another hears what comes in
+            (Device::Switch(_), Input::CableCut { .. } | Input::LinkSpeed { .. }) => None,
+            (
+                Device::Switch(switch),
+                Input::LinkDown { port, .. }
+                | Input::LinkLoss { port, .. }
+                | Input::SwitchLoss { port, .. },
+            ) => Some(switch.part(*port)),
             _ => Some(0),
+        }
+    }
+
+    fn accepts(&self, input: &Self::Input) -> bool {
+        let at = |port: u32| match self {
+            Device::Switch(switch) => switch.ports().get(port as usize),
+            Device::Host(host) => host.ports().nth(port as usize),
+            Device::Ocs(_) => None,
+        };
+        match (self, input) {
+            (Device::Host(_), Input::App(_))
+            | (Device::Switch(_), Input::Program(_))
+            | (Device::Ocs(_), Input::Rotate) => true,
+            (Device::Switch(switch), Input::Reroute(routes)) => switch.can_reroute(routes),
+            (Device::Switch(_), Input::SwitchLoss { port, .. }) => at(*port).is_some(),
+            (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => {
+                ocs.has(*port) && peer.is_none_or(|peer| ocs.has(peer))
+            }
+            (Device::Ocs(ocs), Input::CableCut { port, .. }) => ocs.has(*port),
+            (
+                _,
+                Input::CableCut { port, .. }
+                | Input::LinkLoss { port, .. }
+                | Input::LinkDown { port, .. },
+            ) => at(*port).is_some(),
+            (_, Input::LinkSpeed { port, speed }) => {
+                at(*port).is_some_and(|at| at.can_slow_to(*speed))
+            }
+            _ => false,
         }
     }
 }

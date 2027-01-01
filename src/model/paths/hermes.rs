@@ -15,7 +15,6 @@ pub use crate::model::dre::Decay;
 
 /// shares are in parts per million
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[non_exhaustive]
 pub struct Config {
     /// T_ECN: with a smaller share of its bytes marked, and an RTT below `low_rtt`, a path is good.
     /// with a larger one, and an RTT above `high_rtt`, it is congested. any other path is gray

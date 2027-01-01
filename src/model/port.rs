@@ -4,6 +4,7 @@
 //! 8 bytes and let the IFG vary around 12
 
 use super::Wire;
+use super::classes::{CLASSES, Classes};
 use super::loss::{Loss, LossModel, LossReason, PacketLoss};
 use super::packet::{Control, Ecn, Fields, Frame, PackedTime, Queued, Trim};
 use super::program::EgressMetadata;
@@ -838,9 +839,6 @@ impl Marking {
     }
 }
 
-/// of a port at most: `held` has a bit for each
-pub(super) const CLASSES: usize = u32::BITS as usize;
-
 /// bytes of the first packet of a class
 fn first<G>(queues: &[ClassQueue<G>]) -> impl Fn(usize) -> Option<u32> {
     |class| (queues[class].packets.front()).map(|queued| queued.bytes())
@@ -1644,10 +1642,9 @@ impl<G: Copy> Port<G> {
         self.queues.len()
     }
 
-    /// a packet of these classes, one bit each, leaves its queue at the head alone and enters
-    /// as it came
-    pub fn is_fifo(&self, classes: u32) -> bool {
-        let among = |class: u8| classes >> class & 1 != 0;
+    /// a packet of these classes leaves its queue at the head alone and enters as it came
+    pub fn is_fifo(&self, classes: Classes) -> bool {
+        let among = |class: u8| classes.has(class);
         (0..).zip(&self.tx.profile.classes).all(|(class, limits)| {
             let Queue {
                 trimming,

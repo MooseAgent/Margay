@@ -8,8 +8,9 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::classes::{CLASSES, Classes};
 use crate::model::packet::Address;
-use crate::model::port::{Admission, CLASSES, Port};
+use crate::model::port::{Admission, Port};
 use crate::rapid;
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -130,7 +131,7 @@ impl<H> Program<H> for Bfc {
             return asic.send(port, packet);
         }
         if self.table.is_empty() {
-            let flows = u32::MAX << self.config.first_class;
+            let flows = Classes::from_bits(u32::MAX << self.config.first_class);
             assert!(
                 (0..asic.ports()).all(|port| asic.port(port).is_fifo(flows)),
                 "a queue of a flow is first in, first out, and does not trim"

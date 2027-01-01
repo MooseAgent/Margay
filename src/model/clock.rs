@@ -2,6 +2,7 @@
 //! clock of its own
 
 use super::app::{Application, Host, ReceivedFlow};
+use super::classes::Classes;
 use super::directory::{Destination, Directory, HostId, OcsId, Source};
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Connections, Descriptor, Fields, Packet, SwitchId};
@@ -227,7 +228,7 @@ impl<T: Transport, N: Nic<Clocked<T>>> Nic<T> for ByClock<'_, N> {
         self.node.notify_idle(port);
     }
 
-    fn notify_empty(&mut self, port: u32, classes: u32) {
+    fn notify_empty(&mut self, port: u32, classes: Classes) {
         self.node.notify_empty(port, classes);
     }
 

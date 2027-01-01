@@ -19,7 +19,9 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::{Spray, Spraying};
 use margay::model::presets::uet_htsim_65ea315::{self, DELAY, HEADER_SIZE, MSS};
-use margay::model::uet::{self, CongestionControl, EarlyLoss, Feedback, NackCause, Nscc, nscc};
+use margay::model::uet::{
+    self, CongestionControl, EarlyLoss, Feedback, NackCause, Nscc, Start, nscc,
+};
 use margay::model::workload::{Arrival, connection_matrix};
 use margay::model::{
     Application, Device, FatTree, Flow, Host, HostId, Link, MarkAt, Marking, Network, Queue,
@@ -55,6 +57,8 @@ impl CongestionControl for Dctcp {
     fn window(&self) -> Option<u64> {
         Some(self.0)
     }
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, feedback: &Feedback<()>) {
         match feedback.marked {

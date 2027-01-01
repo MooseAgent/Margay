@@ -3,6 +3,7 @@
 //! each
 
 use super::app::ReceivedFlow;
+use super::classes::Classes;
 use super::directory::{Directory, HostId};
 use super::host::{Flow, Nic, Transport, ports_to};
 use super::packet::{Address, Packet};
@@ -176,7 +177,7 @@ impl<T: Transport, N: Nic<PerPort<T>>> Nic<T> for OnePort<'_, N> {
         self.nic.notify_idle(self.port);
     }
 
-    fn notify_empty(&mut self, _: u32, classes: u32) {
+    fn notify_empty(&mut self, _: u32, classes: Classes) {
         self.nic.notify_empty(self.port, classes);
     }
 

@@ -1,7 +1,7 @@
 //! DCTCP's reaction to marks as a rate, as the HPCC authors' simulator has it: once a round
 //! trip the rate grows by a step, or falls by the share of packets marked
 
-use super::congestion::{CongestionControl, Feedback, window};
+use super::congestion::{CongestionControl, Feedback, Start, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
 use crate::model::checks::{SHARE, check_range, check_rates};
@@ -10,7 +10,6 @@ use crate::model::checks::{SHARE, check_range, check_rates};
 pub struct Config {
     pub line_rate: Rate,
     pub min_rate: Rate,
-    pub mss: u32,
     /// g
     pub gain: f64,
     /// each round trip without a mark
@@ -21,6 +20,7 @@ pub struct Config {
 #[derive(Clone, Debug)]
 pub struct Dctcp {
     config: Config,
+    mss: u32,
     rate: Rate,
     alpha: f64,
     /// ACKs with a mark since the last update of alpha, and packets sent for it
@@ -32,12 +32,13 @@ pub struct Dctcp {
 }
 
 impl Dctcp {
+    #[track_caller]
     pub fn new(config: Config) -> Dctcp {
         check_rates(config.min_rate, config.line_rate);
         check_range("gain", config.gain, SHARE);
-        assert!(config.mss > 0, "a full packet has payload");
         Dctcp {
             config,
+            mss: 1,
             rate: config.line_rate,
             alpha: 1.0,
             marked: 0,
@@ -51,8 +52,12 @@ impl Dctcp {
 impl CongestionControl for Dctcp {
     type Telemetry = ();
 
+    fn start(&mut self, start: &Start) {
+        self.mss = start.mss;
+    }
+
     fn on_ack(&mut self, ack: &Feedback<()>) {
-        let mss = u64::from(self.config.mss);
+        let mss = u64::from(self.mss);
         self.marked += u32::from(ack.marked);
         let ends_round = ack.acknowledged > self.round;
         if ends_round {

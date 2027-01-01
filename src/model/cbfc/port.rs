@@ -62,7 +62,7 @@ impl<G: Copy> PortCredits<'_, G> {
     #[inline(always)]
     pub fn end(mut self, port: &mut Port<G>) {
         // each has all counts from the start of the run
-        let classes = self.costs.cbfc.classes;
+        let classes = self.costs.cbfc.classes.bits();
         if classes.is_power_of_two()
             && let [.., last] = self.updates
         {

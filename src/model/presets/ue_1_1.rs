@@ -3,6 +3,7 @@
 use super::{Source, uet_htsim_65ea315};
 use crate::kernel::Duration;
 use crate::model::cbfc::{Cbfc, CreditLimit};
+use crate::model::classes::Classes;
 use crate::model::port::{MarkAt, Marking, Speed};
 use crate::model::uet::{nscc, rccc};
 
@@ -18,7 +19,7 @@ pub const SOURCE: Source = Source {
 pub const CSIG_INTERVAL: Duration = Duration::from_ns(102_400);
 
 /// credit-based flow control. the credits are a matter of the buffer behind the link
-pub const fn cbfc(classes: u32, credit_size: u32, limit: CreditLimit) -> Cbfc {
+pub const fn cbfc(classes: Classes, credit_size: u32, limit: CreditLimit) -> Cbfc {
     Cbfc {
         classes,
         credit_size,
@@ -62,7 +63,6 @@ pub const fn nscc(line_rate: Speed, base_rtt: Duration, mtu: u32, trimming: bool
         false => base_rtt,
     };
     nscc::Config {
-        mtu,
         base_rtt,
         line_rate,
         max_wnd: bdp * 3 / 2,
@@ -101,7 +101,6 @@ pub const CREDIT_RATE: u64 = 99;
 pub const fn rccc(speed: Speed, base_rtt: Duration, mtu: u32) -> rccc::Config {
     let grant_size = CREDIT_MTUS * mtu / 256 * 256;
     rccc::Config {
-        mtu,
         max_wnd: (bdp(speed, base_rtt) * 3 / 2) as u32,
         grant_size,
         grant_interval: Duration::from_ps(

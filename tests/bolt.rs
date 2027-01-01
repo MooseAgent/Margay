@@ -52,6 +52,8 @@ struct Probe {
 impl CongestionControl for Probe {
     type Telemetry = Header;
 
+    fn start(&mut self, _: &Start) {}
+
     fn stamp(&mut self, progress: Progress) -> Header {
         (self.flags)(progress.offset / u64::from(MSS))
     }

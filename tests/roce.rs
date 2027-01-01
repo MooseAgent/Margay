@@ -137,6 +137,8 @@ struct Window(u64);
 impl CongestionControl for Window {
     type Telemetry = ();
 
+    fn start(&mut self, _: &Start) {}
+
     fn on_ack(&mut self, _: &Feedback<()>) {}
 
     fn rate(&mut self, _: Time) -> Rate {

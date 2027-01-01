@@ -8,7 +8,7 @@
 //! receiver
 
 use super::app::ReceivedFlow;
-use super::checks::check_sizes;
+use super::checks::{check_class, check_sizes};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
@@ -122,8 +122,10 @@ fn key((src, flow): (HostId, u32)) -> u64 {
 const NO_FLOW: u64 = u64::MAX;
 
 impl OpenLoop {
+    #[track_caller]
     pub fn new(config: Config) -> OpenLoop {
         check_sizes(config.mss, config.header_size);
+        check_class("class", config.class);
         OpenLoop {
             config,
             current: None,

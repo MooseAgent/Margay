@@ -1,10 +1,10 @@
 //! TIMELY (Mittal et al., SIGCOMM 2015): the rate follows the gradient of the RTT, once a
 //! round trip. algorithm 1 of the paper, with its hyperactive increase
 
-use super::congestion::{CongestionControl, Feedback, window};
+use super::congestion::{CongestionControl, Feedback, Start, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::{SHARE, check_range, check_rates};
+use crate::model::checks::{SHARE, check_order, check_range, check_rates, check_wait};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -39,14 +39,13 @@ pub struct Timely {
 }
 
 impl Timely {
+    #[track_caller]
     pub fn new(config: Config) -> Timely {
         check_rates(config.min_rate, config.line_rate);
         check_range("gain", config.gain, SHARE);
         check_range("decrease_factor", config.decrease_factor, SHARE);
-        assert!(
-            config.low_rtt <= config.high_rtt,
-            "low_rtt is above high_rtt"
-        );
+        check_order(("low_rtt", config.low_rtt), ("high_rtt", config.high_rtt));
+        check_wait("min_rtt", config.min_rtt);
         Timely {
             config,
             rate: config.line_rate,
@@ -60,6 +59,8 @@ impl Timely {
 
 impl CongestionControl for Timely {
     type Telemetry = ();
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, ack: &Feedback<()>) {
         if ack.acknowledged <= self.round {

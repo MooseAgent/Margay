@@ -45,7 +45,9 @@ pub struct Vegas {
 const NONE: Duration = Duration::from_ps(u64::MAX);
 
 impl Vegas {
+    #[track_caller]
     pub const fn new(config: Config) -> Vegas {
+        assert!(config.alpha <= config.beta, "alpha has to be beta at most");
         Vegas {
             config,
             base_rtt: NONE,

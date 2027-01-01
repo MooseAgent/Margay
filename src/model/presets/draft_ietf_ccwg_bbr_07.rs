@@ -15,12 +15,13 @@ pub const SOURCE: Source = Source {
 /// version 3. `presets::bbr_2016::TCP` fits it
 pub const fn bbr3(seed: u64) -> Algorithm {
     Algorithm::Bbr3(Bbr3::new(bbr3::Config {
-        margin: 990,
+        pacing_margin: 10,
         loss_threshold: 20,
         beta: 700,
         headroom: 150,
         full_loss_count: 6,
-        probe_wait: (Duration::from_s(2), Duration::from_s(1)),
+        min_probe_wait: Duration::from_s(2),
+        max_probe_wait: Duration::from_s(3),
         probe_rounds: 63,
         min_rtt_window: Duration::from_s(10),
         probe_rtt: Duration::from_ms(200),

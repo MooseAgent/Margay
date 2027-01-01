@@ -8,6 +8,7 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::classes::Classes;
 use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
 use crate::model::packet::{Address, Ecn, SwitchId};
@@ -17,9 +18,8 @@ use std::convert::Infallible;
 /// `presets::conweave_ns3_236a801` has those of its authors
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// what is balanced, one bit per traffic class. other classes, such as that of ACKs, go
-    /// by ECMP
-    pub classes: u32,
+    /// that are balanced. others, such as that of ACKs, go by ECMP
+    pub classes: Classes,
     /// from one ToR to another. in a leaf-spine fabric, its spines
     pub paths: u32,
     /// theta_reply: an RTT_REPLY that takes longer is late
@@ -406,7 +406,7 @@ impl<H> Program<H> for ConWeave {
             Some(_) => self.pass(packet, asic),
             None if packet.src().switch() == here
                 && packet.dst().switch() != here
-                && self.config.classes >> packet.class() & 1 == 1 =>
+                && self.config.classes.has(packet.class()) =>
             {
                 self.depart(packet, asic)
             }

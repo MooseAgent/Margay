@@ -12,14 +12,14 @@ pub mod powertcp;
 pub mod swift;
 pub mod timely;
 
-pub use congestion::{CongestionControl, Feedback, FixedRate, Progress};
+pub use congestion::{CongestionControl, Feedback, FixedRate, Progress, Start};
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_class, check_control, check_range, check_sizes, check_wait};
+use super::classes::{CLASSES, Classes};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, port_of, resolve};
 use super::packet::{Address, Ecn, Packet};
-use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
@@ -242,12 +242,21 @@ pub enum Record {
 }
 
 impl<C: CongestionControl> Roce<C> {
+    #[track_caller]
     pub fn new(config: Config, congestion: C) -> Roce<C> {
         check_sizes(config.mss, config.header_size);
-        check_control(config.ack_size);
-        assert!(config.ack_every > 0);
-        let classes = usize::from(config.class) + usize::from(config.classes);
-        assert!(config.classes > 0 && classes <= CLASSES);
+        check_control("ack_size", config.ack_size);
+        check_class("class", config.class);
+        check_range("classes", config.classes, 1..=CLASSES as u8 - config.class);
+        check_class("ack_class", config.ack_class);
+        check_range("ack_every", config.ack_every, 1..=u64::MAX);
+        if let Some(rto) = config.rto {
+            check_wait("rto", rto);
+        }
+        if let Some(irn) = config.irn {
+            check_range("irn.bdp_cap", irn.bdp_cap, 1..=u32::MAX);
+            check_wait("irn.rto_low", irn.rto_low);
+        }
         Roce {
             config,
             congestion,
@@ -305,7 +314,7 @@ impl<C: CongestionControl> Roce<C> {
                 let sending = self.sending.get_mut(id).expect("a flow not done with");
                 sending.send((port, class), &self.config, nic);
                 *at = sending.schedule(&self.config, now);
-                nic.notify_empty(port, *busy);
+                nic.notify_empty(port, Classes::from_bits(*busy));
             }
             Err(at) => {
                 if at < Time::MAX && serving.wake.is_none_or(|wake| wake > at || wake <= now) {
@@ -362,7 +371,7 @@ impl<C: CongestionControl> Roce<C> {
         }
         if offset > state.expected {
             let again = state.nack.is_some_and(|(byte, sent)| {
-                !selective && byte == state.expected && now < sent + self.config.nack_interval
+                !selective && byte == state.expected && now - sent < self.config.nack_interval
             });
             if !again {
                 state.nack = Some((state.expected, now));
@@ -623,6 +632,12 @@ impl<C: CongestionControl> Transport for Roce<C> {
             self.serving.len() - 1
         });
         let start = nic.now();
+        let mut congestion = self.congestion.clone();
+        congestion.start(&Start {
+            now: start,
+            mss: self.config.mss,
+            mtu: self.config.mss + self.config.header_size,
+        });
         let mut sending = Sending {
             flow,
             start,
@@ -633,7 +648,7 @@ impl<C: CongestionControl> Transport for Roce<C> {
             ready: None,
             sent: 0,
             timeouts: 0,
-            congestion: self.congestion.clone(),
+            congestion,
             last: (start, 0, Duration::ZERO),
             progress: start,
             wake: Time::MAX,
@@ -742,7 +757,7 @@ impl<C: CongestionControl> Transport for Roce<C> {
         }
         let busy = self.busy[port as usize];
         if !one && busy != 0 {
-            nic.notify_empty(port, busy);
+            nic.notify_empty(port, Classes::from_bits(busy));
         }
     }
 }

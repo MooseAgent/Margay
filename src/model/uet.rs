@@ -15,17 +15,19 @@ mod congestion;
 pub mod nscc;
 pub mod rccc;
 
-pub use congestion::{CongestionControl, Feedback, NackCause};
+pub use congestion::{CongestionControl, Feedback, NackCause, Start};
 pub use nscc::Nscc;
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{
+    DAY, check_class, check_control, check_range, check_sizes, check_span, check_wait,
+};
+use super::classes::{CLASSES, Classes};
 use super::directory::{Directory, HostId};
 use super::host::{Flow, Nic, Transport, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::paths::{self, Endpoint, Fate, Kind, Outgoing, PathSelection, Probed, Route, Spray};
 use super::peers::{Peer, Peers};
-use super::port::CLASSES;
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
 use super::psn::{PsnSet, nearest};
 use crate::kernel::{Duration, Time};
@@ -67,8 +69,8 @@ pub struct Config {
 
 impl Config {
     /// nominal bytes of a full packet
-    fn packet(&self) -> u64 {
-        u64::from(self.mss) + u64::from(self.header_size)
+    fn packet(&self) -> u32 {
+        self.mss + self.header_size
     }
 
     /// the class of data that is sent again, of flows in a class
@@ -1141,9 +1143,24 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
 
 impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
     /// every PDC has a copy of `congestion`, and all of them have `paths` in common
+    #[track_caller]
     pub fn new(config: Config, congestion: C, paths: P) -> Uet<C, P> {
         check_sizes(config.mss, config.header_size);
-        check_control(config.header_size);
+        check_control("header_size", config.header_size);
+        check_class("class", config.class);
+        check_class("rtx_class", config.rtx_class);
+        if let Some(rccc) = &config.rccc {
+            rccc.check();
+        }
+        check_wait("rto", config.rto);
+        let most = (DAY.as_ps() / config.rto.as_ps()).ilog2();
+        check_range("rto_doublings", config.rto_doublings, 0..=most);
+        if let Some(early) = config.early_loss {
+            let (window, tail) = (early.reordering_window, early.tail_loss_time);
+            check_span("early_loss.reordering_window", window);
+            check_wait("early_loss.tail_loss_time", tail);
+        }
+        check_wait("probe_interval", config.probe_interval);
         Uet {
             config: Arc::new(config),
             congestion,
@@ -1301,7 +1318,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             classes | 1 << self.class_at(serving, port)
         });
         if classes != 0 {
-            nic.notify_empty(port, classes);
+            nic.notify_empty(port, Classes::from_bits(classes));
         }
     }
 
@@ -1540,7 +1557,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         let Granting { pacer, pacing, .. } = &mut self.granting[place];
         let known = pacer.want(src, target, back, config);
         if trim.is_trimmed() {
-            pacer.trimmed(src, config);
+            pacer.trimmed(src, self.config.packet(), config);
         }
         if !*pacing {
             self.grant(place, nic);
@@ -1693,7 +1710,8 @@ impl Receiver {
     fn accept<T>(&mut self, psn: u64, bytes: u32, request: &Request<T>, config: &Config) -> bool {
         self.arrived.insert(psn);
         self.rcvd_bytes += u64::from(bytes);
-        self.ack_gen_count += request.payload.max(config.ack_gen_min_pkt_add);
+        let counts = request.payload.max(config.ack_gen_min_pkt_add);
+        self.ack_gen_count = self.ack_gen_count.saturating_add(counts);
         let (flow, arrived) = &mut self.flow;
         if *flow != request.flow {
             if *arrived > 0 {
@@ -1792,7 +1810,7 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
         };
         let sender = self.senders.get_or_make(peer, make);
         if sender.flows.is_empty() {
-            sender.ccc.restart(nic.now());
+            sender.ccc.restart(&self.config, nic.now());
         }
         (sender.ccc).add(flow.size + u64::from(packets) * u64::from(self.config.header_size));
         let sending = Sending {

@@ -2,7 +2,7 @@
 //! both (UE 1.1, 3.6.12)
 
 use super::Config;
-use super::congestion::{CongestionControl, Feedback, NackCause};
+use super::congestion::{CongestionControl, Feedback, NackCause, Start};
 use super::rccc::Credit;
 use crate::kernel::{Duration, Time};
 
@@ -28,11 +28,12 @@ pub(super) struct Ccc<C> {
 
 impl<C: CongestionControl> Ccc<C> {
     pub fn new(config: &Config, congestion: C) -> Ccc<C> {
+        let credit = |rccc| Credit::new(rccc, config.packet());
         let mut ccc = Ccc {
             congestion,
             window: 0,
             in_flight: 0,
-            credit: config.rccc.as_ref().map(Credit::new),
+            credit: config.rccc.as_ref().map(credit),
             backlog: 0,
             dry: None,
             again: 0,
@@ -57,9 +58,13 @@ impl<C: CongestionControl> Ccc<C> {
     }
 
     /// there is something to send again, after a time without
-    pub fn restart(&mut self, now: Time) {
+    pub fn restart(&mut self, config: &Config, now: Time) {
         self.again = 0;
-        self.congestion.start(now);
+        self.congestion.start(&Start {
+            now,
+            mss: config.mss,
+            mtu: config.packet(),
+        });
         self.look();
     }
 
@@ -75,7 +80,7 @@ impl<C: CongestionControl> Ccc<C> {
 
     /// the window has room for one more packet
     fn has_room(&self, config: &Config) -> bool {
-        self.window as i64 - self.in_flight >= config.packet() as i64
+        self.window as i64 - self.in_flight >= config.packet().into()
     }
 
     pub fn can_send(&self, config: &Config) -> bool {
@@ -108,7 +113,7 @@ impl<C: CongestionControl> Ccc<C> {
 
     /// the backlog as far as the window lets it go
     fn useful(&self, config: &Config) -> u64 {
-        self.backlog.min(self.window + config.packet())
+        self.backlog.min(self.window + u64::from(config.packet()))
     }
 
     #[inline(always)]
@@ -214,7 +219,7 @@ mod tests {
         ccc.add(1 << 20);
         let asks: Vec<bool> = std::iter::from_fn(|| {
             let may = ccc.can_send(&config);
-            may.then(|| ccc.on_send(&config, config.packet(), 1).0)
+            may.then(|| ccc.on_send(&config, config.packet().into(), 1).0)
         })
         .collect();
         // 225,000 / 4,150, rounded down. only the last one asks for an ACK

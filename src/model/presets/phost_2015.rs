@@ -30,7 +30,9 @@ pub const fn phost(port: Speed) -> Config {
         window_timeout: packet_time.times(25),
         resend_timeout: packet_time.times(9),
         short_flow_packets: BDP,
-        classes: [0, 1, 2],
+        control_class: 0,
+        short_flow_class: 1,
+        long_flow_class: 2,
     }
 }
 

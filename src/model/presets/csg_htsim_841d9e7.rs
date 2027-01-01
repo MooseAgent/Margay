@@ -53,7 +53,6 @@ pub const fn eqds(speed: Speed, queue: u64, window: u32) -> uet::Config {
         class: 1,
         rtx_class: 1,
         rccc: Some(rccc::Config {
-            mtu: EQDS_MSS + EQDS_HEADER_SIZE,
             max_wnd: window,
             grant_size: 4_096,
             grant_interval: Duration::from_ps(speed.time(4_160 + 38).as_ps() * 99 / 100),
@@ -105,8 +104,6 @@ pub fn swift(line_rate: Rate) -> roce::swift::Config {
     let hop_target = Duration::from_ps(3_053_435);
     roce::swift::Config {
         line_rate,
-        mss: SWIFT.mss,
-        mtu: SWIFT.mss,
         initial_window: 15.0,
         additive_increase: 1.0,
         decrease_factor: 0.8,

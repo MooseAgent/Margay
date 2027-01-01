@@ -16,7 +16,7 @@ pub const SOURCE: Source = Source {
 pub const fn bbr(seed: u64) -> Algorithm {
     Algorithm::Bbr(Bbr::new(bbr::Config {
         high_gain: 2_885,
-        margin: 990,
+        pacing_margin: 10,
         bw_rounds: 10,
         min_rtt_window: Duration::from_s(10),
         probe_rtt: Duration::from_ms(200),

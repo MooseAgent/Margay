@@ -177,8 +177,6 @@ impl Scenario {
             // of the paper's testbed
             Some("swift") => {
                 let control = swift::Swift::new(swift::Config {
-                    mtu: self.packet,
-                    mss: self.packet - HEADER_SIZE,
                     initial_window: line_rate.bytes(self.base_rtt) as f64 / f64::from(self.packet),
                     base_target: Duration::from_us(50),
                     hop_target: Duration::ZERO,

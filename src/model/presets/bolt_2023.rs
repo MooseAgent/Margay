@@ -33,8 +33,6 @@ pub fn bolt(speed: Speed, base_rtt: Duration, mtu: u32) -> roce::bolt::Config {
     roce::bolt::Config {
         line_rate,
         base_rtt,
-        mtu,
-        mss: mtu - HEADER_SIZE,
         initial_window: line_rate.bytes(base_rtt).div_ceil(mtu.into()) as u32,
     }
 }

@@ -8,7 +8,7 @@
 //! packets. a request or an allocation that is lost is not sent again
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_class, check_control, check_range, check_sizes, check_wait};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -167,6 +167,7 @@ impl Arbiter {
 
 impl Fastpass {
     /// at a host that sends and receives
+    #[track_caller]
     pub fn endpoint(config: Config, arbiter: HostId) -> Fastpass {
         let role = Role::Endpoint {
             arbiter,
@@ -177,15 +178,18 @@ impl Fastpass {
     }
 
     /// at the host that is the arbiter, which has no flows of its own
+    #[track_caller]
     pub fn arbiter(config: Config) -> Fastpass {
         Fastpass::new(config, Role::Arbiter(Arbiter::default()))
     }
 
+    #[track_caller]
     fn new(config: Config, role: Role) -> Fastpass {
         check_sizes(config.mss, config.header_size);
-        check_control(config.header_size);
-        let batch = config.batch as usize;
-        assert!((1..=TIMESLOTS).contains(&batch), "a batch of {batch}");
+        check_control("header_size", config.header_size);
+        check_wait("timeslot", config.timeslot);
+        check_range("batch", config.batch, 1..=TIMESLOTS as u32);
+        check_class("class", config.class);
         Fastpass {
             config,
             role,

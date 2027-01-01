@@ -10,7 +10,9 @@
 //! nothing does
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{
+    check_control, check_less, check_range, check_sizes, check_span, check_thresholds, check_wait,
+};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -211,17 +213,20 @@ pub enum Timer {
 
 impl Dcpim {
     /// `random` is this host's own
+    #[track_caller]
     pub fn new(config: Config, random: Random) -> Dcpim {
         check_sizes(config.mss, config.header_size);
-        check_control(config.control_size);
-        assert!(
-            config.channels > 0 && config.rounds > 0,
-            "nothing would match"
-        );
-        assert!(
-            config.packet_time > Duration::ZERO && config.round_time > config.packet_time,
-            "a round is longer than a packet"
-        );
+        check_control("control_size", config.control_size);
+        check_range("channels", config.channels, 1..=u32::MAX);
+        check_range("rounds", config.rounds, 1..=u32::MAX);
+        check_wait("packet_time", config.packet_time);
+        check_wait("round_time", config.round_time);
+        let (packet, round) = (config.packet_time, config.round_time);
+        check_less(("packet_time", packet), ("round_time", round));
+        check_span("window_timeout", config.window_timeout);
+        check_span("resend_timeout", config.resend_timeout);
+        check_span("token_expiry", config.token_expiry);
+        check_thresholds("cutoffs", config.cutoffs, 1);
         Dcpim {
             config,
             random,
@@ -246,7 +251,8 @@ impl Dcpim {
 
     /// that has begun at `now`, from 0 on
     fn round_at(&self, now: Time) -> u32 {
-        ((now - Time::ZERO).as_ps() / self.config.round_time.as_ps()) as u32
+        let round = (now - Time::ZERO).as_ps() / self.config.round_time.as_ps();
+        u32::try_from(round).expect("a run has 2^32 rounds at most")
     }
 
     fn begins(&self, round: u32) -> Time {
@@ -499,7 +505,7 @@ impl Dcpim {
         let now = nic.now();
         let sender = self.matched[at];
         let (channels, all) = (u64::from(sender.channels), u64::from(config.channels));
-        let next = now + Duration::from_ps(config.packet_time.as_ps() * all / channels);
+        let next = now + Duration::from_ps((config.packet_time * all).as_ps() / channels);
         if self.hold > 0 {
             self.hold -= 1;
             return self.due(at, next, false, nic);
@@ -511,7 +517,7 @@ impl Dcpim {
         let round = self.round_at(now);
         let end = self.begins((round / config.rounds + 1) * config.rounds);
         let flow = (self.receiving.get_mut(&(sender.src, id))).expect("it waits");
-        let window = config.token_window * sender.channels / config.channels;
+        let window = (u64::from(config.token_window) * channels / all) as u32;
         if flow.tokens - flow.used > window {
             if now < flow.asked + config.window_timeout {
                 let until = flow.asked + config.window_timeout;

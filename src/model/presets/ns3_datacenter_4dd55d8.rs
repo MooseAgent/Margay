@@ -4,6 +4,7 @@ use super::{Source, abm_2022};
 use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+use crate::model::classes::Classes;
 use crate::model::port::{MarkAt, Marking};
 use crate::model::program::abm;
 use crate::model::roce::{Config, dcqcn, dctcp, hpcc, powertcp, timely};
@@ -129,7 +130,6 @@ pub const fn dctcp(line_rate: Rate) -> dctcp::Config {
     dctcp::Config {
         line_rate,
         min_rate: MIN_RATE,
-        mss: MSS,
         gain: 0.003_906_25,
         additive_increase: Rate::mbps(1_000),
         window_rtt: Some(BASE_RTT),
@@ -151,7 +151,7 @@ pub const fn marking(gbps: u64) -> Marking {
 pub const fn buffer(headroom: u64) -> Buffer {
     Buffer {
         pfc: Some(Pfc {
-            classes: 1 << 1,
+            classes: Classes::of(&[1]),
             xoff: Xoff::Free(Alpha(1, 8)),
             xon_offset: 0,
         }),

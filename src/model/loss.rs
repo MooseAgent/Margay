@@ -1,5 +1,6 @@
 //! packets that do not get through: what a link loses, and what the trace says of each
 
+use super::classes::Classes;
 use super::packet::{Address, Fields, SwitchId};
 use super::random::Random;
 use crate::rapid::Seed;
@@ -65,8 +66,7 @@ pub struct Match {
     /// from hosts of this switch, and to hosts of this one
     pub src: Option<SwitchId>,
     pub dst: Option<SwitchId>,
-    /// a bit for each traffic class
-    pub classes: u32,
+    pub classes: Classes,
     /// of all pairs of a source and a destination this share, in 2^32: always the same pairs
     pub pairs: u32,
     /// of all flows, which have an entropy value too, this share
@@ -79,7 +79,7 @@ impl Match {
     pub const ALL: Match = Match {
         src: None,
         dst: None,
-        classes: u32::MAX,
+        classes: Classes::ALL,
         pairs: u32::MAX,
         flows: u32::MAX,
         salt: 0,
@@ -94,7 +94,7 @@ impl Match {
         let within = |share: u32, value: u64| {
             share == u32::MAX || Seed::new(self.salt).hash(&[ends, value]) as u32 <= share
         };
-        self.classes >> packet.class() & 1 != 0
+        self.classes.has(packet.class())
             && is_from(self.src, src)
             && is_from(self.dst, dst)
             && within(self.pairs, u64::MAX)

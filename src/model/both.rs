@@ -2,6 +2,7 @@
 //! port has the packets of both in its queues, and the scheduler of its classes shares it
 
 use super::app::ReceivedFlow;
+use super::classes::Classes;
 use super::directory::{Directory, HostId};
 use super::either::Either;
 use super::host::{Flow, Nic, Transport};
@@ -156,7 +157,7 @@ impl<A: Transport, B: Transport> Both<A, B> {
             let first = self.first.wants(port, Self::FIRST, nic);
             match first | self.second.wants(port, Self::SECOND, nic) {
                 0 => nic.notify_idle(port),
-                classes => nic.notify_empty(port, classes),
+                classes => nic.notify_empty(port, Classes::from_bits(classes)),
             }
         }
     }
@@ -312,8 +313,8 @@ impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for SharedNic<'_, T, W, N> {
         self.notify(port, None);
     }
 
-    fn notify_empty(&mut self, port: u32, classes: u32) {
-        self.notify(port, Some(classes));
+    fn notify_empty(&mut self, port: u32, classes: Classes) {
+        self.notify(port, Some(classes.bits()));
     }
 
     fn timer(&mut self, delay: Duration, timer: T::Timer) {

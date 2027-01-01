@@ -11,6 +11,7 @@
 //! which the far end notices a failed link. nothing is sent again
 
 use super::app::ReceivedFlow;
+use super::checks::{check_control, check_cycle, check_less, check_range, check_sorted};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport};
 use super::network::{Network, NetworkError};
@@ -65,12 +66,58 @@ impl Phase {
     fn length(&self) -> Duration {
         self.slot * u64::from(self.slots)
     }
+
+    /// bytes of a full packet
+    fn packet(&self) -> u32 {
+        self.header_size + self.payload_size
+    }
+
+    #[track_caller]
+    fn check(&self, name: &str) {
+        let of = |field: &str| format!("{name}.{field}");
+        check_cycle((&of("slots"), self.slots), (&of("slot"), self.slot));
+        check_less((&of("guard"), self.guard), (&of("slot"), self.slot));
+        check_range(&of("header_size"), self.header_size, 0..=u16::MAX.into());
+        let most = u32::from(u16::MAX) - self.header_size;
+        check_range(&of("payload_size"), self.payload_size, 0..=most);
+    }
 }
 
 impl Config {
     /// both phases
     pub fn epoch(&self) -> Duration {
         self.predefined.length() + self.scheduled.length()
+    }
+
+    #[track_caller]
+    fn check(&self) {
+        let Config { tors, uplinks, .. } = *self;
+        check_range("tors", tors, 2..=u32::MAX);
+        // a grant has a bit for each
+        check_range("uplinks", uplinks, 1..=u64::BITS);
+        let pairs = match self.fabric {
+            Fabric::Parallel => (tors - 1).div_ceil(uplinks),
+            Fabric::ThinClos(size) => {
+                assert!(
+                    size.checked_mul(uplinks) == Some(tors),
+                    "fabric is ThinClos({size}) with {uplinks} uplinks and {tors} tors, and a ToR \
+                     has an uplink for each {size} of them"
+                );
+                size
+            }
+        };
+        self.predefined.check("predefined");
+        self.scheduled.check("scheduled");
+        let (slots, more) = (self.predefined.slots, self.scheduled.slots);
+        assert!(
+            slots >= pairs,
+            "predefined.slots is {slots}, and {tors} tors with {uplinks} uplinks need {pairs} to \
+             reach each other"
+        );
+        check_range("scheduled.slots", more, 0..=u32::MAX - slots);
+        check_control("predefined.header_size", self.predefined.header_size);
+        check_control("scheduled.payload_size", self.scheduled.payload_size);
+        check_sorted("demotion_thresholds", self.demotion_thresholds);
     }
 
     /// thin-clos: the group that `port` of `tor` leads to. that of the ToRs there which leads back
@@ -237,7 +284,9 @@ fn turn(ring: &mut u32, tors: u32, wants: impl Iterator<Item = u32>) -> Option<u
 }
 
 impl Negotiator {
+    #[track_caller]
     pub fn new(config: Config, mut random: Random) -> Negotiator {
+        config.check();
         // ToRs that all began with the same one would go on to grant the same ones
         let mut ring = |_| random.below(config.tors.into()) as u32;
         Negotiator {
@@ -260,29 +309,32 @@ impl Negotiator {
     }
 
     /// ToRs, and the AWGRs between them. `link`: from a ToR to an AWGR
+    #[track_caller]
     pub fn network(
         config: Config,
         link: Link,
         seed: u64,
     ) -> Result<Network<Negotiator>, NetworkError> {
+        config.check();
         let (tors, ports) = (config.tors, config.uplinks);
-        assert!(ports <= u64::BITS, "a grant has a bit for each uplink");
-        let enough = match config.fabric {
-            Fabric::Parallel => (tors - 1).div_ceil(ports),
-            Fabric::ThinClos(size) => size,
-        };
-        assert!(
-            config.predefined.slots >= enough,
-            "each pair of ToRs has a slot"
-        );
+        let phases = [
+            ("predefined", config.predefined),
+            ("scheduled", config.scheduled),
+        ];
+        for (name, phase) in phases {
+            let (slot, guard) = (phase.slot, phase.guard);
+            let takes = link.interval(phase.packet());
+            assert!(
+                guard + takes <= slot,
+                "{name}.slot is {slot} with a guard of {guard}, and a full packet takes {takes}"
+            );
+        }
         let mut network = Network::new(seed);
         network.cut_through(0);
         // light has no buffer to wait in. a packet that comes as the one before it ends still
         // finds that there
-        let full = |phase: Phase| u64::from(phase.header_size + phase.payload_size);
-        let down = [Queue::new(
-            2 * full(config.scheduled).max(full(config.predefined)),
-        )];
+        let full = (config.predefined.packet()).max(config.scheduled.packet());
+        let down = [Queue::new(2 * u64::from(full))];
         let up = [Queue::new(u64::MAX)];
         // an AWGR and the one for the other direction are one switch
         let mut awgrs = BTreeMap::new();
@@ -292,7 +344,6 @@ impl Negotiator {
                 let ends = match config.fabric {
                     Fabric::Parallel => (port, port),
                     Fabric::ThinClos(size) => {
-                        assert!(size * ports == tors, "a ToR has an uplink for each group");
                         let (near, far) = (tor / size, Config::group(size, tors, (tor, port)));
                         (near.min(far), near.max(far))
                     }

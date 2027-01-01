@@ -6,6 +6,7 @@
 
 use super::NO_PORT;
 use super::cbfc::Cbfc;
+use super::classes::Classes;
 use super::packet::Frame;
 use super::port::Port;
 use crate::bits::ones;
@@ -60,9 +61,9 @@ impl Alpha {
 /// buffer than `xoff` pauses that class at the far end of its link
 #[derive(Clone, Copy, Debug)]
 pub struct Pfc {
-    /// bit `c`: class `c` is lossless. its queues take what the buffer has room for, are
-    /// FIFO, and have no part in trimming
-    pub classes: u32,
+    /// that are lossless. their queues take what the buffer has room for, are FIFO, and have no
+    /// part in trimming
+    pub classes: Classes,
     pub xoff: Xoff,
     /// the pause is lifted once the port holds this many bytes less than `xoff`, or none
     pub xon_offset: u64,
@@ -120,15 +121,17 @@ const NOWHERE: u32 = u32::MAX;
 impl Shared {
     pub(super) fn new<G: Copy>(buffer: Buffer, ports: &[Port<G>]) -> Shared {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
-        let paused = buffer.pfc.map_or(0, |pfc| pfc.classes);
-        let credited = buffer.cbfc.map_or(0, |cbfc| cbfc.classes);
+        let paused = buffer.pfc.map_or(0, |pfc| pfc.classes.bits());
+        let credited = buffer.cbfc.map_or(0, |cbfc| cbfc.classes.bits());
         assert!(
             paused & credited == 0,
             "a class is lossless by PFC or by credits"
         );
         // both are told which packet left by its place in the queue
         assert!(
-            ports.iter().all(|port| port.is_fifo(paused | credited)),
+            ports
+                .iter()
+                .all(|port| port.is_fifo(Classes::from_bits(paused | credited))),
             "a lossless class is first in, first out, and trimming neither takes from it nor adds to it"
         );
         let slots = buffer.pfc.map_or(0, |_| ports.len() * classes);
@@ -179,13 +182,13 @@ impl Shared {
 
     fn lossless(&self, class: u8) -> Option<Pfc> {
         let pfc = self.buffer.pfc?;
-        (pfc.classes >> class & 1 != 0).then_some(pfc)
+        pfc.classes.has(class).then_some(pfc)
     }
 
     /// the classes for which room is set aside, a bit each
     #[inline(always)]
     pub(super) fn credited(&self) -> u32 {
-        self.buffer.cbfc.map_or(0, |cbfc| cbfc.classes)
+        self.buffer.cbfc.map_or(0, |cbfc| cbfc.classes.bits())
     }
 
     /// room for `class` is set aside
@@ -270,7 +273,7 @@ impl Shared {
             return;
         };
         let classes = self.classes;
-        for class in ones(pfc.classes.into()).filter(|class| *class < classes) {
+        for class in ones(pfc.classes.bits().into()).filter(|class| *class < classes) {
             let came = match arrivals.kinds() >> class & 1 {
                 0 => &[][..],
                 _ => arrivals.keys(class),

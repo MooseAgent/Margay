@@ -965,6 +965,8 @@ impl CongestionControl for Told {
         Some(100 * PACKET)
     }
 
+    fn start(&mut self, _: &Start) {}
+
     fn on_ack(&mut self, feedback: &Feedback<PathMetadata>) {
         self.acks += 1;
         self.queue[0] = queue_length(feedback.telemetry);
@@ -1039,6 +1041,8 @@ impl CongestionControl for Window {
     fn window(&self) -> Option<u64> {
         self.0
     }
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, _: &Feedback<()>) {}
 

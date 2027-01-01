@@ -457,7 +457,7 @@ impl LinkCredits {
         if !port.is_up(now) {
             return self.resynchronize(now, cbfc);
         }
-        let classes = ones(cbfc.classes.into()).map(|class| class as u8);
+        let classes = ones(cbfc.classes.bits().into()).map(|class| class as u8);
         for two in classes.collect::<Vec<_>>().chunks(2) {
             let two = [two[0], two[two.len() - 1]];
             let counts = CreditCounts::new(two, |class| self.vcs[usize::from(class)].consumed);

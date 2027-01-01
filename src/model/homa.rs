@@ -8,7 +8,8 @@
 //! in Homa the client of an RPC does
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_control, check_range, check_sizes, check_thresholds, check_wait};
+use super::classes::CLASSES;
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -167,15 +168,18 @@ struct Receiving {
 }
 
 impl Homa {
+    #[track_caller]
     pub fn new(config: Config) -> Homa {
         check_sizes(config.mss, config.header_size);
-        check_control(config.control_size);
-        assert!(
-            config.unscheduled_bytes > 0 && config.rtt_bytes > 0,
-            "a message must begin without a grant"
-        );
-        assert!(config.scheduled_classes > 0, "grants need a class");
-        assert!(config.cutoffs.is_sorted(), "larger messages go later");
+        check_control("control_size", config.control_size);
+        check_range("unscheduled_bytes", config.unscheduled_bytes, 1..=u64::MAX);
+        check_range("rtt_bytes", config.rtt_bytes, 1..=u64::MAX);
+        check_thresholds("cutoffs", &config.cutoffs, 0);
+        let left = (CLASSES - config.cutoffs.len() - 1) as u8;
+        check_range("scheduled_classes", config.scheduled_classes, 1..=left);
+        if let Some(timeout) = config.resend_timeout {
+            check_wait("resend_timeout", timeout);
+        }
         Homa {
             config,
             sending: BTreeMap::new(),
@@ -312,7 +316,7 @@ impl Homa {
             // of every RTT would be short
             let mss = u64::from(self.config.mss);
             let arrived = message.pieces.arrived();
-            let ahead = arrived.next_multiple_of(mss) + self.config.rtt_bytes;
+            let ahead = (arrived.next_multiple_of(mss)).saturating_add(self.config.rtt_bytes);
             let offset = message.size.min(ahead);
             if offset <= message.offset {
                 continue;

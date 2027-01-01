@@ -30,7 +30,7 @@ margay is early: interfaces can change until 0.1.0. [limits.md](https://github.c
 
 ## Validation
 
-We have reproduced results of [49 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
+We have reproduced results of [50 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
 The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
 

@@ -9,7 +9,8 @@ mkdir -p "$work"
 sudo apt-get update -q >"$work/apt" 2>&1 || true
 sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" >>"$work/apt" 2>&1 || { tail -5 "$work/apt"; exit 1; }
 sudo sysctl -q -w kernel.perf_event_paranoid=-1
-perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1)
+perf=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1 || true)
+[ -n "$perf" ] || perf=$(command -v perf)
 lscpu | sed -nE 's/^ *(Model name): +/@cpu \1: /p'
 "$root/try/inputs.sh" "$work"
 source=$work/src

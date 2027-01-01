@@ -19,7 +19,6 @@ fn config(cutoffs: &[u64], scheduled: u8) -> Config {
         mss: MSS,
         header: HEADER,
         control_size: 64,
-        unscheduled: 10 * u64::from(MSS),
         rtt_bytes: 10 * u64::from(MSS),
         cutoffs: Arc::from(cutoffs),
         by_bytes_left: false,
@@ -95,7 +94,6 @@ fn a_message_alone_goes_at_the_rate_of_its_link() {
 #[test]
 fn grants_are_for_whole_packets() {
     let config = Config {
-        unscheduled: 10 * u64::from(MSS) + 700,
         rtt_bytes: 10 * u64::from(MSS) + 700,
         ..config(&[], 1)
     };

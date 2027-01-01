@@ -671,8 +671,9 @@ mod tests {
             places::<Fastpass>(),
             places::<RotorLb>(),
             places::<Negotiator>(),
+            places::<Shoal>(),
         ];
-        assert_eq!(two, [2; 11]);
+        assert_eq!(two, [2; 12]);
     }
 
     #[test]

@@ -25,9 +25,7 @@ pub struct Config {
     pub header: u32,
     /// bytes of a GRANT and of a RESEND, and of the shortest data packet
     pub control_size: u32,
-    /// bytes of payload that a message sends without a grant: RTTbytes
-    pub unscheduled: u64,
-    /// those that a receiver grants ahead of what has arrived. in the paper RTTbytes as well
+    /// RTTbytes, of payload: sent without a grant, and granted ahead of what has arrived
     pub rtt_bytes: u64,
     /// the largest message of each unscheduled class but the last, from class 0 on.
     /// `balance` sets them
@@ -47,14 +45,14 @@ impl Config {
     /// sets `cutoffs` so that each of `classes` unscheduled classes gets an equal share of what
     /// is sent in them, GRANTs included, for messages like `sizes`: a sample, or a trace
     pub fn balance(&mut self, sizes: &[u64], classes: u8) {
-        let (mss, unscheduled) = (u64::from(self.mss), self.unscheduled);
+        let (mss, rtt) = (u64::from(self.mss), self.rtt_bytes);
         // bytes by the size, or the bytes left, that gives them their class
         let mut sent = BTreeMap::from([(0, 0)]);
         for size in sizes.iter().copied() {
-            let grants = size.saturating_sub(unscheduled).div_ceil(mss);
+            let grants = size.saturating_sub(rtt).div_ceil(mss);
             *sent.entry(0).or_default() += grants * u64::from(self.control_size);
-            let first = (0..size.min(unscheduled)).step_by(self.mss as usize);
-            let last = size.saturating_sub(self.rtt_bytes).max(unscheduled)..size;
+            let first = (0..size.min(rtt)).step_by(self.mss as usize);
+            let last = size.saturating_sub(rtt).max(rtt)..size;
             let last = last
                 .step_by(self.mss as usize)
                 .filter(|_| self.by_bytes_left);
@@ -168,7 +166,7 @@ struct Receiving {
 impl Homa {
     pub fn new(config: Config) -> Homa {
         assert!(
-            config.mss > 0 && config.unscheduled > 0 && config.rtt_bytes > 0,
+            config.mss > 0 && config.rtt_bytes > 0,
             "a message must begin without a grant"
         );
         assert!(config.scheduled_classes > 0, "grants need a class");
@@ -197,13 +195,12 @@ impl Homa {
     /// of the packet at byte `at` of a message
     fn class(&self, size: u64, at: u64, granted: u8) -> u8 {
         let Config {
-            unscheduled,
             rtt_bytes,
             by_bytes_left,
             ..
         } = self.config;
         let left = size - at;
-        match at < unscheduled {
+        match at < rtt_bytes {
             true if by_bytes_left => self.unscheduled_class(left),
             true => self.unscheduled_class(size),
             false if by_bytes_left && left <= rtt_bytes => {
@@ -335,7 +332,7 @@ impl Homa {
             if data.again || self.repeated.contains(&key) {
                 return;
             }
-            let offset = data.size.min(self.config.unscheduled);
+            let offset = data.size.min(self.config.rtt_bytes);
             let message = Receiving {
                 from,
                 size: data.size,
@@ -391,7 +388,7 @@ impl Transport for Homa {
             flow,
             dst,
             next: 0,
-            offset: flow.size.min(self.config.unscheduled),
+            offset: flow.size.min(self.config.rtt_bytes),
             class: 0,
             began: nic.now(),
         };
@@ -466,7 +463,6 @@ mod tests {
             mss: 1_000,
             header: 60,
             control_size: 64,
-            unscheduled: 5_000,
             rtt_bytes: 5_000,
             cutoffs: Arc::from(cutoffs),
             by_bytes_left,

@@ -528,7 +528,6 @@ fn homa_and_sird_end_every_flow() {
         let bdp = case.link.speed.bytes(case.base_rtt);
         let resend = Some(case.base_rtt * 3);
         let config = homa::Config {
-            unscheduled: bdp,
             rtt_bytes: bdp,
             resend,
             ..homa_2018::homa(7)

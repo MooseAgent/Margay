@@ -1,4 +1,4 @@
-# experiments, on this branch alone: every load of one page, over several machines
+# experiments, on this branch alone: Shoal beside the simulator of its authors, and on its own
 name: try
 
 on:
@@ -13,34 +13,44 @@ defaults:
     shell: bash
 
 jobs:
-  try:
-    name: ${{ matrix.machine }} ${{ matrix.copy }}
-    runs-on: ${{ matrix.machine }}
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        copy: [1, 2, 3, 4, 5, 6]
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v7
-      - run: try/sird.sh ${{ matrix.machine }} ${{ matrix.copy }}
-  # the same messages in the authors' simulator, for longer
   beside:
     name: beside ${{ matrix.case }}
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
+        case: [64 50 100000, 128 50 100000, 512 10 100000, 512 30 100000, 512 50 100000]
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - run: try/shoal.sh beside ${{ matrix.case }}
+  alone:
+    name: ${{ matrix.case }}
+    runs-on: ubuntu-26.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
         case:
-          - homa 5000 workload=a load=50
-          - homa 20000 workload=b load=50
-          - homa 40000 workload=c load=50
-          - homa 20000 workload=b load=50 incast=7
-    timeout-minutes: 180
+          - load=10 count=1000000
+          - load=20 count=1000000
+          - load=30 count=1000000
+          - load=40 count=1000000
+          - load=50 count=1000000
+          - nodes=1024 load=10 count=1000000
+          - nodes=1024 load=20 count=1000000
+          - nodes=1024 load=30 count=1000000
+          - nodes=1024 load=40 count=1000000
+          - nodes=1024 load=50 count=1000000
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - run: try/shoal.sh alone ${{ matrix.case }}
+  few:
+    name: pairs and incasts
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
       - run: |
-          sudo apt-get update -q >apt.log 2>&1
-          sudo apt-get install -y -q tcl-dev tk-dev libotcl1-dev libtclcl1-dev tclcl libx11-dev libxext-dev >>apt.log 2>&1 || tail -5 apt.log
-      - run: try/beside.sh ${{ matrix.case }}
+          for pairs in 2 8 32 64 128 192 256 320 384 448 512; do try/shoal.sh alone pairs=$pairs; done
+          for incast in 1 8 32 64 128 256 384 511; do try/shoal.sh alone incast=$incast; done

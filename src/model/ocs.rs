@@ -539,7 +539,7 @@ impl Circuits {
                     true => (LossReason::Corrupted, to),
                     false => (LossReason::NoCircuit, None),
                 };
-                out.lost(now, || Loss::of(&packet, reason, port));
+                out.lost(now, || Loss::of(packet, reason, port));
             }
         }
     }

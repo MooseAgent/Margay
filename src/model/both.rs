@@ -171,10 +171,23 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     const FLOW_CLASSES: bool = A::FLOW_CLASSES || B::FLOW_CLASSES;
     const FLOW_PORTS: bool = A::FLOW_PORTS || B::FLOW_PORTS;
     const USES_ALL_PORTS: bool = A::USES_ALL_PORTS && B::USES_ALL_PORTS;
+    const BEGINS: bool = A::BEGINS || B::BEGINS;
 
     fn share(&mut self, other: &Self) {
         self.first.transport.share(&other.first.transport);
         self.second.transport.share(&other.second.transport);
+    }
+
+    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
+        if A::BEGINS {
+            let (transport, mut shared) = self.first.parts(Self::FIRST, nic);
+            transport.begin(&mut shared);
+        }
+        if B::BEGINS {
+            let (transport, mut shared) = self.second.parts(Self::SECOND, nic);
+            transport.begin(&mut shared);
+        }
+        self.ask(nic);
     }
 
     fn start<N: Nic<Self>>(&mut self, flow: Flow, nic: &mut N) {

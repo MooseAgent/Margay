@@ -43,6 +43,28 @@ Ultra Ethernet and MRC spray each connection over many paths and trim packets in
 
 With 1 flow per receiver a run of long flows could skip most of its time if rates are taken over 10 RTTs. As soon as flows share a last hop, their NSCC windows keep oscillating against each other and the fabric is never steady as a whole.
 
+## Taking steady flows out of a run
+
+The fabric need not be steady as a whole. A [prototype](https://github.com/MooseAgent/Margay/tree/fast-forward), which is not part of margay, takes the flows to one receiver out of a run while their rates keep their means, and puts them back. Every 4 base RTTs it stops the run and reads what each flow has delivered. After 5 of these windows to settle and 5 to measure, it assumes that each flow to the receiver keeps its mean rate. The senders stop, and the packets in flight arrive. Each flow has as many packets less to send as it would have delivered until the first of them nears its end. Then the senders go on with the congestion windows they had. All other flows run on in between.
+
+The table has the fabric of the last section with flows of 1 to 2 GB, compared with full runs, over 3 seeds.
+
+| Flows per receiver | Out of the run at once | Events | Mean FCT | FCT of one flow, mean error | Largest error |
+| --- | --- | --- | --- | --- | --- |
+| 1 | no limit | 30x fewer | -0.2% to +0.1% | 0.5% to 0.8% | 7.8% |
+| | 100 windows | 10x fewer | -0.5% to -0.2% | 0.5% to 0.6% | 3.7% |
+| 2 | no limit | 33x fewer | +1.6% to +2.1% | 3.5% to 3.9% | 16% |
+| | 100 windows | 9x fewer | -0.3% to +0.1% | 1.6% to 1.7% | 9.7% |
+| 8 | no limit | 25x fewer | -3.1% to -0.9% | 5.9% to 6.8% | 35% |
+| | 100 windows | 9x fewer | -0.3% to +0.4% | 2.3% to 2.8% | 16% |
+
+- What a receiver gets is easy to predict, and how its flows share it is not: the shares drift. A limit on the time out of the run trades speed for this error.
+- With flows of 200 to 400 MB there are 6x to 7.5x fewer events. Web search flows, collectives with short steps and anything else that ends within a few dozen RTTs gain nothing.
+- It works because the links to the receivers are the only bottleneck. With an edge oversubscribed 2:1, flows to different receivers share the uplinks. While some are out of the run, others get more than their share, and a mean is off by 10% and a flow by 51%.
+- Skipping time for the whole fabric at once, by the same rule, saves only 3x to 5x, because some flow is always about to end.
+
+The prototype adds 90 lines to margay: a way to change a transport between 2 calls of `run`, and for Ultra Ethernet the 3 operations stop, go on, and take packets off what a flow has left to send. Packets, switches, timers and the kernel stay as they are, and so does the clock. What it reads at each stop, and the copy of a run to compare with, margay has already. So this can become part of margay without a change to the interfaces that studies are written against.
+
 ## Leaving out the core
 
 Spraying balances the uplinks, so a run might keep only the first and the last link. `examples/ue_1_1_core.rs` connects the edge switches of the same fabric directly, with links that have the delay of the core. The table shows how FCT differs from the full run on the same flows.
@@ -64,7 +86,7 @@ If every queue only held packets that were sent earlier, the path of a packet co
 
 ## Open questions
 
-- Steady on average. Flows that share a last hop oscillate around their fair share. A group could count as steady when the sum and the spread of its rates repeat.
+- How long flows may stay out of a run. A model of how their shares drift could set the limit, and another of the load that they put on shared links could stand in for them where the core is a bottleneck.
 - A stand-in for the core: one queue for the uplinks of a switch that marks as many packets as the core would.
-- Repetition. A collective repeats its steps. Skipping a step exactly requires the state of the network to repeat, which random entropy values prevent and a fixed rotation over paths allows.
+- Repetition. A collective repeats its steps, and training its iterations. An application can take steps off what it has left to do, as the prototype does with packets. This is exact if the state of the network repeats, which random entropy values prevent and a fixed rotation over paths allows.
 - GPUs. A pass gives every port a batch of packets, and the ports of a tier do not depend on each other.

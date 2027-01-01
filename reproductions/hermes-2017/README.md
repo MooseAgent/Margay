@@ -29,15 +29,15 @@ The table has the mean flow completion time (FCT) of Hermes, and those of the ot
 | Data mining | 30% | 9.40 ms | 1.33 | 1.12 | 1.00 |
 | | 50% | 11.7 ms | 1.54 | 1.16 | 1.02 |
 | | 70% | 16.2 ms | 1.60 | 1.10 | 0.99 |
-| | 90% | 25.6 ms | 1.41 | MINING | MINING |
+| | 90% | 25.6 ms | 1.41 | 0.93 | 0.88 |
 | Data mining, slow links | 30% | 9.98 ms | 3.98 | 1.34 | 1.19 |
 | | 50% | 13.6 ms | 4.19 | 1.24 | 1.11 |
 | | 70% | 23.4 ms | 3.07 | 1.02 | 0.96 |
-| | 90% | 38.8 ms | 2.26 | MINING | MINING |
+| | 90% | 38.8 ms | 2.26 | 0.94 | 0.91 |
 
 - Web search: Hermes is ahead of ECMP at every load, by 14% at 30% and 38% at 90%. The paper has up to 55%. It is 10% and 16% behind CONGA at 30% and 50% load, within the 17% of the paper, but 27% and 33% behind at 70% and 90%.
-- Data mining: at 90% load the mean is 29% below that of ECMP, as in the paper. CONGA is within CONGAMINING, and up to 4% behind in the paper.
-- Slow links: with web search Hermes is 4% to 25% behind CONGA, and 4% to 30% in the paper. With data mining it is ahead of CONGA by 10% to 16% and of LetFlow by 20% to 25% up to 50% load. The paper has 5% to 10% and 13% to 20%. At 70% load all 3 are within 4%.
+- Data mining: at 90% load Hermes is 29% ahead of ECMP, as in the paper. Up to 70% load it is within 2% of CONGA, and at 90% 14% behind. In the paper it is up to 4% ahead.
+- Slow links: with web search Hermes is 4% to 25% behind CONGA, and 4% to 30% in the paper. With data mining it is 10% to 16% ahead of CONGA and 19% to 25% ahead of LetFlow up to 50% load. The paper has 5% to 10% and 13% to 20%. At 90% it is 10% and 7% behind them.
 - Short flows: with slow links and web search at 90% load, flows up to 100 kB take 1.6x to 1.7x as long under LetFlow and CONGA as under Hermes. The paper has 1.5x to 3.3x.
 
 ## Switches that lose packets
@@ -81,4 +81,8 @@ Hermes stops using the path of a pair of hosts after 4 RTOs in a row. The paper 
 
 ## Beside the authors' ns-3
 
-NS3
+The same fabric, with flows that arrive for 0.1 s at 30%, 50% or 70% load, in margay and in [ns3-load-balance](https://github.com/snowzjx/ns3-load-balance) at commit `41a13506`. Both run the same flows. The RTO is 5 ms and a flowlet begins after 500 µs, as that simulator has them by itself, ACKs share the queues of data, and a run ends after 1.5 s. Hermes has the options of the script above there, and `RespondToFailure`. The black hole takes all packets from hosts of the first rack. Mean FCT is in ms, over the flows that completed in all runs of a case. All columns have the range over 10 runs with different random numbers. The last 2 count the flows that had not completed with the black hole, of 1,392, 2,389 and 3,348.
+
+TABLE
+
+TEXT

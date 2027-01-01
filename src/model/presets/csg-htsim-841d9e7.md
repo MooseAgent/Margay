@@ -15,7 +15,7 @@ htsim as Broadcom publishes it, <https://github.com/Broadcom/csg-htsim/tree/841d
 | `eqds(..).rccc`, `grant` | 4,096 bytes | `_credit_per_pull` in `eqds.cpp`, 8 units of 512 bytes |
 | `eqds(..).rccc`, `interval` | 99% of the time of 4,198 bytes | `EqdsPullPacer` there: a packet of 4,160 bytes and a gap of 38 |
 | `eqds(..).rccc`, `eqds` | true | `EqdsPullPacer::doNextEvent`, `EqdsSrc::spendCredit` and `EqdsSink::handlePullTarget` there |
-| `eqds(..).spraying` and `.evs` | `SkipOnce`, 64 | `nextEntropy`, `penalizePath` and `_max_penalty` there, `path_entropy_size` in `main_eqds.cpp` |
+| `EQDS_SPRAYING`, `EQDS_EVS` | `SkipOnce`, 64 | `nextEntropy`, `penalizePath` and `_max_penalty` there, `path_entropy_size` in `main_eqds.cpp` |
 | `eqds(..).ack_gen_trigger` | every fourth full packet | `_bytes_unacked_threshold` in `eqds.cpp`, 16,384 bytes, which counts headers too |
 | `eqds(..).rto` | 150 µs and 6 full queues | `_min_rto` in `main_eqds.cpp`. Its RTO does not grow |
 | `SWIFT.mss` and `.header` | 4,000 and 0 bytes | `packet_size` in `main_swift.cpp`. A packet has no more bytes than its payload |

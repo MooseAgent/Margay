@@ -1,4 +1,4 @@
-# experiments, on this branch alone: where the instructions of 2 versions are
+# experiments, on this branch alone: instructions of several versions
 name: try
 
 on:
@@ -13,21 +13,16 @@ defaults:
     shell: bash
 
 jobs:
-  try:
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 60
+  count:
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - run: git fetch -q origin main
-      - run: try/machine.sh
-      - run: |
-          try/inputs.sh /tmp
-          for version in "before 33df2d0" "after HEAD"; do
-            set -- $version
-            try/where.py $1 $2 forwarding clos 16 16 20000 1
-            try/where.py $1 $2 dequeued programs leaves=16 each=16 packets=6000 program=dequeued
-            try/where.py $1 $2 dctcp pfabric_2013 ms=30 scheme=dctcp
-            try/where.py $1 $2 uet ue_1_1 8 128.cm gbps=800
-          done
+      - run: git fetch -q origin main try
+      - run: try/count.sh before=33df2d0 split=b48e2be both=eb37438 loop=28df572 inline=a9a114f

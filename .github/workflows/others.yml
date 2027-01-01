@@ -1,0 +1,62 @@
+# experiments, on this branch alone: every other simulator that a page uses, on both machines
+name: others
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  others:
+    name: ${{ matrix.group }} ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        group: [uet, htsim, opera, ns2-pias, expresspass, sird, phost, dcpim, hpcc, irn, conweave, ns3-datacenter, bfc, infiniflow, conga, ns-3, shoal, homa, atlahs, opus, mixnet, astra-sim, ns2, python]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          lscpu | sed -n 's/^ *Model name: */@cpu /p'
+          echo "@char $(echo __CHAR_UNSIGNED__ | gcc -E -P - | tail -1) gcc $(gcc -dumpfullversion) $(ldd --version | head -1)"
+      - run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q ninja-build cmake bison flex libexpat1-dev tcl-dev tk-dev \
+            libotcl1-dev libtclcl1-dev tclcl libx11-dev libxext-dev libboost-dev >apt.log 2>&1 || tail -5 apt.log
+      - if: matrix.group == 'ns2'
+        run: sudo apt-get install -y -q ns2 >/dev/null
+      - if: matrix.group == 'astra-sim'
+        run: sudo apt-get install -y -q protobuf-compiler libprotobuf-dev libopenmpi-dev openmpi-bin >/dev/null
+      - if: matrix.group == 'python'
+        run: sudo apt-get install -y -q python3-scipy >/dev/null
+      # protobuf 3.21 is that of the system. its Python is another version
+      - if: matrix.group == 'opus'
+        run: |
+          sudo apt-get install -y -q protobuf-compiler libprotobuf-dev >/dev/null
+          protoc --version | sed 's/^/@/'
+          python3 -m venv venv
+          venv/bin/pip install -q numpy sympy graphviz pandas tqdm pyyaml protobuf==5.28.2
+          echo "PYTHON=$PWD/venv/bin/python" >>"$GITHUB_ENV"
+      - run: python3 -u try/outputs.py ${{ matrix.group }}
+      - if: failure()
+        run: |
+          for log in target/*/*.log target/*/*/build.log target/*/out/*.log target/*/extern/network_backend/ns-3/build.log; do
+            [ -e "$log" ] || continue
+            echo "== $log"
+            grep -n -i -B2 -A6 'error\|cannot\|not found' "$log" | cut -c1-260 | head -n 60
+            tail -n 5 "$log" | cut -c1-260
+          done
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.group }}-${{ matrix.machine }}
+          path: out
+          retention-days: 7

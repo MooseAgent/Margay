@@ -39,7 +39,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
             self.handle(now, packet, out);
         } else {
             out.free(headers);
-            out.lost(now, move || undeliverable(&fields));
+            out.lost(now, || undeliverable(&fields));
         }
         if has_credits {
             self.hardware.passes(now);

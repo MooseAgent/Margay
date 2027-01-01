@@ -1414,6 +1414,7 @@ impl Transport for Uet {
         self.wake(peer, nic);
     }
 
+    #[inline(never)]
     fn receive<N: Nic<Uet>>(&mut self, port: u32, packet: Packet<Header>, nic: &mut N) {
         match packet.header {
             Header::Request(request) => {

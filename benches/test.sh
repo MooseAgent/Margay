@@ -1,9 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 #
-# checks turns.sh and count.sh with programs made for it: a good run gives its numbers,
-# and a run that fails, prints nothing or prints too much gives an error and no numbers.
-# checks too that the network by hand in floor.rs completes its flows when margay does.
+# checks count.sh with programs made for it: a good run gives its numbers, and a run that fails,
+# prints nothing or prints too much gives an error and no numbers. checks too that the network by
+# hand in floor.rs completes its flows when margay does.
 #
 #   benches/test.sh
 set -eu
@@ -58,15 +58,6 @@ expect() {
     failed=1
 }
 
-turns="$here/turns.sh"
-expect "turns, good runs" 0 "$made/program: 12.0 12.0 12.0" "$turns" 3 '10' "$made/program"
-MODE=failing expect "turns, a run that fails" 1 "" "$turns" 3 '10' "$made/program"
-MODE=silent expect "turns, a run that prints nothing" 1 "" "$turns" 3 '10' "$made/program"
-MODE=twice expect "turns, a run that prints two times" 1 "" "$turns" 3 '10' "$made/program"
-expect "turns, a program that is not there" 1 "" "$turns" 3 '10' "$made/none"
-expect "turns, no times" 1 "" "$turns" 0 '10' "$made/program"
-expect "turns, times that are no number" 1 "" "$turns" x '10' "$made/program"
-
 count="$here/count.sh"
 counts="100.0 instructions, 10.00 misses of 48 KiB, 1.000 misses of 2 MiB"
 PATH="$made:$PATH"
@@ -83,5 +74,5 @@ expect "count, a shorter long run" 1 "" "$count" "$made/program" '20' '10'
 floor() { (cd "$here/.." && cargo test --quiet --locked --features mimalloc --bench floor -- 4 4 50); }
 floor >/dev/null || { echo "FAILED: floor" >&2; failed=1; }
 
-[ "$failed" = 0 ] && echo "benches/test.sh: 17 checks hold"
+[ "$failed" = 0 ] && echo "benches/test.sh: 10 checks hold"
 exit "$failed"

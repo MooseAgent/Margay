@@ -1,50 +1,50 @@
 # Performance
 
-margay is 1.4x to 36x faster than htsim and 42x to 199x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 24 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 48 ns with 100,000 hosts on 1 thread. On 2 threads it takes 14 and 34 ns. A program written by hand for this one fabric takes 14 to 22 ns. A switch program adds 4 to 25 ns, and a shared buffer 1 to 6 ns. A permutation of 101,306 hosts that send 500 kB each with Ultra Ethernet takes 11.7 s on 1 thread.
+margay is 1.3x to 40x faster than htsim and 33x to 220x faster than ns-3 on the same flows. On a leaf-spine fabric at 800 Gb/s it takes 24 ns per packet-hop, one packet transmitted on one link, with 256 hosts and 48 ns with 100,000 hosts on 1 thread. On 2 threads it takes 14 and 34 ns. A program written by hand for this one fabric takes 14 to 22 ns. A switch program adds 4 to 25 ns, and a shared buffer 1 to 6 ns. A permutation of 101,306 hosts that send 500 kB each with Ultra Ethernet takes 11.7 s on 1 thread.
 
 ## Method
 
-The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core). margay is built with Rust 1.100.1, link-time optimization and mimalloc 3.7.3, as the [README](../README.md#installation) shows. Other simulators run as their authors ship them.
+The machine is a cloud VM with 2 cores (Intel Xeon, 2.3 GHz, 48 KiB of L1 data cache and 2 MiB of L2 per core), if nothing else is said. margay is built with Rust 1.100.1, link-time optimization and mimalloc 3.7.3, as the [README](../README.md#installation) shows. Other simulators run as their authors ship them.
 
-We share the machine with others, and run times on it vary by 10% to 50%. Interference only adds time, so we report the least of 6 runs of margay, and of 2 to 6 runs of the other simulator. To compare 2 builds of margay we run the benchmarks `clos` and `ndp` of both in turn and compare medians (`benches/turns.sh`), or count instructions and cache misses with Cachegrind (`benches/count.sh`).
+We share the machine with others, and run times on it vary by 10% to 50%. Interference only adds time, so we report the least of 6 runs. Instructions and cache misses per packet-hop are counted by Cachegrind (`benches/count.sh`).
+
+To compare 2 commits of margay, `benches/compare.py` counts the instructions of both in 6 cases. Without a change in the code the counts agree to within 0.05%. Times say less, because code that lies elsewhere in memory is faster or slower by some percent. So the script links each commit several times with its functions in another order, runs all in turn, and reports the ratio of the times beside that of the first commit to itself. The workflow `performance` runs it on GitHub's runners: for the instructions of every pull request, and by hand for times.
 
 ## Beside other simulators
 
-The table shows the largest scenario of each reproduction. Both simulators run the same flows on 1 thread, and the time is wall-clock time of the whole program. The last column is the range of the speedup over all scenarios that we timed.
+The table shows the largest scenario of each reproduction. Both simulators run the same flows on 1 thread, and the time is wall-clock time of the whole program. `reproductions/times.py` runs them in turn on one core, 3 times each, and takes the least of both. We ran it on GitHub's runners, on 2 or 3 machines for x86 (AMD EPYC 7763, 9V45 and 9V74, Intel Xeon 8573C) and as many for Arm (Neoverse N2 and V3). The times are those of an N2. The last column is the range over all machines and scenarios, with the smaller ones that we timed on our VM.
 
-| Reproduction | Scenario | Simulator | Time | margay | Speedup | Range |
-| --- | --- | --- | --- | --- | --- | --- |
-| [Ultra Ethernet](../reproductions/ue-1.1/README.md) | permutation of 1,024 hosts, 2 MB each | uet-htsim | 9.5 s | 0.29 s | 33x | 4.4x to 36x |
-| [NDP](../reproductions/ndp-2017/README.md) | permutation of 432 hosts, 20 MB each | htsim | 9.3 s | 0.85 s | 11x | 7.4x to 11x |
-| [EQDS](../reproductions/eqds-2022/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 14.0 s | 0.41 s | 34x | 34x |
-| [Swift](../reproductions/swift-2020/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 4.3 s | 0.34 s | 13x | 3.2x to 29x |
-| [MPTCP](../reproductions/mptcp-2011/README.md) | permutation of 128 hosts, 8 subflows each | htsim | 20.3 s | 14.6 s | 1.4x | 1.4x to 1.5x |
-| [Opera](../reproductions/opera-2020/README.md) | 648 hosts at 10% load for 100 ms | opera-sim, from htsim | 83.3 s | 23.8 s | 3.5x | 3.5x to 11x |
-| [pFabric](../reproductions/pfabric-2013/README.md) | 144 hosts at 80% load for 200 ms | ns-2.35 | 351 s | 11.7 s | 30x | 30x |
-| [PIAS](../reproductions/pias-2015/README.md) | 144 hosts at 80% load for 100 ms | ns-2.35 | 180 s | 3.9 s | 46x | 46x |
-| [pHost](../reproductions/phost-2015/README.md) | 144 hosts at 60% load for 100 ms | YAPS | 21.8 s | 5.3 s | 4.1x | 3.9x to 4.1x |
-| [dcPIM](../reproductions/dcpim-2022/README.md) | 144 hosts at 60% load for 10 ms | the authors' own, from YAPS | 36.2 s | 3.2 s | 11x | 11x |
-| [ExpressPass](../reproductions/expresspass-2017/README.md) | 192 hosts at 60% load for 100 ms | ns-2.35 | 26.1 s | 2.3 s | 11x | 11x |
-| [SIRD](../reproductions/sird-2025/README.md) | 144 hosts at 70% load for 10 ms | ns-2.34 | 539 s | 4.9 s | 110x | 110x |
-| [Router buffers](../reproductions/appenzeller-2004/README.md) | 400 TCP flows for 400 s at 155 Mb/s | ns-2.35 | 11.7 s | 1.4 s | 8.6x | 7.3x to 8.6x |
-| [HPCC](../reproductions/hpcc-2019/README.md) | 320 hosts at 50% load for 2 ms | ns-3 | 88.8 s | 2.0 s | 45x | 45x to 63x |
-| [IRN](../reproductions/irn-2018/README.md) | 128 hosts at 40% load for 2 ms | ns-3 | 18.0 s | 0.33 s | 55x | 52x to 55x |
-| [ConWeave](../reproductions/conweave-2023/README.md) | 128 hosts at 80% load for 5 ms | ns-3 | 182 s | 3.4 s | 53x | 42x to 113x |
-| [Reverie](../reproductions/reverie-2024/README.md) | 256 hosts at 60% load for 50 ms | ns-3 | 307 s | 5.2 s | 59x | 59x |
-| [BFC](../reproductions/bfc-2022/README.md) | 128 hosts at 60% load for 4 ms | ns-3 | 116 s | 1.4 s | 83x | 55x to 83x |
-| [InfiniFlow](../reproductions/infiniflow-2026/README.md) | 1,024 hosts, 36,317 flows in 1 ms | ns-3 | 235 s | 5.5 s | 43x | 43x |
-| [ABM](../reproductions/abm-2022/README.md) | 64 hosts at 40% load for 300 ms | ns-3 | 142 s | 1.0 s | 137x | 137x to 156x |
-| [CONGA](../reproductions/conga-2014/README.md) | 32 hosts at 70% load for 300 ms | ns-3 | 122 s | 1.6 s | 75x | 61x to 75x |
-| [DCTCP](../reproductions/dctcp-2010/README.md) | 40 flows for 1 s at 10 Gb/s | ns-3.49 | 13.8 s | 0.13 s | 103x | 103x |
-| [BBR](../reproductions/bbr-2016/README.md) | 1 flow for 60 s at 100 Mb/s, 0.01% loss | ns-3.49 | 20.1 s | 0.10 s | 199x | 70x to 199x |
-| [ASTRA-sim](../bindings/README.md#astra-sim) | all-gather of 1 MB, 16 ranks | ns-3 | 6.9 s | 0.04 s | 164x | 135x to 182x |
-| [Homa](../reproductions/homa-2018/README.md) | 144 hosts at 80% load for 50 ms, W5 | HomaSimulation, on OMNeT++ | 321 s | 3.5 s | 93x | 90x to 141x |
+| Reproduction | Scenario | Simulator | Time | margay | Speedup, x86 | Arm | All |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| [Ultra Ethernet](../reproductions/ue-1.1/README.md) | permutation of 1,024 hosts, 2 MB each | uet-htsim | 9.4 s | 0.29 s | 26x to 27x | 32x to 36x | 4.4x to 36x |
+| [NDP](../reproductions/ndp-2017/README.md) | permutation of 432 hosts, 20 MB each | htsim | 9.9 s | 0.85 s | 8.0x to 8.1x | 11x to 12x | 7.4x to 12x |
+| [EQDS](../reproductions/eqds-2022/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 16.2 s | 0.41 s | 26x to 40x | 36x to 39x | 26x to 40x |
+| [Swift](../reproductions/swift-2020/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 4.2 s | 0.41 s | 9.9x to 11x | 10x to 12x | 3.2x to 29x |
+| [MPTCP](../reproductions/mptcp-2011/README.md) | permutation of 128 hosts, 8 subflows each | htsim | 28.1 s | 18.9 s | 1.3x to 1.5x | 1.5x | 1.3x to 1.5x |
+| [Opera](../reproductions/opera-2020/README.md) | 648 hosts at 10% load for 100 ms | opera-sim, from htsim | 86.9 s | 35.0 s | 3.0x to 3.1x | 2.5x | 2.5x to 11x |
+| [pFabric](../reproductions/pfabric-2013/README.md) | 144 hosts at 80% load for 200 ms | ns-2.35 | 373 s | 14.3 s | 26x to 28x | 26x to 27x | 26x to 30x |
+| [PIAS](../reproductions/pias-2015/README.md) | 144 hosts at 80% load for 100 ms | ns-2.35 | 202 s | 4.0 s | 44x to 50x | 50x | 44x to 50x |
+| [pHost](../reproductions/phost-2015/README.md) | 144 hosts at 60% load for 100 ms | YAPS | 27.3 s | 5.9 s | 4.4x to 4.7x | 4.2x to 4.6x | 3.9x to 4.7x |
+| [dcPIM](../reproductions/dcpim-2022/README.md) | 144 hosts at 60% load for 10 ms | the authors' own, from YAPS | 44.0 s | 3.4 s | 13x | 13x to 15x | 11x to 15x |
+| [ExpressPass](../reproductions/expresspass-2017/README.md) | 192 hosts at 60% load for 100 ms | ns-2.35 | 38.2 s | 2.9 s | 11x to 12x | 13x to 14x | 11x to 14x |
+| [SIRD](../reproductions/sird-2025/README.md) | 144 hosts at 70% load for 10 ms | ns-2.34 | 440 s | 5.0 s | 73x to 87x | 88x to 101x | 73x to 110x |
+| [HPCC](../reproductions/hpcc-2019/README.md) | 320 hosts at 50% load for 2 ms | ns-3 | 101 s | 2.4 s | 40x to 45x | 42x to 48x | 40x to 63x |
+| [IRN](../reproductions/irn-2018/README.md) | 128 hosts at 40% load for 2 ms | ns-3 | 18.3 s | 0.40 s | 40x to 42x | 38x to 46x | 38x to 55x |
+| [ConWeave](../reproductions/conweave-2023/README.md) | 128 hosts at 80% load for 5 ms | ns-3 | 132 s | 3.3 s | 41x | 33x to 40x | 33x to 113x |
+| [Reverie](../reproductions/reverie-2024/README.md) | 256 hosts at 60% load for 50 ms | ns-3 | 205 s | 4.3 s | 48x to 50x | 47x to 54x | 47x to 59x |
+| [BFC](../reproductions/bfc-2022/README.md) | 128 hosts at 60% load for 4 ms | ns-3 | 77.2 s | 1.7 s | 41x to 45x | 45x to 48x | 41x to 83x |
+| [InfiniFlow](../reproductions/infiniflow-2026/README.md) | 1,024 hosts, 36,317 flows in 1 ms | ns-3 | 191 s | 5.0 s | 35x to 37x | 36x to 38x | 35x to 43x |
+| [ABM](../reproductions/abm-2022/README.md) | 64 hosts at 40% load for 300 ms | ns-3 | 162 s | 0.87 s | 164x to 166x | 186x to 199x | 137x to 199x |
+| [CONGA](../reproductions/conga-2014/README.md) | 32 hosts at 70% load for 300 ms | ns-3 | 138 s | 1.8 s | 63x to 65x | 76x to 81x | 61x to 81x |
+| [DCTCP](../reproductions/dctcp-2010/README.md) | 40 flows for 1 s at 10 Gb/s | ns-3.49 | 18.6 s | 0.19 s | 103x to 116x | 90x to 101x | 90x to 116x |
+| [BBR](../reproductions/bbr-2016/README.md) | 1 flow for 60 s at 100 Mb/s, 0.01% loss | ns-3.49 | 27.1 s | 0.15 s | 168x to 220x | 182x to 189x | 70x to 220x |
+| [Homa](../reproductions/homa-2018/README.md) | 144 hosts at 80% load for 50 ms, W5 | HomaSimulation, on OMNeT++ | 456 s | 4.0 s | 80x to 88x | 79x to 115x | 79x to 141x |
 
 htsim is the closest to margay in what it does for a packet, except that its TCP returns ACKs to the sender without the network, so margay simulates more packets in the runs of MPTCP. ns-3 does more: it writes real headers into byte buffers and passes them through an IP layer and a socket, so it can write capture files and talk to real hosts.
 
 The range leaves out 2 extreme cases. At 1% loss the run of BBR takes 457 s in ns-3 and 0.11 s in margay, because `TcpTxBuffer` of ns-3 searches the list of all segments in flight for every segment it sends. And our ns-2 script for [TCP incast](../reproductions/vasudevan-2009/README.md) spends its time polling in Tcl.
 
-On 2 threads the runs of Ultra Ethernet, NDP and Opera take 0.15 s, 0.44 s and 15.3 s.
+On our VM [the smallest router buffers](../reproductions/appenzeller-2004/README.md), 400 TCP flows for 400 s at 155 Mb/s, are 7.3x to 8.6x faster than in ns-2.35. An all-gather of 1 MB over 16 ranks by [ASTRA-sim](../bindings/README.md#astra-sim) is 135x to 182x faster than over its ns-3. The runs of Ultra Ethernet, NDP and Opera take 0.29 s, 0.85 s and 23.8 s there on 1 thread, and 0.15 s, 0.44 s and 15.3 s on 2.
 
 ## Network size
 

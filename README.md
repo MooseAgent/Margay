@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.4x to 36x faster than htsim and 42x to 199x faster than ns-3.
+margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.3x to 40x faster than htsim and 33x to 220x faster than ns-3.
 
 ## Features
 
@@ -37,12 +37,12 @@ The first compares margay with the simulators that the papers used or their auth
 | Mechanism | Scenario | Simulator | Agreement | Speedup |
 | --- | --- | --- | --- | --- |
 | Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 4.4x to 36x |
-| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 45x to 63x |
-| Credit-based flow control | CBFC, PFC and InfiniFlow, 1,024 hosts | ns-3 of the InfiniFlow authors | mean FCT slowdown within 2% | 43x |
-| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 11x |
-| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 90x to 141x |
-| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 42x to 113x |
-| Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 3.5x to 11x |
+| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 40x to 63x |
+| Credit-based flow control | CBFC, PFC and InfiniFlow, 1,024 hosts | ns-3 of the InfiniFlow authors | mean FCT slowdown within 2% | 35x to 43x |
+| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 12x |
+| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 79x to 141x |
+| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 33x to 113x |
+| Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 2.5x to 11x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
 

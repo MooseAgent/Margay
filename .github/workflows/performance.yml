@@ -1,0 +1,40 @@
+# what a change does to the speed, in the summary of the run. started by hand it also compares
+# times: a machine is shared, so they say little without many layouts
+name: performance
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      before:
+        description: the commit or tag to compare this branch with
+        required: true
+      layouts:
+        description: to compare times with, such as 6
+        default: "0"
+
+permissions:
+  contents: read
+
+# fails if any part of a pipe does
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -y -q valgrind
+      - run: benches/compare.py "$BEFORE" HEAD layouts="$LAYOUTS" | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          BEFORE: ${{ inputs.before || github.event.pull_request.base.sha }}
+          LAYOUTS: ${{ inputs.layouts || '0' }}

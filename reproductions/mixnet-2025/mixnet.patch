@@ -1,0 +1,16 @@
+Changes for MixNet's htsim at commit bedf6e02, which is under a BSD license.
+
+dctcp.cpp: with MIXNET_CORRECTED in the environment a window in which no packet was marked is not reduced. Without it the window is cut by alpha / 2 in every RTT as long as alpha is above 0.
+
+--- a/src/clos/dctcp.cpp
++++ b/src/clos/dctcp.cpp
+@@ -59,7 +59,8 @@ DCTCPSrc::receivePacket(Packet& pkt)
+ 	_pkts_seen = 0;
+ 	_pkts_marked = 0;
+ 
+-	if (_alfa>0){
++	static const bool corrected = getenv("MIXNET_CORRECTED") != nullptr;
++	if (corrected ? f > 0 : _alfa>0){
+ 	    _cwnd = _cwnd * (1-_alfa/2);
+ 
+ 	    if (_cwnd<_mss)

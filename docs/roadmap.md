@@ -6,12 +6,12 @@ Items are in order of work, without dates.
 
 0.1.0 is the version whose interfaces are meant to last: a study written against it builds against every 0.1. Before it every public trait, type and name is reviewed.
 
-1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [48 are done](../reproductions/README.md).
+1.0 is the version to rely on. The bar is 30 to 50 reproduced papers and standards. [50 are done](../reproductions/README.md).
 
 ## Reproductions
 
 1. Short and bulk flows at the same time on Opera.
-2. Collectives on fabrics of packet and circuit switches: MixNet, SIGCOMM 2025, and Opus, SIGCOMM 2026.
+2. Collectives on the tori of TPU v4, whose circuit switches also twist a torus and go around a failure. Google has published what it measured.
 
 ## Models
 

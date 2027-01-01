@@ -386,6 +386,49 @@ fn hosts_send_over_circuits() {
     assert_eq!(ends.collect::<Vec<_>>(), expected);
 }
 
+/// each host has 2 fibers on a circuit switch, and the second leads to the first of the next host.
+/// data goes around this ring, and what answers it comes back over the same circuits
+#[test]
+fn hosts_form_a_ring_of_circuits() {
+    let mut network = Network::new(1);
+    let ocs = network.ocs(Duration::ZERO);
+    let hosts = [(); 3].map(|()| {
+        let tcp = || Tcp::new(tcp::Config::new(Duration::from_ms(5)), Algorithm::RENO);
+        let host = network.unattached_host(PerPort::new([tcp(), tcp()]), Listener);
+        for _ in 0..2 {
+            (network.fiber(host, ocs, LINK, &ROOMY, Duration::ZERO)).unwrap();
+        }
+        host
+    });
+    for host in 0..3 {
+        let next = (host + 1) % 3;
+        network.connect(ocs, 2 * host + 1, 2 * next).unwrap();
+        let (to, port) = (hosts[next as usize], Some(1));
+        let flow = Flow::new(to, 0, 20_000);
+        (network.start(Time::ZERO, hosts[host as usize], Flow { port, ..flow })).unwrap();
+    }
+    let (run, nodes, trace) = run(network);
+    let mut heard: Vec<_> = trace
+        .into_iter()
+        .filter_map(|(time, node, record)| match record {
+            Record::App(heard) => Some((time, node, heard)),
+            Record::Loss(loss) => panic!("{loss:?}"),
+            _ => None,
+        })
+        .collect();
+    heard.sort();
+    let at = heard[0].0;
+    let flows = [2, 0, 1].map(|from| Heard::Flow(hosts[from], 0));
+    let expected = (nodes.hosts.iter().zip(flows)).map(|(node, flow)| (at, *node, flow));
+    assert_eq!(heard, expected.collect::<Vec<_>>());
+    for host in &nodes.hosts {
+        let host = run.node(*host).host().unwrap();
+        assert_eq!(host.unfinished_flows(), 0);
+        let bytes = [0, 1].map(|port| host.port(port).counters().bytes);
+        assert!(bytes[0] < 2_000 && bytes[1] > 20_000, "{bytes:?}");
+    }
+}
+
 /// loss of signal is detected. a circuit made at 5 us is lit at 6 us, and up once both receivers
 /// have locked, 500 ns later. a host hears so as light would tell it, and holds a packet that it is
 /// given meanwhile

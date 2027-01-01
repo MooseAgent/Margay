@@ -1534,6 +1534,7 @@ impl<P: PathSelection> Uet<P> {
     }
 
     /// `header` of a path selection came in `packet` at `port`
+    #[inline(never)]
     fn between_paths<N: Nic<Uet<P>>>(
         &mut self,
         port: u32,

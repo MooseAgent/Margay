@@ -386,6 +386,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
     }
 
     /// the segment at `seq` goes on its way
+    #[inline(always)]
     fn leave(&mut self, seq: u64, config: &Config, host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>) {
         let bytes = u64::from(config.mss).min(self.flow.size - seq) as u32 + config.header;
         let kind = match seq < self.snd_max {
@@ -1014,6 +1015,41 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         self.in_each_tdn(|sender| sender.hears(config, heard, host));
     }
 
+    /// whether the algorithm sets cwnd and the pacing rate itself. it does so here
+    fn is_controlled(
+        &mut self,
+        (acked, lost): (u64, u64),
+        heard: Heard,
+        (now, mss): (Time, u64),
+    ) -> bool {
+        let delivery = Delivery {
+            now,
+            mss,
+            acked,
+            lost,
+            delivered: self.rack.as_ref().map_or(0, |rack| rack.board.delivered()),
+            prior_in_flight: heard.prior_in_flight,
+            in_flight: self.flight(),
+            rtt: now - heard.ts_echo,
+            cwnd_limited: self.path.peak.0 + mss > self.path.cwnd,
+            sample: heard.sample,
+            ca_state: match self.path.state {
+                State::Fast(_) => CaState::Recovery,
+                State::Loss => CaState::Loss,
+                _ => CaState::Open,
+            },
+        };
+        let window = self.window();
+        let control = self.path.congestion.on_delivery(&window, &delivery);
+        if let Some(control) = control {
+            (self.path.cwnd, self.pacing_rate) = (control.cwnd, Some(control.pacing_rate));
+            if let (true, Some(rack)) = (control.app_limited, &mut self.rack) {
+                rack.board.mark_app_limited();
+            }
+        }
+        control.is_some()
+    }
+
     /// what an ACK means for the path in use
     fn hears(
         &mut self,
@@ -1041,29 +1077,9 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             _ => 0,
         };
         self.safe_ack = heard.advanced && lost == 0;
-        let delivery = Delivery {
-            now,
-            mss,
-            acked,
-            lost,
-            delivered: self.rack.as_ref().map_or(0, |rack| rack.board.delivered()),
-            prior_in_flight: heard.prior_in_flight,
-            in_flight: self.flight(),
-            rtt: now - ts_echo,
-            cwnd_limited: self.path.peak.0 + mss > self.path.cwnd,
-            sample: heard.sample,
-            ca_state: match self.path.state {
-                State::Fast(_) => CaState::Recovery,
-                State::Loss => CaState::Loss,
-                _ => CaState::Open,
-            },
-        };
-        let window = self.window();
-        if let Some(control) = self.path.congestion.on_delivery(&window, &delivery) {
-            (self.path.cwnd, self.pacing_rate) = (control.cwnd, Some(control.pacing_rate));
-            if let (true, Some(rack)) = (control.app_limited, &mut self.rack) {
-                rack.board.mark_app_limited();
-            }
+        if self.path.congestion.takes_deliveries()
+            && self.is_controlled((acked, lost), heard, (now, mss))
+        {
             return;
         }
         if was_fast && !undone && !matches!(self.path.state, State::Fast(_)) {
@@ -1336,18 +1352,17 @@ impl Prr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::paths::{Moving, Repathing};
     use crate::model::tcp::Algorithm;
     use crate::model::{HostId, SwitchId};
 
     const SEGMENT: u64 = 1_460;
 
     /// a sender with nine segments unacknowledged and its window on the way down to seven
-    fn nine_to_seven() -> Sender<Algorithm, Option<Repathing>> {
+    fn nine_to_seven() -> Sender<Algorithm, ()> {
         let config = Config::new(Duration::from_ms(10));
         let flow = Flow::new(HostId(0), 0, u64::MAX);
         let dst = Address::new(SwitchId(0), 0);
-        let connection = Connection::from(Moving::new(0));
+        let connection = Connection::from(0, 0);
         let mut sender = Sender::new(
             &config,
             Algorithm::RENO,
@@ -1362,7 +1377,7 @@ mod tests {
     }
 
     /// one segment is acknowledged, and what the window then allows is sent, as `fill` would
-    fn acknowledge(sender: &mut Sender<Algorithm, Option<Repathing>>) -> u64 {
+    fn acknowledge(sender: &mut Sender<Algorithm, ()>) -> u64 {
         sender.snd_una += SEGMENT;
         sender.prr(SEGMENT, SEGMENT);
         let sent = (sender.snd_una + sender.path.cwnd - sender.snd_max) / SEGMENT;

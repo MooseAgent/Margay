@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        version: [before=f131bf3, paths=60a53fb]
+        version: [before=f131bf3, paths=ca9341c]
     steps:
       - uses: actions/checkout@v7
         with:

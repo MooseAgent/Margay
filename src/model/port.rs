@@ -955,13 +955,11 @@ impl<G: Copy> Port<G> {
         limit: impl Fn(u8, u64) -> u64,
         out: &mut impl Wire<Shim = G>,
     ) -> Admission {
-        match self.tx.slow & IMPAIRED {
-            0 => self.admit_whole(now, class, packet, limit, out),
-            _ => self.admit_impaired(now, class, packet, limit, out),
-        }
+        self.admit_whole(now, class, packet, limit, out)
     }
 
     /// an outage or a fault: the switch may lose it on its way here
+    #[allow(dead_code)]
     #[cold]
     #[inline(never)]
     fn admit_impaired(

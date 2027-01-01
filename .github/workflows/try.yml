@@ -28,4 +28,4 @@ jobs:
           fetch-depth: 0
       # the first version may be one of main
       - run: git fetch -q origin main
-      - run: try/seeds.sh ${{ (matrix.machine == 'ubuntu-26.04' && 10 || 20) + matrix.copy }}
+      - run: try/seeds.sh ${{ matrix.machine }} ${{ matrix.copy }}

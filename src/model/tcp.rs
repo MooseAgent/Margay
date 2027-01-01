@@ -52,8 +52,11 @@ pub struct Config {
     /// goes on with the window and the RTT of the one before it. an algorithm that sets the
     /// pace itself begins anew. none: each flow has a connection of its own
     pub persistent_connections: Option<IdleRestart>,
-    /// the RTT that the handshake of a connection has measured. without it the first is that of
-    /// its first segment, and an RTO after an incast is longer
+    /// a connection begins with a SYN, and its first segment leaves once the SYN ACK has come.
+    /// none: data goes at once
+    pub handshake: Option<Handshake>,
+    /// for connections that are there already: the RTT that their handshake has measured. without
+    /// it the first is that of the first segment, and an RTO after an incast is longer
     pub handshake_rtt: Option<Duration>,
     /// segments the receiver has room for, the most in flight whatever cwnd allows
     pub receive_window: Option<u32>,
@@ -106,6 +109,16 @@ pub struct Config {
     /// Protective ReRoute (Wetherall et al., SIGCOMM 2023): a connection moves to another path
     /// at every RTO, and its ACKs do each time a segment arrives again, from the second on
     pub protective_reroute: bool,
+}
+
+/// a SYN and a SYN ACK, as large as an ACK. simplified: the ACK of the SYN ACK is that which the
+/// first segment has
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Handshake {
+    /// a SYN without an answer goes again after this long, and then each time after twice as long
+    pub timeout: Duration,
+    /// SYNs at most. a flow without an answer to the last one never begins
+    pub syns: u32,
 }
 
 /// what the RTO is, and when it starts again
@@ -231,7 +244,7 @@ pub enum Header {
     },
     Ack {
         flow: u32,
-        /// first byte not yet received
+        /// first byte not yet received. 0 without `sack`: a SYN ACK
         ack: u64,
         /// the block of bytes that came after a gap and has the segment it acknowledges:
         /// how far above `ack` it starts, and how long it is. `(0, n + 1)`: that segment had
@@ -253,6 +266,8 @@ pub struct Flags(u8);
 impl Flags {
     const FIN: u8 = 1;
     const CWR: u8 = 1 << 7;
+    /// asks for a connection, and has no data
+    pub const SYN: Flags = Flags(1 << 1);
 
     pub const fn new(fin: bool, cwr: bool) -> Flags {
         Flags((fin as u8 * Flags::FIN) | (cwr as u8 * Flags::CWR))
@@ -261,6 +276,10 @@ impl Flags {
     /// it carries the last byte of the flow
     pub const fn fin(self) -> bool {
         self.0 & Flags::FIN != 0
+    }
+
+    pub const fn syn(self) -> bool {
+        self.0 & Flags::SYN.0 != 0
     }
 
     /// cwnd was reduced for ECE, and this is the first new segment since (`EcnMode::Classic`)
@@ -399,6 +418,7 @@ impl Config {
             header: 40,
             initial_window: 2,
             persistent_connections: None,
+            handshake: None,
             handshake_rtt: None,
             receive_window: None,
             min_rto,
@@ -460,6 +480,10 @@ impl<C: CongestionControl> Tcp<C> {
                 .probe_after
                 .is_none_or(|rtos| rtos > 0 && config.recovery == Recovery::Timeout),
             "probe mode begins with an RTO, and needs Recovery::Timeout"
+        );
+        assert!(
+            config.handshake.is_none_or(|handshake| handshake.syns > 0),
+            "a handshake begins with a SYN"
         );
         assert!(
             config.demotion.is_sorted(),
@@ -698,12 +722,28 @@ impl Receiver {
 impl<C: CongestionControl> Tcp<C> {
     fn on_data<N: Nic<Tcp<C>>>(&mut self, packet: Packet<Header>, nic: &mut N) {
         let Header::Data {
-            flow, seq, ts, tag, ..
+            flow,
+            seq,
+            flags,
+            ts,
+            tag,
+            ..
         } = packet.header
         else {
             return;
         };
         let (config, key, tdn) = (&self.config, (packet.src, flow), self.tdn);
+        if flags.syn() {
+            let ack = Header::Ack {
+                flow,
+                ack: 0,
+                sack: (0, 0),
+                ts_echo: ts,
+                ece: false,
+                tdn,
+            };
+            return send_ack(config, (packet.src, flow), ack, nic);
+        }
         let receiver = match self.receivers.entry(key) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(new) => match self.arrived.get_mut(&key) {
@@ -750,7 +790,7 @@ impl<C: CongestionControl> Transport for Tcp<C> {
             sender.go_on(&self.config, *kept);
         }
         sender.use_tdn(self.tdn);
-        sender.fill(&self.config, false, nic);
+        sender.begin(&self.config, nic);
         self.senders.insert(flow.id, Box::new(sender));
     }
 

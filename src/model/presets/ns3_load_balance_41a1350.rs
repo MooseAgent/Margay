@@ -4,7 +4,7 @@ use super::Source;
 use crate::kernel::Duration;
 use crate::model::port::{MarkAt, Marking, Queue, Speed};
 use crate::model::program::conga;
-use crate::model::tcp::{Algorithm, Config, Dctcp, EcnMode, Increase, Reduction, Reno};
+use crate::model::tcp::{Algorithm, Config, Dctcp, EcnMode, Handshake, Increase, Reduction, Reno};
 
 /// the simulator
 pub const SOURCE: Source = Source {
@@ -41,6 +41,10 @@ pub const TCP: Config = Config {
     mss: MSS,
     header: HEADER,
     initial_window: 10,
+    handshake: Some(Handshake {
+        timeout: Duration::from_ms(5),
+        syns: 6,
+    }),
     max_burst: Some(2),
     limited_transmit: true,
     ack_duplicates: false,

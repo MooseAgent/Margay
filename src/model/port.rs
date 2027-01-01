@@ -673,8 +673,7 @@ impl Transmitter {
         self.packets += 1;
         self.bytes += u64::from(packet.bytes());
         if !is_plain {
-            let fields = *packet;
-            return self.transmit_slow(now, Queued { fields, headers }, out);
+            return self.transmit_slow(now, (packet, headers), out);
         }
         let (takes, delay) = profile.wire.of(packet.bytes());
         (self.free_at, self.until) = profile.wire.ends(now.as_ps() + takes);
@@ -693,10 +692,9 @@ impl Transmitter {
     fn transmit_slow<G: Copy>(
         &mut self,
         now: Time,
-        Queued { fields, headers }: Queued<G>,
+        (packet, headers): (&Fields<G>, Slot),
         out: &mut impl Wire<Shim = G>,
     ) {
-        let packet = &fields;
         let sets = self.take_sets();
         self.recover(now);
         if self.slow & (CORRUPTS | IMPAIRED) == 0 {
@@ -970,10 +968,7 @@ impl<G: Copy> Port<G> {
         headers: Slot,
         out: &mut impl Wire<Shim = G>,
     ) -> bool {
-        // what is not inline gets a copy, here and below: a reference would keep the packet in
-        // memory on the usual way too
-        let fields = *packet;
-        self.tx.slow & IMPAIRED != 0 && self.lose_on_its_way(now, Queued { fields, headers }, out)
+        self.tx.slow & IMPAIRED != 0 && self.lose_on_its_way(now, (packet, headers), out)
     }
 
     #[cold]
@@ -981,12 +976,12 @@ impl<G: Copy> Port<G> {
     fn lose_on_its_way(
         &mut self,
         now: Time,
-        packet: Queued<G>,
+        packet: (&Fields<G>, Slot),
         out: &mut impl Wire<Shim = G>,
     ) -> bool {
-        let is_lost = self.tx.faults.as_mut().is_some_and(|faults| {
-            lose(&mut faults.switch, now, &packet.fields, &mut faults.random)
-        });
+        let faults = self.tx.faults.as_mut();
+        let is_lost = faults
+            .is_some_and(|faults| lose(&mut faults.switch, now, packet.0, &mut faults.random));
         if is_lost {
             self.lose(now, LossReason::Silent, packet, out);
         }
@@ -1017,8 +1012,7 @@ impl<G: Copy> Port<G> {
             return Admission::Accepted;
         }
         if self.down().is_some_and(|down| down.drops(now)) {
-            let fields = *packet;
-            return self.lose(now, LossReason::LinkDown, Queued { fields, headers }, out);
+            return self.lose(now, LossReason::LinkDown, (packet, headers), out);
         }
         let limits = self.limits(class);
         let size = (limits.config.size).min(limit(class, self.queues[usize::from(class)].bytes));
@@ -1052,7 +1046,8 @@ impl<G: Copy> Port<G> {
         if !self.fits(now, (class, arrival.bytes()), limit) {
             admission = self.make_room(now, &mut class, &mut arrival, limit, out);
             if admission == Admission::Dropped {
-                return self.lose(now, LossReason::QueueFull, arrival, out);
+                let lost = (&arrival.fields, arrival.headers);
+                return self.lose(now, LossReason::QueueFull, lost, out);
             }
             // cut, and so of another class than the one that is paused
             if self.may_transmit(now, class, arrival.bytes()) {
@@ -1117,7 +1112,8 @@ impl<G: Copy> Port<G> {
                 match ranks.max_by_key(|(_, rank)| *rank) {
                     Some((last, greatest)) if greatest > rank => {
                         let evicted = self.remove(class, last);
-                        self.lose(now, LossReason::QueueFull, evicted, out);
+                        let lost = (&evicted.fields, evicted.headers);
+                        self.lose(now, LossReason::QueueFull, lost, out);
                     }
                     _ => return Admission::Dropped,
                 }
@@ -1498,7 +1494,8 @@ impl<G: Copy> Port<G> {
             for class in 0..self.queues.len() {
                 self.queues[class].bytes = 0;
                 for queued in std::mem::take(&mut self.queues[class].packets) {
-                    self.lose(now, LossReason::LinkDown, queued, out);
+                    let lost = (&queued.fields, queued.headers);
+                    self.lose(now, LossReason::LinkDown, lost, out);
                 }
             }
             self.disarm();
@@ -1775,7 +1772,7 @@ impl<G: Copy> Port<G> {
         &mut self,
         now: Time,
         reason: LossReason,
-        Queued { fields, headers }: Queued<G>,
+        (packet, headers): (&Fields<G>, Slot),
         out: &mut impl Wire<Shim = G>,
     ) -> Admission {
         match (reason, &mut self.tx.faults) {
@@ -1784,7 +1781,7 @@ impl<G: Copy> Port<G> {
         }
         out.free(headers);
         out.lost(now, || {
-            Loss::of(&fields, reason, Some(self.tx.number.into()))
+            Loss::of(packet, reason, Some(self.tx.number.into()))
         });
         Admission::Dropped
     }

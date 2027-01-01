@@ -13,10 +13,10 @@ defaults:
     shell: bash
 
 jobs:
-  hermes:
-    name: ${{ matrix.load }} ${{ matrix.scheme }}
+  web-search:
+    name: web ${{ matrix.load }} ${{ matrix.scheme }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -24,4 +24,28 @@ jobs:
         scheme: [ecmp, letflow, conga, hermes]
     steps:
       - uses: actions/checkout@v7
-      - run: try/hermes.sh ${{ matrix.load }} ${{ matrix.scheme }}
+      - run: try/hermes.sh ${{ matrix.load }} ${{ matrix.scheme }} "none slow" 10 web-search 2000 7000
+  faults:
+    name: faults ${{ matrix.load }} ${{ matrix.scheme }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [30, 50, 70]
+        scheme: [ecmp, letflow, conga, hermes]
+    steps:
+      - uses: actions/checkout@v7
+      - run: try/hermes.sh ${{ matrix.load }} ${{ matrix.scheme }} "drops dup pairs hole" 10 web-search 2000 7000
+  data-mining:
+    name: mining ${{ matrix.load }} ${{ matrix.scheme }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [30, 50, 70, 90]
+        scheme: [ecmp, letflow, conga, hermes]
+    steps:
+      - uses: actions/checkout@v7
+      - run: try/hermes.sh ${{ matrix.load }} ${{ matrix.scheme }} "none slow" 10 data-mining 6000 15000

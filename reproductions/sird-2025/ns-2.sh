@@ -10,8 +10,8 @@
 # simulates so many seconds of sird, homa or expresspass, with links of `core` Gb/s to the spines.
 # Homa divides its classes by the sizes of `workload`. the first run fetches the simulator into
 # target/sird-simulator, with sird-simulator.patch applied, and builds it with the packages
-# tcl-dev, tk-dev, libotcl1-dev and libtclcl1-dev of Debian or Ubuntu. SIRD_SIMULATOR names
-# another place.
+# tcl-dev, tk-dev, libotcl1-dev, libtclcl1-dev and tclcl of Debian or Ubuntu. SIRD_SIMULATOR
+# names another place.
 set -euo pipefail
 
 commit=c5f80e5c26d64ece607a036446336f570eae7908

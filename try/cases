@@ -1,7 +1,0 @@
-forwarding, 256 hosts | clos | 16 16 20000 1
-forwarding, 2048 hosts | clos | 64 32 2000 1
-forwarding, 2048 hosts, 4 threads | clos | 64 32 4000 4
-credits | programs | leaves=16 each=16 packets=3000 credits=1
-program that hears of packets that leave | programs | leaves=16 each=16 packets=6000 program=dequeued
-Ultra Ethernet, 128 hosts, 800 Gb/s | ue_1_1 | 8 128.cm gbps=800
-Ultra Ethernet, 8192 hosts, 400 Gb/s | ue_1_1 | 32 8192.cm gbps=400

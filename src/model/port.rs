@@ -959,14 +959,11 @@ impl<G: Copy> Port<G> {
     ) -> Admission {
         // what is not inline gets a copy of the packet, here and below: a reference would keep it in
         // memory on the usual way too
-        if self.tx.slow & IMPAIRED != 0 {
-            let fields = *packet;
-            return self.admit_impaired(now, class, Queued { fields, headers }, limit, out);
-        }
         self.admit_whole(now, class, (packet, headers), limit, out)
     }
 
     /// an outage or a fault: the switch may lose it on its way here
+    #[allow(dead_code)]
     #[cold]
     #[inline(never)]
     fn admit_impaired(

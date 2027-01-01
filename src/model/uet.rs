@@ -1661,6 +1661,7 @@ impl Receiver {
     }
 
     /// a packet of `bytes` that did not arrive before. true if it was the last of its flow
+    #[inline(always)]
     fn accept<T>(&mut self, psn: u64, bytes: u32, request: &Request<T>, config: &Config) -> bool {
         self.arrived.insert(psn);
         self.rcvd_bytes += u64::from(bytes);

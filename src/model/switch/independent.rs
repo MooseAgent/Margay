@@ -164,36 +164,40 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let ports = self.ports.len() as u32;
         // a packet that goes no further is of no port, and what is no packet is about the port
         // it comes in at
-        inbox.group_by(ports as usize + 1, |from, frame| {
-            let nowhere = (ports, 0, 0);
-            let (group, kind, size) = match frame {
-                Frame::Packet(packet) => match packet.goes_on() {
-                    true => {
-                        let ends = (packet.src(), packet.dst());
-                        let port = routes.after(ends, packet.entropy_mut(), || {
-                            &mut turns[from.edge().0 as usize]
-                        });
-                        match port {
-                            Some(port) if port < ports => {
-                                (port, packet.class().into(), packet.bytes())
-                            }
-                            _ => {
-                                packet.stays();
-                                nowhere
+        inbox.group_by(
+            ports as usize + 1,
+            #[inline(always)]
+            |from, frame| {
+                let nowhere = (ports, 0, 0);
+                let (group, kind, size) = match frame {
+                    Frame::Packet(packet) => match packet.goes_on() {
+                        true => {
+                            let ends = (packet.src(), packet.dst());
+                            let port = routes.after(ends, packet.entropy_mut(), || {
+                                &mut turns[from.edge().0 as usize]
+                            });
+                            match port {
+                                Some(port) if port < ports => {
+                                    (port, packet.class().into(), packet.bytes())
+                                }
+                                _ => {
+                                    packet.stays();
+                                    nowhere
+                                }
                             }
                         }
+                        false => nowhere,
+                    },
+                    // the edges for control ordered sets come after those for packets
+                    Frame::Control(Control::Credits(..)) => {
+                        let edge = from.edge().0;
+                        (edge.checked_sub(ports).unwrap_or(edge), CF_UPDATE, 0)
                     }
-                    false => nowhere,
-                },
-                // the edges for control ordered sets come after those for packets
-                Frame::Control(Control::Credits(..)) => {
-                    let edge = from.edge().0;
-                    (edge.checked_sub(ports).unwrap_or(edge), CF_UPDATE, 0)
-                }
-                Frame::Control(_) => (from.edge().0, NO_PACKET, 0),
-            };
-            Bucket { group, kind, size }
-        });
+                    Frame::Control(_) => (from.edge().0, NO_PACKET, 0),
+                };
+                Bucket { group, kind, size }
+            },
+        );
     }
 
     /// all that a port does up to the end of the visit, with what comes in for it. returns when it

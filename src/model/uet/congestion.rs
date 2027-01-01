@@ -13,8 +13,8 @@ use std::hash::Hash;
 #[non_exhaustive]
 pub struct Feedback<'a, T> {
     pub now: Time,
-    /// headers included. that have arrived since the last ACK, which the receiver counts in units of
-    /// 256, or of the packet that a NACK is for
+    /// that have arrived since the last ACK, which the receiver counts in units of 256, or of the
+    /// packet that a NACK is for. headers included
     pub bytes: u64,
     /// in flight, without these
     pub in_flight: u64,

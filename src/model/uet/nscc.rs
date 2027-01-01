@@ -171,6 +171,7 @@ impl State {
         let Feedback {
             now,
             bytes: newly_rcvd_bytes,
+            in_flight,
             marked,
             rtt,
             ..
@@ -188,7 +189,7 @@ impl State {
             None if config.average_for_invalid => self.avg_delay,
             None => return,
         };
-        if self.quick_adapt(config, feedback, false, marked, delay) {
+        if self.quick_adapt(config, now, in_flight, false, marked, delay) {
             return;
         }
         match (marked, delay >= config.target_qdelay) {
@@ -206,8 +207,14 @@ impl State {
     }
 
     fn on_nack(&mut self, config: &Config, feedback: &Feedback<()>, cause: NackCause) {
-        let bytes = feedback.bytes;
-        if let Some(rtt) = feedback.rtt {
+        let Feedback {
+            now,
+            bytes,
+            in_flight,
+            rtt,
+            ..
+        } = *feedback;
+        if let Some(rtt) = rtt {
             self.update_base_rtt(config, rtt);
         }
         // a trimmed packet waited about as long as a full queue takes to drain
@@ -217,7 +224,7 @@ impl State {
             return;
         }
         self.trigger_qa = true;
-        if !self.quick_adapt(config, feedback, true, true, Duration::ZERO) {
+        if !self.quick_adapt(config, now, in_flight, true, true, Duration::ZERO) {
             self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu);
         }
     }
@@ -253,7 +260,8 @@ impl State {
     fn quick_adapt(
         &mut self,
         config: &Config,
-        feedback: &Feedback<()>,
+        now: Time,
+        in_flight: u64,
         is_loss: bool,
         marked: bool,
         delay: Duration,
@@ -261,7 +269,6 @@ impl State {
         if !config.quick_adapt {
             return false;
         }
-        let now = feedback.now;
         let mut done_or_ignore = false;
         if self.bytes_ignored < self.bytes_to_ignore && marked {
             done_or_ignore = true;
@@ -271,7 +278,7 @@ impl State {
                 && self.achieved_bytes < self.max_wnd >> config.qa_gate
             {
                 self.cwnd = self.achieved_bytes.max(config.mtu);
-                self.bytes_to_ignore = feedback.in_flight;
+                self.bytes_to_ignore = in_flight;
                 self.bytes_ignored = 0;
                 self.trigger_qa = false;
                 done_or_ignore = true;
@@ -286,6 +293,7 @@ impl State {
         done_or_ignore
     }
 
+    #[inline(always)]
     fn proportional_increase(&mut self, config: &Config, newly_rcvd_bytes: u64, delay: Duration) {
         self.fast_increase(config, newly_rcvd_bytes, delay);
         if self.increase_mode {

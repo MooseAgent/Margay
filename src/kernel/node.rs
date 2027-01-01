@@ -73,7 +73,7 @@ pub type OutboxOf<N> = Outbox<<N as Node>::Message, <N as Node>::Body, <N as Nod
 /// node does after it has no effect
 pub struct Outbox<M, B, R> {
     pub bodies: Store<B>,
-    /// no message that leaves before this is one of the visit. `OVER` once a rule is violation
+    /// no message that leaves before this is one of the visit. `OVER` once a rule is broken
     pub(super) from: u64,
     pub(super) edges: Edges,
     /// what is to come, of `Parallel`, and of `Sequential`
@@ -239,7 +239,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         }
     }
 
-    /// the message is of a time before the visit, or a rule was violation before. it may break
+    /// the message is of a time before the visit, or a rule was broken before. it may break
     /// one at an earlier time
     #[cold]
     fn refuse(&mut self, times: (u64, u64), edge: OutEdge) {
@@ -293,7 +293,7 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         self.from = OVER;
     }
 
-    /// the node has violation a rule: nothing it does later counts
+    /// the node has broken a rule: nothing it does later counts
     pub fn has_violation(&self) -> bool {
         self.violation.is_some()
     }

@@ -102,10 +102,10 @@ pub struct Phost {
     waiting: BTreeSet<(u32, Time, HostId, u32)>,
     /// complete flows of which more can come: an RTS on a longer path, or a copy
     complete: BTreeSet<(HostId, u32)>,
-    /// slots left to the packets of a short flow, which need no token
+    /// packet times left to the packets of a short flow, which need no token
     hold: u32,
-    /// the slot of the last token ends
-    slot_ends: Time,
+    /// until then the link is taken by the packets of the tokens so far
+    booked_until: Time,
     /// `timer` is to come
     due: Option<Time>,
     /// packets sent
@@ -165,7 +165,7 @@ impl Phost {
             waiting: BTreeSet::new(),
             complete: BTreeSet::new(),
             hold: 0,
-            slot_ends: Time::ZERO,
+            booked_until: Time::ZERO,
             due: None,
             sent: 0,
             busy: false,
@@ -267,7 +267,7 @@ impl Phost {
         self.receiving.insert((flow.src, flow.id), receiving);
         (self.waiting).insert((packets, flow.start, flow.src, flow.id));
         self.hold = free;
-        if now >= self.slot_ends {
+        if now >= self.booked_until {
             self.token(nic);
         }
     }
@@ -285,7 +285,7 @@ impl Phost {
         let now = nic.now();
         if self.hold > 0 {
             self.hold -= 1;
-            return self.next_slot(packet_time, nic);
+            return self.book(packet_time, nic);
         }
         let mut next = Time::MAX;
         for (left, _, src, id) in &self.waiting {
@@ -319,7 +319,7 @@ impl Phost {
             }
             let to = flow.from;
             self.packet(to, control_size, 0, token, nic);
-            return self.next_slot(packet_time, nic);
+            return self.book(packet_time, nic);
         }
         self.due = (next < Time::MAX).then_some(next);
         if next < Time::MAX {
@@ -327,10 +327,10 @@ impl Phost {
         }
     }
 
-    fn next_slot<N: Nic<Phost>>(&mut self, slot: Duration, nic: &mut N) {
-        self.slot_ends = nic.now() + slot;
-        self.due = Some(self.slot_ends);
-        nic.timer(slot, ());
+    fn book<N: Nic<Phost>>(&mut self, time: Duration, nic: &mut N) {
+        self.booked_until = nic.now() + time;
+        self.due = Some(self.booked_until);
+        nic.timer(time, ());
     }
 
     fn arrive<N: Nic<Phost>>(

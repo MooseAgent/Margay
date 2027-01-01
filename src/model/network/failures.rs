@@ -43,9 +43,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.detection_time = time;
     }
 
-    /// at `time` the link at `port` is cut in both directions, and what is on it is lost. its ports notice after
-    /// `detection_time`: what waits there is lost, and hosts and programs hear of it. the link is
-    /// whole again at `until`, or once every other cut of it has ended too
+    /// at `time` the link at `port` is cut in both directions, and what is on it is lost. its
+    /// ports notice after `detection_time`: what waits there is lost, and hosts and programs hear
+    /// of it. the link is whole again at `until`, or once every other cut of it has ended too
     pub fn link_down(
         &mut self,
         time: Time,
@@ -55,8 +55,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.fail(time, port.into(), Failure::LinkDown { until })
     }
 
-    /// every link at `switch` is cut, as by a switch that fails. other switches find no
-    /// way around unless `reroute` shows them one
+    /// every link at `switch` is cut, as by a switch that fails. other switches find no way around
+    /// unless `reroute` shows them one
     pub fn switch_down(
         &mut self,
         time: Time,
@@ -94,9 +94,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         ports.try_for_each(|port| self.fail(time, PortId::Switch(switch, port), failure))
     }
 
-    /// from `time` on the link at `port` goes on at `speed` in both directions, as with fewer lanes. a
-    /// packet that is leaving goes on as it began. it cannot be faster than it was made, and a
-    /// fiber to an optical circuit switch keeps its speed
+    /// from `time` on the link at `port` goes on at `speed` in both directions, as with fewer
+    /// lanes. a packet that is leaving goes on as it began. it cannot be faster than it was made,
+    /// and a fiber to an optical circuit switch keeps its speed
     pub fn link_speed(
         &mut self,
         time: Time,
@@ -111,8 +111,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
     }
 
-    /// from `time` to `until` `port` sends nothing, and still receives. its link is up again if that is not
-    /// after `time`. takes the place of what this said before, and leaves a link cut that is
+    /// from `time` to `until` `port` sends nothing, and still receives. it sends again if that is
+    /// not after `time`. takes the place of what this said before, and leaves a link cut that is
     pub fn tx_down(
         &mut self,
         time: Time,

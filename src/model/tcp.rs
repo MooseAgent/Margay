@@ -638,7 +638,8 @@ fn dsack(ack: u64, seq: u64) -> (u32, u32) {
     (0, u32::try_from(before).unwrap_or(u32::MAX - 1) + 1)
 }
 
-/// `flow` if it still sends, as `HostEndpoint::new` takes it, and what the path selection keeps of it
+/// `flow` if it still sends, as `HostEndpoint::new` takes it, and what the path selection keeps
+/// of it
 fn sending<C, P: PathSelection>(
     senders: &mut BTreeMap<u32, Box<Sender<C, P>>>,
     flow: Option<u32>,

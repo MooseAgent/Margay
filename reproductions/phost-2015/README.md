@@ -40,7 +40,7 @@ Entries with 3 values are for web search, data mining and IMC10. The paper's mai
 ## Differences
 
 - The paper's switches cut through, and YAPS lets them forward bits at 40 Gb/s that arrive at 10 Gb/s. margay does not, so both run here with switches that store and forward. With cut-through YAPS puts pHost 12%, 1% and 1% behind pFabric, and Fastpass at 1.1x, 2.5x and 2.4x pHost.
-- When every flow of a receiver has used up its window, the receiver looks at them again only when the first pause ends, up to 30 µs later. YAPS does so, and the paper does not say.
+- When every flow of a receiver has used up its window, the receiver looks at them again only when the first `window_timeout` ends, up to 30 µs later. YAPS does so, and the paper does not say.
 - The experiments with deadlines and with 2 tenants are not run.
 
 ## How to run

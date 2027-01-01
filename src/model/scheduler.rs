@@ -1,5 +1,5 @@
 //! which class of a port sends next, where strict priority alone does not say: classes that
-//! take drr, and classes behind a token bucket
+//! take turns, and classes behind a token bucket
 
 use super::drr::Drr;
 use super::port::Queue;

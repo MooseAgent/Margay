@@ -14,6 +14,7 @@ pub struct HostId(pub u32);
 pub struct OcsId(pub u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[non_exhaustive]
 pub enum DeviceId {
     Host(HostId),
     Switch(SwitchId),
@@ -22,6 +23,7 @@ pub enum DeviceId {
 
 /// of a message
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Destination {
     /// whatever is at the far end of a port of the sender
     Port(u32),

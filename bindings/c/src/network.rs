@@ -5,7 +5,7 @@ use margay::kernel::{Duration, Inputs, Node, NodeId, Parallel, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::hpcc_2019 as hpcc_preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
-    ACK_SIZE, HEADER_SIZE, MSS, TELEMETRY_SIZE, TELEMETRY_ACK_SIZE, TIMESTAMP_SIZE,
+    ACK_SIZE, HEADER_SIZE, MSS, TELEMETRY_ACK_SIZE, TELEMETRY_SIZE, TIMESTAMP_SIZE,
 };
 use margay::model::presets::{ue_1_1, uet_htsim_65ea315 as uet_preset};
 use margay::model::program::telemetry::Telemetry;
@@ -127,7 +127,12 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
         }
         "hpcc" => {
             let control = hpcc::Hpcc::new(hpcc_preset::hpcc(line, rtt));
-            let config = hpcc_preset::roce(HEADER_SIZE + TELEMETRY_SIZE, TELEMETRY_ACK_SIZE, true, false);
+            let config = hpcc_preset::roce(
+                HEADER_SIZE + TELEMETRY_SIZE,
+                TELEMETRY_ACK_SIZE,
+                true,
+                false,
+            );
             roce(&topology, nic, (config, control), marking, seed)
         }
         "dctcp" => {
@@ -217,7 +222,7 @@ fn uet(topology: &Topology, nic: u64, seed: u64) -> Result<Made, Fail> {
     let wire = |cable: &Cable| {
         let bdp = bdp(cable.gbps);
         let trimming = Trimming {
-            bytes: uet_preset::HEADER_SIZE,
+            size: uet_preset::HEADER_SIZE,
             class: 0,
             newest: true,
             last_hop: true,

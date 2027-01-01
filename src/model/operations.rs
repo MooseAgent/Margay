@@ -102,6 +102,7 @@ struct Run {
 
 /// in the course of an operation
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum Moment {
     /// what it requires is there
     Ready(OperationId),

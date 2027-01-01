@@ -54,7 +54,7 @@ pub const IRN: Config = Config {
 /// what the queues of a leaf share of `size` bytes, without PFC
 pub const fn lossy(size: u64) -> Buffer {
     Buffer {
-        alpha: Some(Alpha(1, 1)),
+        alpha: Some(Alpha::new(1, 1)),
         ..Buffer::new(size - 24 * 8 * 1_048)
     }
 }
@@ -64,7 +64,7 @@ pub const fn lossless(size: u64) -> Buffer {
     Buffer {
         pfc: Some(Pfc {
             classes: Classes::of(&[1]),
-            xoff: Xoff::Free(Alpha(1, 16)),
+            xoff: Xoff::Free(Alpha::new(1, 16)),
             xon_offset: 0,
         }),
         ..Buffer::new(size - 24 * (8 * 1_048 + 27_096))

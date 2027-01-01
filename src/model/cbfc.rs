@@ -9,6 +9,7 @@
 //! 800 Gb/s a packet can so be off by 0.1 ns for each
 
 use super::Wire;
+use super::checks::{check_range, check_span, check_wait};
 use super::classes::Classes;
 use super::packet::{Fields, Frame};
 use super::port::{HeldBy, Port, PortCounters};
@@ -62,6 +63,18 @@ impl CreditLimit {
 }
 
 impl Cbfc {
+    #[track_caller]
+    pub(super) fn check(&self) {
+        let packet = i32::from(u16::MAX);
+        check_range("cbfc.credit_size", self.credit_size, 1..=u16::MAX.into());
+        check_range("cbfc.overhead", self.overhead, -packet..=packet);
+        // both ends tell by a difference below 2^31 which count is ahead
+        check_range("cbfc.limit", self.limit.credits(), 1..=1 << 30);
+        check_range("cbfc.cf_min_timer", self.cf_min_timer, 0..=1 << 24);
+        check_wait("cbfc.cc_msg_timer", self.cc_msg_timer);
+        check_span("cbfc.latency", self.latency);
+    }
+
     /// credits that a packet of `bytes` takes
     pub fn credits(&self, bytes: u32) -> u32 {
         (bytes.saturating_add_signed(self.overhead)).div_ceil(self.credit_size)
@@ -185,8 +198,6 @@ impl Credits {
         ports: &[Port<G>],
     ) -> Credits {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
-        let beyond = (cbfc.classes.bits().checked_shr(classes as u32)).unwrap_or(0);
-        assert!(beyond == 0, "a lossless class that no port has a queue for");
         let edges = ports.len() as u32;
         let link = |(at, (delays, port)): (u32, ((Duration, Duration), &Port<G>))| {
             let times = [SET, cbfc.cf_min_timer].map(|bytes| port.speed().time(bytes.into()));
@@ -331,9 +342,11 @@ impl Credits {
         let class = packet.class();
         let credits = self.costs.of(class, packet.bytes());
         if self.costs.cbfc.is_lossless(class) && port.next_bytes(class).is_none() {
+            let limit = self.costs.cbfc.limit.credits();
             assert!(
-                credits <= self.costs.cbfc.limit.credits(),
-                "a packet that takes more credits than a port has"
+                credits <= limit,
+                "a packet of {} bytes takes {credits} credits, and cbfc.limit is {limit}",
+                packet.bytes()
             );
             let suffice = self.links[at as usize].suffice(class, credits);
             port.hold(HeldBy::Credits, class, !suffice);

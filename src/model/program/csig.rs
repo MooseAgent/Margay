@@ -7,6 +7,7 @@
 
 use super::{Events, Hop, Program, Signal};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::check_wait;
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
 use std::convert::Infallible;
@@ -70,7 +71,9 @@ impl Meter {
             SignalType::MinAbw => {
                 (u128::from(left) * 1_000_000_000_000 / u128::from(interval)) as u64
             }
-            SignalType::MinRelativeAbw => left * 100 / capacity.max(1),
+            SignalType::MinRelativeAbw => {
+                (u128::from(left) * 100 / u128::from(capacity.max(1))) as u64
+            }
         };
     }
 }
@@ -88,7 +91,7 @@ impl<H> Program<H> for Csig {
     const READS_ENTROPY: bool = false;
 
     fn registers(&self, switch: SwitchId, port: u32) -> Meter {
-        assert!(self.interval > Duration::ZERO, "a rate needs an interval");
+        check_wait("Csig::interval", self.interval);
         Meter {
             signal: self.signal,
             interval: self.interval,

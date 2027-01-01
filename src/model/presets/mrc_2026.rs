@@ -130,7 +130,7 @@ pub mod roce {
     pub const BUFFER: Buffer = Buffer {
         pfc: Some(Pfc {
             classes: Classes::of(&[1]),
-            xoff: Xoff::Free(Alpha(1, 8)),
+            xoff: Xoff::Free(Alpha::new(1, 8)),
             xon_offset: 2 * 4_194,
         }),
         ..Buffer::new(165_200_000)

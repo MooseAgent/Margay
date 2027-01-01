@@ -22,7 +22,7 @@ const LOSSLESS: u8 = 2;
 const POOL: u64 = 1_000_000;
 const HEADROOM: u64 = 50_000;
 
-const SONIC: Sharing = Sharing::Sonic { lossy: Alpha(4, 5) };
+const SONIC: Sharing = Sharing::Sonic { lossy: Alpha::new(4, 5) };
 
 fn reverie(gamma: f64) -> Sharing {
     let congested = 20_000;
@@ -58,9 +58,9 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
         lossless: 1 << LOSSLESS,
         lossy: 1 << LOSSY,
         headroom: HEADROOM,
-        alpha: Alpha(1, 1),
+        alpha: Alpha::new(1, 1),
         is_unscheduled: |_| false,
-        unscheduled_alpha: Alpha(1, 1),
+        unscheduled_alpha: Alpha::new(1, 1),
         sharing,
         xon_offset: 2 * PACKET,
         xon: PACKET,
@@ -119,7 +119,7 @@ fn run_on(queues: [Queue; 3], sharing: Sharing, senders: [(u32, u8, u64); 4], un
 /// a class that has no part of the buffer gets nothing through, though the port it goes to is idle
 #[test]
 fn a_packet_without_room_is_dropped_at_an_idle_port() {
-    let none = Sharing::Sonic { lossy: Alpha(0, 1) };
+    let none = Sharing::Sonic { lossy: Alpha::new(0, 1) };
     let senders = [(4, LOSSY, 10), (0, LOSSY, 0), (0, LOSSY, 0), (0, LOSSY, 0)];
     let ran = run(none, senders, Time::ZERO + Duration::from_us(2));
     assert_eq!((ran.dropped, ran.mmu().used()), (10, (0, 0)));

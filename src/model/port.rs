@@ -4,11 +4,13 @@
 //! 8 bytes and let the IFG vary around 12
 
 use super::Wire;
+use super::checks::DAY;
 use super::classes::{CLASSES, Classes};
 use super::loss::{Loss, LossModel, LossReason, PacketLoss};
 use super::packet::{Control, Ecn, Fields, Frame, PackedTime, Queued, Trim};
 use super::program::EgressMetadata;
 use super::random::Random;
+use super::rate::Rate;
 use super::scheduler::{Scheduler, Shaper};
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Slot, Time};
@@ -33,36 +35,45 @@ pub struct Speed(Duration);
 
 impl Speed {
     /// panics unless 8 bytes take whole picoseconds: `gbps` must divide 64,000
+    #[track_caller]
     pub const fn gbps(gbps: u64) -> Speed {
         Speed::of(64_000, gbps)
     }
 
     /// panics unless 8 bytes take whole picoseconds: `mbps` must divide 64,000,000
+    #[track_caller]
     pub const fn mbps(mbps: u64) -> Speed {
         Speed::of(64_000_000, mbps)
     }
 
+    #[track_caller]
     const fn of(slowest: u64, times: u64) -> Speed {
         assert!(
             times > 0 && slowest.is_multiple_of(times),
-            "8 bytes must take whole picoseconds"
+            "8 bytes have to take whole picoseconds"
         );
         Speed(Duration::from_ps(slowest / times))
     }
 
     /// for a speed that is no whole number of Mb/s, or at which 8 bytes take no whole number of
     /// picoseconds: the caller rounds
+    #[track_caller]
     pub const fn per_byte(time: Duration) -> Speed {
-        Speed::per_8_bytes(time.times(8))
+        Speed::per_8_bytes(Duration::from_ps(time.as_ps().saturating_mul(8)))
     }
 
     /// the same, and 8 times as fine
+    #[track_caller]
     pub const fn per_8_bytes(time: Duration) -> Speed {
-        assert!(time.as_ps() > 0, "a byte takes some time");
+        assert!(
+            time.as_ps() > 0 && time.as_ps() <= Duration::from_s(1).as_ps(),
+            "8 bytes have to take from 1 ps to 1 s"
+        );
         Speed(time)
     }
 
     /// of `links` like this together. panics as `gbps` does
+    #[track_caller]
     pub const fn times(self, links: u64) -> Speed {
         Speed::of(self.0.as_ps(), links)
     }
@@ -77,7 +88,11 @@ impl Speed {
 
     /// whole bytes sent in `time`. of a round-trip time, the bandwidth-delay product
     pub const fn bytes(self, time: Duration) -> u64 {
-        (time.as_ps() as u128 * 8 / self.0.as_ps() as u128) as u64
+        let bytes = time.as_ps() as u128 * 8 / self.0.as_ps() as u128;
+        if bytes > u64::MAX as u128 {
+            return u64::MAX;
+        }
+        bytes as u64
     }
 }
 
@@ -89,7 +104,7 @@ pub struct Link {
     pub preamble: u32,
     /// inter-frame gap in bytes: 12 in Ethernet
     pub ifg: u32,
-    /// propagation delay. `Network` adds the latency of a switch at the far end
+    /// propagation delay, 1 day at most. `Network` adds the latency of a switch at the far end
     pub delay: Duration,
     /// packets that it corrupts
     pub loss: LossModel,
@@ -391,14 +406,48 @@ impl Limits {
     }
 }
 
-/// why a port cannot have these queues. what has no meaning is refused before the run
+/// why a link cannot be like this. what has no meaning is refused before the run
+pub(super) fn check_link(link: &Link) -> Result<(), &'static str> {
+    let most = u32::from(u16::MAX);
+    first_broken(&[
+        (
+            link.preamble <= most && link.ifg <= most,
+            "preamble and ifg are 65,535 bytes at most",
+        ),
+        (link.delay <= DAY, "delay is 1 day at most"),
+        (
+            link.retry.is_none_or(|delay| delay <= DAY),
+            "retry is 1 day at most",
+        ),
+    ])
+}
+
+fn first_broken(rules: &[(bool, &'static str)]) -> Result<(), &'static str> {
+    let broken = rules.iter().find(|(holds, _)| !holds);
+    broken.map_or(Ok(()), |(_, rule)| Err(rule))
+}
+
+/// packets of `classes` leave their queues at the head alone and enter as they came
+pub(super) fn are_fifo<'a>(
+    queues: impl IntoIterator<Item = &'a Queue>,
+    classes: Classes,
+) -> bool {
+    (0..).zip(queues).all(|(class, queue)| {
+        let among = |class: u8| classes.has(class);
+        let trims = (queue.trimming).is_some_and(|to| among(class) || among(to.class));
+        !trims && (!among(class) || queue.discipline == QueueDiscipline::Fifo)
+    })
+}
+
+/// why a port cannot have these queues
 pub(super) fn check_queues(queues: &[Queue]) -> Result<(), &'static str> {
     let is_plain = |queue: &Queue| queue.round_robin.is_none() && queue.shaper.is_none();
     let runs = queues.chunk_by(|a, b| a.round_robin.is_some() == b.round_robin.is_some());
     let in_turn = runs.filter(|run| run[0].round_robin.is_some()).count();
     let is_right =
         |marking: Marking| marking.kmin <= marking.kmax && marking.pmax <= Marking::ALWAYS;
-    let rules = [
+    let sends = |shaper: Shaper| shaper.rate > Rate::default() && shaper.burst > 0;
+    first_broken(&[
         (!queues.is_empty(), "a port has a queue at least"),
         (queues.len() <= CLASSES, "a port has 32 classes at most"),
         (
@@ -428,14 +477,16 @@ pub(super) fn check_queues(queues: &[Queue]) -> Result<(), &'static str> {
             "a class with a quantum of 0 never sends",
         ),
         (
+            (queues.iter()).all(|queue| queue.shaper.is_none_or(sends)),
+            "the rate and the burst of a shaper are above 0",
+        ),
+        (
             queues
                 .iter()
                 .all(|queue| queue.marking.is_none_or(is_right)),
             "marking begins no later than it is certain, with a probability of 1 at most",
         ),
-    ];
-    let broken = rules.iter().find(|(holds, _)| !holds);
-    broken.map_or(Ok(()), |(_, rule)| Err(rule))
+    ])
 }
 
 impl Profile {
@@ -1035,10 +1086,9 @@ impl<G: Copy> Port<G> {
         let bytes = packet.bytes();
         // checked while the port is idle too: a class it lacks is a mistake in the set-up,
         // and would otherwise show as drops under load
-        assert!(
-            usize::from(class) < self.tx.profile.classes.len(),
-            "a packet of a class the port has no queue for"
-        );
+        if usize::from(class) >= self.tx.profile.classes.len() {
+            self.lacks_queue(class);
+        }
         if self.may_transmit(now, class, bytes) {
             (self.tx).transmit(now, class, (packet, headers), self.queued, out);
             return Admission::Accepted;
@@ -1644,16 +1694,13 @@ impl<G: Copy> Port<G> {
 
     /// a packet of these classes leaves its queue at the head alone and enters as it came
     pub fn is_fifo(&self, classes: Classes) -> bool {
-        let among = |class: u8| classes.has(class);
-        (0..).zip(&self.tx.profile.classes).all(|(class, limits)| {
-            let Queue {
-                trimming,
-                discipline,
-                ..
-            } = limits.config;
-            let trims = trimming.is_some_and(|to| among(class) || among(to.class));
-            !trims && (!among(class) || discipline == QueueDiscipline::Fifo)
-        })
+        are_fifo(self.tx.profile.classes.iter().map(|class| &class.config), classes)
+    }
+
+    #[cold]
+    fn lacks_queue(&self, class: u8) -> ! {
+        let (port, queues) = (self.tx.number, self.classes());
+        panic!("a packet of class {class} at port {port}, which has {queues} queues");
     }
 
     /// class of the packet sent last

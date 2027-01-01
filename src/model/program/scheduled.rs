@@ -5,6 +5,7 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::directory::Directory;
 use crate::model::packet::{Fields, SwitchId};
 use crate::model::routes::Routes;
 use std::convert::Infallible;
@@ -73,6 +74,13 @@ impl<H> Program<H> for ScheduledRouting {
 
     const EVENTS: Events = Events::NONE.ingress();
     const READS_ENTROPY: bool = false;
+
+    fn check(&self, _: &Directory) -> Result<(), String> {
+        match self.0.slices() {
+            0 => Err("has no routes, which Network::routing_schedule makes".into()),
+            _ => Ok(()),
+        }
+    }
 
     fn ingress<X: Asic<H, Self>>(
         &mut self,

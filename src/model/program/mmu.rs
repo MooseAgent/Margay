@@ -7,7 +7,8 @@
 //! class, and a packet for which it has no room is dropped
 
 use super::{Descriptor, Events, Queues, TrafficManager};
-use crate::model::buffer::Alpha;
+use crate::model::buffer::{Alpha, MOST};
+use crate::model::checks::{SHARE, check_range};
 use crate::model::classes::{CLASSES, Classes};
 use crate::model::port::Admission;
 use std::collections::VecDeque;
@@ -16,7 +17,7 @@ use std::convert::Infallible;
 /// it takes the place of `Network::buffer`: the queues of a port may hold any size
 #[derive(Clone, Debug)]
 pub struct Config<H> {
-    /// bytes, with all headroom
+    /// bytes, with all headroom, up to 2^40
     pub size: u64,
     /// what is in neither, such as CNPs, does not count
     pub lossless: Classes,
@@ -93,11 +94,26 @@ fn class_of(at: usize) -> u8 {
 }
 
 impl<H: Clone> Mmu<H> {
+    #[track_caller]
     pub fn new(config: Config<H>) -> Mmu<H> {
+        check_range("size", config.size, 1..=MOST);
+        check_range("headroom", config.headroom, 0..=MOST);
+        check_range("xon_offset", config.xon_offset, 0..=MOST);
+        let both = Classes::from_bits(config.lossless.bits() & config.lossy.bits());
         assert!(
-            config.lossless.bits() & config.lossy.bits() == 0,
-            "a class is lossless or lossy"
+            both == Classes::default(),
+            "lossless and lossy both have {both:?}, and a class is one of them"
         );
+        match config.sharing {
+            Sharing::Sonic { lossy } => assert!(
+                lossy.is_share(),
+                "sharing.lossy is {lossy:?}, and has to be a part of the buffer"
+            ),
+            Sharing::Reverie { gamma, congested } => {
+                check_range("sharing.gamma", gamma, SHARE);
+                check_range("sharing.congested", congested, 1..=u64::MAX);
+            }
+        }
         Mmu {
             config,
             used: 0,
@@ -122,9 +138,10 @@ impl<H: Clone> Mmu<H> {
         self.packets = vec![VecDeque::new(); slots];
         let lossless = u64::from(self.config.lossless.bits().count_ones() * ports);
         self.reserved = lossless * self.config.headroom;
+        let Config { headroom, size, .. } = self.config;
         assert!(
-            self.reserved < self.config.size,
-            "headroom takes the whole buffer"
+            self.reserved < size,
+            "headroom is {headroom} for each of {lossless} queues, and size is {size}"
         );
     }
 

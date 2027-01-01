@@ -1,5 +1,6 @@
 //! what runs above the transport at a host: it starts flows and hears of their end
 
+use super::checks::{check_range, check_span};
 use super::directory::{Destination, HostId, OcsId, Source};
 use super::host::Flow;
 use super::packet::Connections;
@@ -121,12 +122,16 @@ pub struct Completion {
 
 impl RingAllReduce {
     /// `compute`: from the end of a step to the start of the next, to reduce a chunk
+    #[track_caller]
     pub fn new(
         [prev, next]: [HostId; 2],
         chunk: u64,
         steps: u32,
         compute: Duration,
     ) -> RingAllReduce {
+        check_range("chunk", chunk, 1..=u64::MAX);
+        check_range("steps", steps, 1..=u32::MAX);
+        check_span("compute", compute);
         RingAllReduce {
             prev,
             next,
@@ -146,8 +151,9 @@ impl RingAllReduce {
     /// `next`: `Application::sent` has not come for them, or for one before them. a program that
     /// waits for its own send in every step has room for 1. NCCL has room for 2: a chunk of an
     /// all-reduce takes 4 of its 8 buffers (`NCCL_STEPS`)
+    #[track_caller]
     pub fn window(mut self, chunks: u32) -> RingAllReduce {
-        assert!(chunks > 0, "a window of no chunk");
+        check_range("chunks", chunks, 1..=u32::MAX);
         self.window = chunks;
         self
     }

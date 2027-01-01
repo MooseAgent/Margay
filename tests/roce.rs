@@ -367,7 +367,7 @@ fn a_lossless_class_loses_nothing() {
     };
     let pfc = Pfc {
         classes: 1 << 1,
-        xoff: Xoff::Free(Alpha(1, 16)),
+        xoff: Xoff::Free(Alpha::new(1, 16)),
         xon_offset: 0,
     };
     let lossless = (ROOMY.0, Some(buffer(Some(pfc))), LOSSLESS);

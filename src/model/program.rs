@@ -22,7 +22,7 @@ pub mod ucmp;
 
 pub use managed::{Managed, Queues, TrafficManager};
 
-use super::directory::{Destination, Source};
+use super::directory::{Destination, Directory, Source};
 use super::packet::{Address, CONTROL, Connections, Descriptor, Fields, Headers, Packet, SwitchId};
 use super::port::{Admission, PortView, Speed};
 use super::random::Random;
@@ -154,6 +154,11 @@ pub trait Program<H>: Clone + Send {
     /// an outage of the link of `port` has begun, during another perhaps, or the link is up again:
     /// `Port::is_up` says which
     fn link_changed<X: Asic<H, Self>>(&mut self, _port: u32, _asic: &mut X) {}
+    /// before the run, once for all switches that run it: why it cannot run in a network that is
+    /// wired like this
+    fn check(&self, _directory: &Directory) -> Result<(), String> {
+        Ok(())
+    }
     /// what `egress` starts with at `port` of `switch`
     fn registers(&self, _switch: SwitchId, _port: u32) -> Self::Registers {
         Self::Registers::default()

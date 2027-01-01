@@ -55,9 +55,9 @@ pub fn reverie<H>() -> Config<H> {
         lossless: Classes::of(&[2, RDMA_CLASS]),
         lossy: Classes::of(&[TCP_CLASS]),
         headroom: 18_456,
-        alpha: Alpha(1, 1),
+        alpha: Alpha::new(1, 1),
         is_unscheduled: |_| false,
-        unscheduled_alpha: Alpha(1_024, 1),
+        unscheduled_alpha: Alpha::new(1_024, 1),
         sharing: Sharing::Reverie {
             gamma: 0.999,
             congested: 20_480,
@@ -70,7 +70,7 @@ pub fn reverie<H>() -> Config<H> {
 /// what the paper compares with
 pub fn sonic<H>() -> Config<H> {
     Config {
-        sharing: Sharing::Sonic { lossy: Alpha(4, 5) },
+        sharing: Sharing::Sonic { lossy: Alpha::new(4, 5) },
         ..reverie()
     }
 }

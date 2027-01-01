@@ -51,6 +51,15 @@ impl Classes {
         (class as usize) < CLASSES && self.0 >> class & 1 != 0
     }
 
+    pub(super) const fn is_within(self, others: Classes) -> bool {
+        self.0 & !others.0 == 0
+    }
+
+    /// one is in both
+    pub(super) const fn meets(self, others: Classes) -> bool {
+        self.0 & others.0 != 0
+    }
+
     pub(super) const fn from_bits(bits: u32) -> Classes {
         Classes(bits)
     }

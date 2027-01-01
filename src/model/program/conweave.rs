@@ -8,6 +8,7 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_class, check_control, check_range, check_span};
 use crate::model::classes::Classes;
 use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
@@ -187,8 +188,16 @@ impl<F> Flows<F> {
 }
 
 impl ConWeave {
+    #[track_caller]
     pub fn new(config: Config) -> ConWeave {
-        assert!(config.paths > 0, "a flow needs a path");
+        check_range("paths", config.paths, 1..=u32::MAX);
+        check_span("reply", config.reply);
+        check_span("inactive", config.inactive);
+        check_span("path_busy", config.path_busy);
+        check_span("resume_extra", config.resume_extra);
+        check_span("resume_default", config.resume_default);
+        check_class("control_class", config.control_class);
+        check_control("control_size", config.control_size);
         ConWeave {
             config,
             epoch: 0,

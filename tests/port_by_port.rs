@@ -844,7 +844,7 @@ impl Dice {
     }
 
     fn buffer(&mut self, lossless: u32) -> Buffer {
-        let alpha = |dice: &mut Dice| dice.one(&[Alpha(1, 8), Alpha(1, 1), Alpha(8, 1)]);
+        let alpha = |dice: &mut Dice| dice.one(&[Alpha::new(1, 8), Alpha::new(1, 1), Alpha::new(8, 1)]);
         let by_credits = lossless != 0 && self.is(50);
         let cbfc = by_credits.then(|| self.credits(lossless));
         // 12 ports at most

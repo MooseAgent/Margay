@@ -42,7 +42,8 @@ pub const fn switch(mtu: u32) -> program::bolt::Config {
     program::bolt::Config {
         congestion_threshold: mtu as u64,
         mtu,
-        notification: (ACK_SIZE, 0),
+        notification_size: ACK_SIZE,
+        notification_class: 0,
         proactive_ramp_up: true,
         supply_matching: true,
     }

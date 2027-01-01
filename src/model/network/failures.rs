@@ -4,6 +4,7 @@
 use super::{CableEnd, Network, NetworkError, NodeMap, PortId};
 use crate::kernel::{Duration, InputError, Inputs, NodeId, Time};
 use crate::model::app::Application;
+use crate::model::checks::check_span;
 use crate::model::directory::HostId;
 use crate::model::host::{MessageHandler, Transport};
 use crate::model::loss::PacketLoss;
@@ -39,7 +40,9 @@ pub type NodeInputs<I, J> = Vec<(Time, NodeId, Input<I, J>)>;
 impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T, A, S> {
     /// how long a port takes to notice that its link is down. until then it sends on, and that is
     /// lost. none unless this says so
+    #[track_caller]
     pub fn detection_time(&mut self, time: Duration) {
+        check_span("time", time);
         self.detection_time = time;
     }
 

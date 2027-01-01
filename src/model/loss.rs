@@ -1,5 +1,6 @@
 //! packets that do not get through: what a link loses, and what the trace says of each
 
+use super::checks::{SHARE, check_range};
 use super::classes::Classes;
 use super::packet::{Address, Fields, SwitchId};
 use super::random::Random;
@@ -23,8 +24,9 @@ impl LossModel {
     pub const ALL: LossModel = LossModel::Every(NonZeroU64::MIN);
 
     /// `Bernoulli` with this share of all packets, up to 1
+    #[track_caller]
     pub fn random(rate: f64) -> LossModel {
-        assert!((0.0..=1.0).contains(&rate), "a loss rate of {rate}");
+        check_range("rate", rate, SHARE);
         if rate == 1.0 {
             return LossModel::ALL;
         }

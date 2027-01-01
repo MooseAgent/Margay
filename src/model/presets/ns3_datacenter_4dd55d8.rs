@@ -152,7 +152,7 @@ pub const fn buffer(headroom: u64) -> Buffer {
     Buffer {
         pfc: Some(Pfc {
             classes: Classes::of(&[1]),
-            xoff: Xoff::Free(Alpha(1, 8)),
+            xoff: Xoff::Free(Alpha::new(1, 8)),
             xon_offset: 0,
         }),
         ..Buffer::new((4 << 20) + headroom)
@@ -162,8 +162,8 @@ pub const fn buffer(headroom: u64) -> Buffer {
 /// `ActiveBufferManagement`, for TCP with ACKs in class 0 and data in class 1
 pub fn abm() -> abm::Config<Header> {
     abm::Config {
-        alphas: Arc::new([Alpha(1, 1), Alpha(1, 2)]),
-        unscheduled_alpha: Alpha(1_024, 1),
+        alphas: Arc::new([Alpha::new(1, 1), Alpha::new(1, 2)]),
+        unscheduled_alpha: Alpha::new(1_024, 1),
         congested: |queued, _| queued.min(28_000) * 1_024 / 28_000,
         ..abm_2022::abm()
     }

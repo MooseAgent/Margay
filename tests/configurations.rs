@@ -123,7 +123,7 @@ impl Edges for Alpha {
         named(
             numbers
                 .into_iter()
-                .flat_map(|a| numbers.map(|b| Alpha(a, b))),
+                .flat_map(|a| numbers.map(|b| Alpha::new(a, b))),
         )
     }
 }
@@ -1336,7 +1336,7 @@ fn uet_rccc() {
 
 #[test]
 fn program_abm() {
-    let alphas = [vec![], vec![Alpha(1, 2)], vec![Alpha(1, 0); 2]];
+    let alphas = [vec![], vec![Alpha::new(1, 2)], vec![Alpha::new(1, 0); 2]];
     let base = abm_2022::abm();
     let cases = each!(
         base,
@@ -1609,10 +1609,10 @@ fn program_mmu() {
         lossless: 1 << 1,
         lossy: 1 << 0,
         headroom: 20_000,
-        alpha: Alpha(1, 1),
+        alpha: Alpha::new(1, 1),
         is_unscheduled: |_| false,
-        unscheduled_alpha: Alpha(1, 1),
-        sharing: Sharing::Sonic { lossy: Alpha(4, 5) },
+        unscheduled_alpha: Alpha::new(1, 1),
+        sharing: Sharing::Sonic { lossy: Alpha::new(4, 5) },
         xon_offset: 2_000,
         xon: 1_000,
     };

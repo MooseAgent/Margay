@@ -5,6 +5,7 @@
 //! channels of Dally and Seitz (1987)
 
 use super::{Asic, Descriptor, Events, Program};
+use crate::model::directory::Directory;
 use crate::model::packet::SwitchId;
 use std::cmp::Ordering;
 use std::convert::Infallible;
@@ -21,8 +22,14 @@ pub struct DimensionOrder {
 
 impl DimensionOrder {
     /// `shape`: `Torus::shape`
+    #[track_caller]
     pub fn new(shape: &[u32]) -> DimensionOrder {
-        let switches: u32 = shape.iter().product();
+        let switches = (shape.iter()).try_fold(1u32, |count, size| count.checked_mul(*size));
+        let switches = switches.filter(|count| *count <= u16::MAX.into());
+        let switches = switches.filter(|_| shape.iter().all(|size| *size >= 2));
+        let switches = switches.unwrap_or_else(|| {
+            panic!("shape is {shape:?}: a ring has 2 switches at least, and a torus 65,535 at most")
+        });
         let mut coordinates = Vec::new();
         for switch in 0..switches {
             let mut stride = switches;
@@ -61,6 +68,31 @@ impl<H> Program<H> for DimensionOrder {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+
+    fn check(&self, directory: &Directory) -> Result<(), String> {
+        let switches: u32 = self.shape.iter().product();
+        let mut stride = switches;
+        let is_torus = (0..).zip(self.shape.iter()).all(|(dimension, size)| {
+            let above = stride;
+            stride /= size;
+            (0..switches).all(|at| {
+                let first = at - at % above;
+                let ahead = first + (at + stride) % above;
+                let before = first + (at + above - stride) % above;
+                // `TorusIds` has the order of the ports
+                let ends = match at % above / stride {
+                    0 => [ahead, before],
+                    _ => [before, ahead],
+                };
+                let port = |side: u32| directory.neighbor(SwitchId(at), 2 * dimension + side);
+                [port(0), port(1)] == ends.map(|end| Some(SwitchId(end)))
+            })
+        });
+        match is_torus {
+            true => Ok(()),
+            false => Err(format!("is for a torus of shape {:?}", self.shape)),
+        }
+    }
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
         let (own, dst) = (self.at(asic.switch()), self.at(packet.dst().switch()));

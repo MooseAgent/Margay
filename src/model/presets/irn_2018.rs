@@ -45,7 +45,7 @@ pub const IRN: Config = Config {
 
 /// two BDPs for each of a switch's ports, as one buffer
 pub const LOSSY: Buffer = Buffer {
-    alpha: Some(Alpha(1, 1)),
+    alpha: Some(Alpha::new(1, 1)),
     ..Buffer::new(2 * BDP * FABRIC.k as u64)
 };
 

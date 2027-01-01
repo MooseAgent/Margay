@@ -111,7 +111,7 @@ impl Ran {
 #[test]
 fn congested_queues_share_a_buffer_by_dynamic_thresholds() {
     let size = 1_000_000;
-    for (alpha, share) in [(Alpha(1, 1), 1.0), (Alpha(1, 4), 0.25), (Alpha(8, 1), 8.0)] {
+    for (alpha, share) in [(Alpha::new(1, 1), 1.0), (Alpha::new(1, 4), 0.25), (Alpha::new(8, 1), 8.0)] {
         for k in [1u32, 2, 4] {
             let buffer = Buffer {
                 alpha: Some(alpha),
@@ -144,9 +144,9 @@ fn abm_gives_the_queues_of_a_class_what_one_would_have() {
     let (size, alpha) = (1_000_000, 0.5);
     let abm = |congested: fn(u64, u64) -> u64| {
         let abm = Abm::new(abm::Config {
-            alphas: Arc::new([Alpha(1, 2); 2]),
+            alphas: Arc::new([Alpha::new(1, 2); 2]),
             is_unscheduled: |_: &Header| false,
-            unscheduled_alpha: Alpha(0, 1),
+            unscheduled_alpha: Alpha::new(0, 1),
             interval: Duration::from_us(2),
             congested,
         });
@@ -295,7 +295,7 @@ fn a_pause_stops_flows_that_meet_no_congestion() {
     };
     let pfc = Pfc {
         classes: 1 << 1,
-        xoff: Xoff::Free(Alpha(1, 8)),
+        xoff: Xoff::Free(Alpha::new(1, 8)),
         xon_offset: 2 * PACKET,
     };
     // host 1 and 2 send to 0. host 1 sends to 3 after that
@@ -319,7 +319,7 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
         let buffer = Buffer {
             pfc: Some(Pfc {
                 classes: 1 << 1,
-                xoff: Xoff::Free(Alpha(1, 8)),
+                xoff: Xoff::Free(Alpha::new(1, 8)),
                 xon_offset: 0,
             }),
             watermark: true,
@@ -352,10 +352,10 @@ fn ingress_ports_share_a_buffer_by_dynamic_xoff() {
 fn a_buffer_fares_the_same_in_both_orders() {
     const HOSTS: u32 = 24;
     let buffer = Buffer {
-        alpha: Some(Alpha(1, 2)),
+        alpha: Some(Alpha::new(1, 2)),
         pfc: Some(Pfc {
             classes: 1 << 1,
-            xoff: Xoff::Free(Alpha(1, 4)),
+            xoff: Xoff::Free(Alpha::new(1, 4)),
             xon_offset: 20_000,
         }),
         watermark: true,

@@ -231,7 +231,7 @@ fn a_lossless_class_goes_on_after_a_cut() {
             network.buffer(Buffer {
                 pfc,
                 cbfc,
-                alpha: Some(Alpha(1, 1)),
+                alpha: Some(Alpha::new(1, 1)),
                 ..Buffer::new(1 << 20)
             });
             let switch = network.switch(LATENCY);

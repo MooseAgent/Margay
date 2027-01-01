@@ -62,7 +62,7 @@ pub const MARKING: Marking = Marking {
 pub const BUFFER: Buffer = Buffer {
     pfc: Some(Pfc {
         classes: Classes::of(&[1]),
-        xoff: Xoff::Free(Alpha(1, 1)),
+        xoff: Xoff::Free(Alpha::new(1, 1)),
         xon_offset: 3_000,
     }),
     ..Buffer::new(12_000_000 - 32 * 8 * 22_400)

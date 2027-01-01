@@ -133,11 +133,11 @@ where
     if let buffer @ 1.. = options.get("buffer", 0) {
         let pfc = Pfc {
             classes: 0b10,
-            xoff: Xoff::Free(Alpha(1, 1)),
+            xoff: Xoff::Free(Alpha::new(1, 1)),
             xon_offset: 1 << 16,
         };
         network.buffer(Buffer {
-            alpha: Some(Alpha(1, 1)),
+            alpha: Some(Alpha::new(1, 1)),
             pfc: (buffer == 2).then_some(pfc),
             ..Buffer::new(options.get("size", 1 << 30))
         });

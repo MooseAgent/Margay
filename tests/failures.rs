@@ -551,7 +551,7 @@ fn a_lossless_class_goes_on_after_a_fault() {
         let mut network = Network::new(1);
         network.buffer(Buffer {
             cbfc: Some(ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000))),
-            alpha: Some(Alpha(1, 1)),
+            alpha: Some(Alpha::new(1, 1)),
             ..Buffer::new(1 << 20)
         });
         let switch = network.switch(LATENCY);

@@ -249,6 +249,11 @@ fn on_the_wire(bytes: u32) -> u16 {
     bytes as u16
 }
 
+#[cold]
+fn no_state(class: u8, ttl: u8) -> State {
+    panic!("a packet of class {class} with a TTL of {ttl}: they are 0 to 31 and 1 to 127")
+}
+
 impl<G> Fields<G> {
     #[inline(always)]
     pub fn dst(&self) -> Address {
@@ -467,7 +472,7 @@ impl<H> Packet<H> {
             entropy: self.entropy,
             rank: self.rank,
             bytes: on_the_wire(self.bytes),
-            state: state.expect("a class below 32 and a TTL from 1 to 127"),
+            state: state.unwrap_or_else(|| no_state(self.class, self.ttl)),
             shim: (),
         };
         (fields, self.header)

@@ -2,7 +2,7 @@
 
 use super::app::{Application, Host, ReceivedFlow};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
-use super::classes::Classes;
+use super::classes::{CLASSES, Classes};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
 use super::loss::{Loss, LossReason};
@@ -49,6 +49,12 @@ impl Flow {
 
     /// `T` can give it what it asks for
     pub(super) fn check<T: Transport>(&self) {
+        let class = self.class.unwrap_or(0);
+        assert!(
+            usize::from(class) < CLASSES,
+            "flow {} asks for class {class}, and the classes of a port are 0 to 31",
+            self.id
+        );
         assert!(
             self.class.is_none() || T::USES_FLOW_CLASS,
             "flow {} asks for a traffic class, and its transport picks them itself",

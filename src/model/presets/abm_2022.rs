@@ -42,12 +42,12 @@ pub const BUFFER_SIZE: u64 = 3_932_160;
 /// for TCP with ACKs in class 0 and data in class 1
 pub fn abm() -> Config<Header> {
     Config {
-        alphas: Arc::new([Alpha(1, 2); 2]),
+        alphas: Arc::new([Alpha::new(1, 2); 2]),
         is_unscheduled: |segment| match segment {
             Header::Data { seq, .. } => *seq < 100_000,
             Header::Ack { .. } | Header::Paths(_) => true,
         },
-        unscheduled_alpha: Alpha(64, 1),
+        unscheduled_alpha: Alpha::new(64, 1),
         interval: BASE_RTT,
         congested: |queued, threshold| 1_024 * u64::from(queued * 10 >= threshold * 9),
     }

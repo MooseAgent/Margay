@@ -33,6 +33,14 @@ impl Time {
         }
     }
 
+    /// `Time::MAX` if that is earlier
+    pub const fn saturating_add(self, span: Duration) -> Time {
+        match self.0.checked_add(span.0) {
+            Some(ps) if ps < END => Time(ps),
+            _ => Time::MAX,
+        }
+    }
+
     /// how long after `earlier` it is. 0 if that is later, as the time of a node whose clock is ahead
     pub const fn since(self, earlier: Time) -> Duration {
         Duration(self.0.saturating_sub(earlier.0))

@@ -258,10 +258,10 @@ fn sonic() -> Mmu<Header> {
         lossless: 1 << 1,
         lossy: 1,
         headroom: 5_000,
-        alpha: Alpha(1, 1),
+        alpha: Alpha::new(1, 1),
         is_unscheduled: |_| false,
-        unscheduled_alpha: Alpha(1, 1),
-        sharing: Sharing::Sonic { lossy: Alpha(1, 1) },
+        unscheduled_alpha: Alpha::new(1, 1),
+        sharing: Sharing::Sonic { lossy: Alpha::new(1, 1) },
         xon_offset: 2_000,
         xon: 1_000,
     })

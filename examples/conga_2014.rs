@@ -2,14 +2,15 @@
 //! NSDI 2017), CONGA (Alizadeh et al., SIGCOMM 2014), DRILL (Ghorbani et al., SIGCOMM 2017)
 //! and FlowBender (Kabbani et al., CoNEXT 2014), as ns3-load-balance has them, and Hermes (Zhang
 //! et al., SIGCOMM 2017), as its paper does:
-//!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [fault=drops] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
+//!   cargo run --release --features mimalloc --example conga_2014 -- FLOWS [lb=conga] [acks=first] [fault=drops] [leaves=4] [spines=4] [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]
 //! FLOWS has a line `FLOW from to bytes start` per flow, the start in nanoseconds, and
 //! `SLOW leaf spine` per link that has a fifth of the speed. `lb` is ecmp, letflow, conga,
-//! drill, flowbender or hermes, `gap` the pause between flowlets in microseconds. `fault` is one of
-//! the first spine that no device notices, as in the paper on Hermes: with drops 2% of all packets
-//! are lost there, with hole all those from hosts of the first leaf. runs until
-//! `until` milliseconds and prints each flow again with its flow completion time (FCT) in
-//! nanoseconds, from its first byte at the sender to its last at the receiver, or 0
+//! drill, flowbender or hermes, `gap` the pause between flowlets in microseconds. with `acks=first`
+//! ACKs have priority over data, as they always do under Hermes. `fault` is one of the first spine
+//! that no device notices, as in the paper on Hermes: with drops 2% of all packets are lost there,
+//! with hole all those from hosts of the first leaf. runs until `until` milliseconds and prints
+//! each flow again with its flow completion time (FCT) in nanoseconds, from its first byte at the
+//! sender to its last at the receiver, or 0
 
 mod options;
 
@@ -23,7 +24,7 @@ use margay::model::program::Program;
 use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
-use margay::model::tcp::{Header, Tcp};
+use margay::model::tcp::{Config, Header, Tcp};
 use margay::model::{
     Application, Flow, Host, Link, LossModel, Match, Multipath, Network, PacketLoss, Random,
     ReceivedFlow, Record, Speed, SwitchId,
@@ -88,6 +89,7 @@ impl Scenario {
     /// `paths`: of a host, by its number. with them goes what the switches do with entropy values
     fn run<S, P>(
         &self,
+        tcp: Config,
         program: S,
         (multipath, paths): (Multipath, impl Fn(u32) -> P),
     ) -> Result<(), Fail>
@@ -102,6 +104,8 @@ impl Scenario {
     {
         let mut network = Network::with_program(self.seed, program);
         network.multipath(multipath);
+        // a queue for each class up to that of data
+        let queues = vec![preset::QUEUES[0]; usize::from(tcp.class) + 1];
         let mut switches = |count| -> Vec<SwitchId> {
             (0..count).map(|_| network.switch(Duration::ZERO)).collect()
         };
@@ -111,12 +115,12 @@ impl Scenario {
             for (spine, above) in (0..).zip(&spines) {
                 let slow = self.slow.contains(&(leaf, spine));
                 let speed = if slow { preset::SLOW_SPEED } else { SPEED };
-                network.link(*at, *above, link(speed), &preset::QUEUES)?;
+                network.link(*at, *above, link(speed), &queues)?;
             }
             for _ in 0..self.hosts {
                 let paths = paths(hosts.len() as u32);
-                let tcp = Tcp::with_paths(preset::TCP, preset::RENO, paths);
-                let queues = (&preset::QUEUES[..], &preset::QUEUES[..]);
+                let tcp = Tcp::with_paths(tcp, preset::RENO, paths);
+                let queues = (&queues[..], &queues[..]);
                 hosts.push(network.host(*at, link(SPEED), queues, tcp, Receive)?);
             }
         }
@@ -166,12 +170,15 @@ fn main() -> Result<(), Fail> {
     let args: Vec<String> = std::env::args().collect();
     let [_, file, rest @ ..] = &args[..] else {
         return Err(
-            "usage: conga_2014 <flows> [lb=conga] [fault=drops] [leaves=4] [spines=4] [hosts=8] \
-             [gap=500] [until=400] [seed=1] [threads=1]"
+            "usage: conga_2014 <flows> [lb=conga] [acks=first] [fault=drops] [leaves=4] [spines=4] \
+             [hosts=8] [gap=500] [until=400] [seed=1] [threads=1]"
                 .into(),
         );
     };
-    let options = Options::new(rest, "lb fault leaves spines hosts gap until seed threads")?;
+    let options = Options::new(
+        rest,
+        "lb acks fault leaves spines hosts gap until seed threads",
+    )?;
     let (mut slow, mut flows) = (BTreeSet::new(), Vec::new());
     for line in std::fs::read_to_string(file)?.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -207,17 +214,27 @@ fn main() -> Result<(), Fail> {
         Duration::from_us(options.number("gap", 500)?),
         preset::FLOWLETS,
     );
+    let acks_first = match options.word("acks") {
+        // it takes the queues on the way there from the RTT
+        None => options.word("lb") == Some("hermes"),
+        Some("first") => true,
+        Some(other) => return Err(format!("no acks={other}").into()),
+    };
+    let tcp = Config {
+        class: acks_first.into(),
+        ..preset::TCP
+    };
     let stays = (Multipath::Ecmp, |_| None::<Repathing>);
     match options.word("lb") {
-        Some("ecmp") => scenario.run((), stays),
-        Some("letflow") => scenario.run(LetFlow(flowlets), stays),
-        None | Some("conga") => scenario.run(Conga::new(preset::CONGA, flowlets), stays),
-        Some("drill") => scenario.run(Drill::new(2, 1), stays),
-        Some("flowbender") => scenario.run((), (Multipath::Ecmp, |_| Some(FLOWBENDER))),
+        Some("ecmp") => scenario.run(tcp, (), stays),
+        Some("letflow") => scenario.run(tcp, LetFlow(flowlets), stays),
+        None | Some("conga") => scenario.run(tcp, Conga::new(preset::CONGA, flowlets), stays),
+        Some("drill") => scenario.run(tcp, Drill::new(2, 1), stays),
+        Some("flowbender") => scenario.run(tcp, (), (Multipath::Ecmp, |_| Some(FLOWBENDER))),
         Some("hermes") => {
             let random = |host| Random::new(scenario.seed, host, 0);
             let paths = |host| Hermes::new(hermes(BASE_RTT, SPEED), random(host));
-            scenario.run((), (Multipath::SourceRouting, paths))
+            scenario.run(tcp, (), (Multipath::SourceRouting, paths))
         }
         Some(other) => Err(format!("no lb={other}").into()),
     }

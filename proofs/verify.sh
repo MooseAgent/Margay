@@ -5,12 +5,11 @@
 #
 #   proofs/verify.sh
 #
-# fetches a pinned release of Verus into target/verus, for Linux on x86-64. VERUS names
-# another program to run in its place
+# fetches a pinned release of Verus into target/verus, for Linux on x86-64 or arm64. VERUS
+# names another program to run in its place
 set -eu
 
 release=0.2026.12.20.7c69201
-sha256=eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
 
 die() {
     echo "$0: $*" >&2
@@ -24,12 +23,23 @@ made=$(mktemp -d "$root/target/verus/XXXXXX")
 trap 'rm -rf "$made"' EXIT
 
 if [ -z "${VERUS:-}" ] && [ ! -d "$place" ]; then
-    archive=verus-$release-x86-linux.zip
+    case $(uname -m) in
+    x86_64)
+        machine=x86
+        sha256=eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
+        ;;
+    aarch64)
+        machine=arm64
+        sha256=56a7e8e065e86b8fb0532f5543c7290061f8c86b0788d15df8b6a8b1f22bb8aa
+        ;;
+    *) die "no Verus for $(uname -m): set VERUS" ;;
+    esac
+    archive=verus-$release-$machine-linux.zip
     curl -sSfL -o "$made/$archive" \
         "https://github.com/verus-lang/verus/releases/download/release%2F$release/$archive"
     echo "$sha256  $made/$archive" | sha256sum -c --quiet
     unzip -q -d "$made" "$made/$archive"
-    mv "$made/verus-x86-linux" "$place"
+    mv "$made/verus-$machine-linux" "$place"
 fi
 
 # verify: what Verus says of `part.rs`, as a crate of its own

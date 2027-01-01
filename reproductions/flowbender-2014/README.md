@@ -1,6 +1,6 @@
 # FlowBender
 
-With [FlowBender](https://doi.org/10.1145/2674005.2674985) (Kabbani, Vamanan, Hasan and Duchene, CoNEXT 2014) the sender balances the load. When more than 5% of the ACKs of an RTT carry an ECN mark, it changes a header field that switches hash for ECMP, and the flow takes another path. PLB (SIGCOMM 2022), which Linux has, follows the same rule with other numbers. On the same flows the mean FCT of an ns-3 that has FlowBender is in margay's range over 10 seeds in 3 of 4 cases, and 2% above it in the other. In the paper's own test, long flows between 2 racks, margay's mean FCT is within 10% of the paper's. ECMP is much slower in the paper than random hashing over the 8 routes.
+With [FlowBender](https://doi.org/10.1145/2674005.2674985) (Kabbani, Vamanan, Hasan and Duchene, CoNEXT 2014) the sender balances the load. When more than 5% of the ACKs of an RTT carry an ECN mark, it changes a header field that switches hash for ECMP, and the flow takes another path. PLB (SIGCOMM 2022), which Linux has, follows the same rule with other numbers. On the same flows the mean FCT of an ns-3 that has FlowBender is in margay's range over 10 seeds in 2 of 4 cases, and 3% and 4% above it in the others. In the paper's own test, long flows between 2 racks, margay's mean FCT is within 10% of the paper's. ECMP is much slower in the paper than random hashing over the 8 routes.
 
 ## Comparison with ns-3
 
@@ -8,19 +8,19 @@ The setup is that of [CONGA](../conga-2014/README.md): 32 hosts, 4 leaves, 4 spi
 
 | Links | Load | Scheme | Mean, ns-3 | margay | Mean up to 100 kB, ns-3 | margay | 99th percentile, ns-3 | margay |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Symmetric | 40% | ECMP | 4.29 | 4.19 to 4.59 | 0.48 | 0.45 to 0.49 | 50.6 | 45.3 to 57.5 |
-| | | FlowBender | 4.36 | 4.30 to 4.47 | 0.40 | 0.39 to 0.42 | 51.6 | 50.1 to 53.9 |
-| | 70% | ECMP | 9.18 | 8.46 to 10.12 | 0.73 | 0.73 to 0.77 | 97.7 | 91.3 to 126.1 |
-| | | FlowBender | 11.15 | 10.54 to 10.93 | 0.60 | 0.61 to 0.63 | 138.9 | 122.8 to 135.2 |
-| Asymmetric | 40% | ECMP | 10.30 | 9.22 to 18.19 | 0.94 | 0.84 to 1.03 | 233.9 | 208.2 to 508.6 |
-| | | FlowBender | 5.36 | 5.20 to 5.58 | 0.61 | 0.59 to 0.66 | 58.2 | 51.3 to 60.2 |
-| | 70% | ECMP | 11.46 | 11.47 to 13.48 | 1.39 | 1.43 to 1.63 | 210.9 | 209.5 to 334.4 |
-| | | FlowBender | 9.65 | 8.53 to 9.70 | 1.33 | 1.30 to 1.56 | 143.4 | 113.8 to 138.5 |
+| Symmetric | 40% | ECMP | 4.42 | 4.24 to 4.74 | 0.61 | 0.57 to 0.61 | 50.7 | 44.8 to 54.3 |
+| | | FlowBender | 4.49 | 4.42 to 4.56 | 0.52 | 0.50 to 0.53 | 51.7 | 50.8 to 55.6 |
+| | 70% | ECMP | 9.36 | 8.29 to 9.99 | 0.92 | 0.89 to 0.92 | 98.0 | 91.6 to 112.5 |
+| | | FlowBender | 11.31 | 10.63 to 10.95 | 0.77 | 0.74 to 0.77 | 139.1 | 126.8 to 134.9 |
+| Asymmetric | 40% | ECMP | 11.24 | 11.75 to 19.11 | 1.16 | 1.01 to 1.20 | 240.8 | 267.3 to 464.4 |
+| | | FlowBender | 6.13 | 5.85 to 6.62 | 0.81 | 0.71 to 0.85 | 67.7 | 60.1 to 77.2 |
+| | 70% | ECMP | 11.51 | 10.91 to 13.91 | 1.66 | 1.56 to 1.94 | 211.5 | 165.0 to 334.8 |
+| | | FlowBender | 10.46 | 8.77 to 10.08 | 1.70 | 1.62 to 1.98 | 148.1 | 112.4 to 139.4 |
 
 Both simulators show the same gains and costs:
 
-- FlowBender moves flows away from the slow link. At 40% load the mean is 48% below that of ECMP in ns-3 and 60% in margay.
-- On symmetric links at 70% load flows up to 100 kB take 17% less time in both, but the mean is 21% higher in ns-3 and 19% in margay. Long flows pay for it: 1 RTT in 4 counts as congested, so they keep moving.
+- FlowBender moves flows away from the slow link. At 40% load the mean is 45% below that of ECMP in ns-3 and 57% in margay.
+- On symmetric links at 70% load flows up to 100 kB take 16% less time in ns-3 and 18% in margay, but the mean is 21% and 19% higher. Long flows pay for it: 1 RTT in 4 counts as congested, so they keep moving.
 
 A segment on a shorter path also overtakes those sent before it, and NewReno takes that for loss. This is the smaller part of the cost: with RACK, which finds losses by time, the mean at 70% load is 2% lower.
 

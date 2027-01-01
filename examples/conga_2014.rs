@@ -15,7 +15,7 @@
 //! `fault` is one of the first spine that no device notices, as in the paper on Hermes: with drops
 //! 2% of all packets are lost there, with hole all those from hosts of the first leaf, and with
 //! pairs all those between half of the pairs of hosts of the first leaf and the last. `rto` is the
-//! least RTO in milliseconds. a run ends after `until` milliseconds
+//! first RTO and the least, in milliseconds. a run ends after `until` milliseconds
 
 mod options;
 
@@ -31,7 +31,7 @@ use margay::model::program::Program;
 use margay::model::program::conga::Conga;
 use margay::model::program::drill::Drill;
 use margay::model::program::flowlet::{FlowletTable, LetFlow};
-use margay::model::tcp::{Config, Header, Tcp};
+use margay::model::tcp::{Config, Handshake, Header, Tcp};
 use margay::model::workload::{Arrival, poisson};
 use margay::model::{
     Application, Flow, Host, Link, LossModel, Match, Multipath, Network, PacketLoss, Random, Rate,
@@ -182,19 +182,25 @@ impl Scenario {
         let (flows, events) = (self.flows.len(), run.events());
         let summary = format!("{ended} of {flows} flows completed, {losses} packets dropped");
         if !self.prints_flows {
-            let mean = |sizes: RangeInclusive<u64>| {
-                let those = self.flows.iter().zip(&fct);
+            let mean = |sizes: RangeInclusive<u64>, fct: &[u64]| {
+                let those = self.flows.iter().zip(fct);
                 let those =
                     those.filter(|([_, _, size, _], fct)| sizes.contains(size) && **fct > 0);
                 let (sum, count) =
                     those.fold((0, 0), |(sum, count), (_, fct)| (sum + fct, count + 1));
                 sum as f64 / f64::from(count) / 1e6
             };
+            let end = (self.until - Time::ZERO).as_ps() / 1_000;
+            let all = self.flows.iter().zip(&fct);
+            let all: Vec<u64> = all
+                .map(|([.., start], fct)| if *fct > 0 { *fct } else { end - start })
+                .collect();
             println!(
-                "mean FCT {:.2} ms, up to 100 kB {:.3} ms, above 10 MB {:.1} ms. {summary}",
-                mean(0..=u64::MAX),
-                mean(0..=100_000),
-                mean(10_000_001..=u64::MAX)
+                "mean FCT {:.2} ms, up to 100 kB {:.3} ms, above 10 MB {:.1} ms. {summary}. if the others count until the end, mean FCT {:.2} ms",
+                mean(0..=u64::MAX, &fct),
+                mean(0..=100_000, &fct),
+                mean(10_000_001..=u64::MAX, &fct),
+                mean(0..=u64::MAX, &all)
             );
             return Ok(());
         }
@@ -302,9 +308,15 @@ fn main() -> Result<(), Fail> {
         Some("first") => true,
         Some(other) => return Err(format!("no acks={other}").into()),
     };
+    let rto = Duration::from_ms(options.number("rto", 5)?);
+    let handshake = preset::TCP.handshake.map(|handshake| Handshake {
+        timeout: rto,
+        ..handshake
+    });
     let tcp = Config {
         class: acks_first.into(),
-        min_rto: Duration::from_ms(options.number("rto", 5)?),
+        min_rto: rto,
+        handshake,
         ..preset::TCP
     };
     let stays = (Multipath::Ecmp, |_| ());

@@ -27,7 +27,7 @@ const PACKET: u32 = 1_500;
 pub const fn ndp(initial_window: u32) -> Config {
     Config {
         mss: PACKET - 64,
-        header: 64,
+        header_size: 64,
         initial_window,
         pull_interval: SPEED.time(PACKET as u64 - 64),
         class: 1,
@@ -37,11 +37,11 @@ pub const fn ndp(initial_window: u32) -> Config {
 /// for bulk flows, over one hop alone
 pub const ROTOR_LB: rotor_lb::Config = rotor_lb::Config {
     mss: PACKET - 64,
-    header: 64,
-    speed: SPEED,
+    header_size: 64,
+    line_rate: SPEED,
     guard: Duration::from_ps(1_700_000),
     indirect: false,
-    patience: Duration::from_us(5),
+    answer_delay: Duration::from_us(5),
     class: 1,
     control_class: 0,
 };
@@ -51,7 +51,7 @@ pub const QUEUES: [Queue; 2] = [
     Queue::new(8 * PACKET as u64),
     Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: true,
             last_hop: false,

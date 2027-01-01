@@ -38,7 +38,7 @@ pub trait Application<M = Infallible>: Sized {
     type Record;
 
     /// `link_changed` is called. without that a link that comes up is no event
-    const LINK_CHANGED: bool = true;
+    const HANDLES_LINK_CHANGED: bool = true;
 
     fn input<H: Host<Self, M>>(&mut self, input: Self::Input, host: &mut H);
     fn timer<H: Host<Self, M>>(&mut self, timer: Self::Timer, host: &mut H);
@@ -77,7 +77,7 @@ impl<M> Application<M> for () {
     type Input = Flow;
     type Record = Infallible;
 
-    const LINK_CHANGED: bool = false;
+    const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<(), M>>(&mut self, flow: Flow, host: &mut H) {
         host.start(flow);
@@ -192,7 +192,7 @@ impl<M> Application<M> for RingAllReduce {
     type Input = ();
     type Record = Completion;
 
-    const LINK_CHANGED: bool = false;
+    const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
         if self.began.is_none() && self.steps > 0 {

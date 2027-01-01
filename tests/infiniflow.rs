@@ -22,7 +22,7 @@ const QUEUES: [Queue; 3] = [Queue::new(1 << 40); 3];
 const fn config(channels: u32, packets: u32) -> Config {
     Config {
         channels,
-        buffer: packets * PACKET,
+        buffer_size: packets * PACKET,
         qmin: 3 * PACKET,
         qmax: 6 * PACKET,
         priority_class: 1,
@@ -38,7 +38,7 @@ fn host(network: &mut Net, switch: SwitchId, link: Link) -> HostId {
     network.link(switch, nic, link, &QUEUES).unwrap();
     let transport = OpenLoop::new(open_loop::Config {
         mss: 1_000,
-        header: 48,
+        header_size: 48,
         class: 2,
         spray: false,
     });
@@ -107,7 +107,7 @@ fn a_channel_that_is_held_up_holds_up_no_other() {
     let slow = Link::new(Speed::gbps(10), LINK.delay);
     let falls = config(8, 100);
     let stays = Config {
-        qmax: falls.buffer,
+        qmax: falls.buffer_size,
         ..falls
     };
     for (config, second, share) in [(falls, 1, 86..=90), (stays, 1, 9..=12), (falls, 8, 9..=12)] {
@@ -125,7 +125,7 @@ fn a_channel_that_is_held_up_holds_up_no_other() {
         let queued = ran.program(switch).queued(0);
         assert_eq!(
             queued < 20 * PACKET,
-            config.qmax < config.buffer,
+            config.qmax < config.buffer_size,
             "{queued}"
         );
     }
@@ -167,7 +167,7 @@ fn every_flow_ends_and_every_credit_comes_back() {
         assert_eq!(ran.done.len(), flows as usize, "seed {seed}");
         for leaf in leaves {
             for spine in 0..2 {
-                assert_eq!(ran.program(leaf).credits(spine), config.buffer);
+                assert_eq!(ran.program(leaf).credits(spine), config.buffer_size);
                 assert_eq!(ran.program(leaf).queued(spine), 0);
             }
         }

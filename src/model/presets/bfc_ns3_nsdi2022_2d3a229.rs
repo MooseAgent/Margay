@@ -15,16 +15,16 @@ pub const SOURCE: Source = Source {
 
 pub const BFC: bfc::Config = bfc::Config {
     first_class: 1,
-    threshold: Duration::from_us(3),
+    pause_threshold: Duration::from_us(3),
     pause_single: false,
-    sticky: Duration::from_us(6),
-    entries: 7_200,
+    sticky_time: Duration::from_us(6),
+    flow_table_entries: 7_200,
 };
 
 /// packets of 1,000 bytes, headers included
 pub const ROCE: roce::Config = roce::Config {
     mss: 1_000,
-    header: 0,
+    header_size: 0,
     ack_size: 30,
     ..bfc_2022::ROCE
 };

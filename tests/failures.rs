@@ -24,7 +24,7 @@ const LATENCY: Duration = Duration::from_ns(250);
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -128,7 +128,7 @@ fn a_port_sends_on_until_it_notices_a_cut() {
         });
         network.detection_time(Duration::from_ps(detection));
         let [from, to] = [cut, until].map(Time::from_ps);
-        network.cable_down(from, (switch, 1), to).unwrap();
+        network.link_down(from, (switch, 1), to).unwrap();
 
         let (mut want, mut counted) = (Vec::new(), [0, 0]);
         let mut free = [0, 0];
@@ -157,7 +157,7 @@ fn a_port_sends_on_until_it_notices_a_cut() {
                         true => (arrives, far),
                         false => (begins, near),
                     };
-                    (time, node, Fate::Lost(LossReason::CableCut))
+                    (time, node, Fate::Lost(LossReason::LinkCut))
                 } else {
                     met[2] += 1;
                     (arrives, far, Fate::Arrived(id))
@@ -230,7 +230,7 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
                 }
             };
             if let [port] = ports[..] {
-                (network.link_loss(times[0], port, times[1], loss)).unwrap();
+                (network.tx_loss(times[0], port, times[1], loss)).unwrap();
             }
             let on_link = usize::from(ports.len() == 1);
             for port in ports {
@@ -357,14 +357,14 @@ enum Fault {
 impl Fault {
     fn give(self, time: Time, network: &mut Net) -> Result<(), NetworkError> {
         match self {
-            Fault::Cable(port, until) => network.cable_down(time, port, until),
+            Fault::Cable(port, until) => network.link_down(time, port, until),
             Fault::Switch(switch, until) => network.switch_down(time, switch, until),
-            Fault::Loss(port, until, loss) => network.link_loss(time, port, until, loss),
+            Fault::Loss(port, until, loss) => network.tx_loss(time, port, until, loss),
             Fault::SwitchLoss(switch, until, loss) => {
                 network.switch_loss(time, switch, until, loss)
             }
-            Fault::Speed(port, speed) => network.cable_speed(time, port, speed),
-            Fault::Down(port, until, packets) => network.link_down(time, port, until, packets),
+            Fault::Speed(port, speed) => network.link_speed(time, port, speed),
+            Fault::Down(port, until, packets) => network.tx_down(time, port, until, packets),
         }
     }
 
@@ -374,12 +374,12 @@ impl Fault {
         nodes: &NodeMap,
     ) -> Result<NodeInputs<Flow, Infallible>, NetworkError> {
         match self {
-            Fault::Cable(port, until) => nodes.cable_down(time, port, until),
+            Fault::Cable(port, until) => nodes.link_down(time, port, until),
             Fault::Switch(switch, until) => nodes.switch_down(time, switch, until),
-            Fault::Loss(port, until, loss) => nodes.link_loss(time, port, until, loss),
+            Fault::Loss(port, until, loss) => nodes.tx_loss(time, port, until, loss),
             Fault::SwitchLoss(switch, until, loss) => nodes.switch_loss(time, switch, until, loss),
-            Fault::Speed(port, speed) => nodes.cable_speed(time, port, speed),
-            Fault::Down(port, until, packets) => nodes.link_down(time, port, until, packets),
+            Fault::Speed(port, speed) => nodes.link_speed(time, port, speed),
+            Fault::Down(port, until, packets) => nodes.tx_down(time, port, until, packets),
         }
     }
 }
@@ -496,7 +496,7 @@ fn a_share_of_pairs_or_flows_is_always_the_same() {
             packets,
             model: LossModel::ALL,
         };
-        (network.link_loss(Time::ZERO, (switches[0], 0), Time::MAX, hole)).unwrap();
+        (network.tx_loss(Time::ZERO, (switches[0], 0), Time::MAX, hole)).unwrap();
         // 3 flows of a packet between any two on different switches
         let mut id = 0;
         for from in (0..60).step_by(2) {
@@ -562,7 +562,7 @@ fn a_lossless_class_goes_on_after_a_fault() {
             network.start(at(time), hosts[from], flow).unwrap();
         }
         let loss = LossModel::Every(NonZeroU64::new(every).unwrap());
-        (network.link_loss(at(5), (hosts[1], 0), at(40), loss)).unwrap();
+        (network.tx_loss(at(5), (hosts[1], 0), at(40), loss)).unwrap();
         let (run, nodes, got) = run(network);
         let alone = (LATENCY + CABLE * 2) + WIRE * 2 + SLOT * 99;
         let last = (at(52) + alone, nodes.hosts[0], Fate::Arrived(1));
@@ -601,8 +601,8 @@ fn a_node_refuses_what_it_cannot_do() {
     let faster = Speed::gbps(1_600);
     let loss = LossModel::ALL.into();
     for input in [
-        Input::CableCut { port, until: later },
-        Input::LinkLoss {
+        Input::LinkCut { port, until: later },
+        Input::TxLoss {
             port,
             until: later,
             loss,
@@ -620,7 +620,7 @@ fn a_node_refuses_what_it_cannot_do() {
     let switch = SwitchId(leaf as u32);
     assert_eq!(
         nodes
-            .cable_down::<Flow, Infallible>(at, (switch, port), later)
+            .link_down::<Flow, Infallible>(at, (switch, port), later)
             .map(|_| ()),
         no_such
     );

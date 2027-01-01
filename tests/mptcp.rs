@@ -145,7 +145,7 @@ fn a_flow_survives_a_path() {
         send(&mut network, (0, 1), 0, 10_000_000);
         let (at, port) = (Time::ZERO + Duration::from_ms(2), (HostId(0), 1));
         network
-            .link_down(at, port, Time::MAX, WhileDown::Drop)
+            .tx_down(at, port, Time::MAX, WhileDown::Drop)
             .unwrap();
         let trace = run(network, Time::ZERO + Duration::from_s(2)).trace;
         let arrived = |(_, record): &&(Time, _)| matches!(record, Record::App(_));

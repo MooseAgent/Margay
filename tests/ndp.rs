@@ -20,7 +20,7 @@ const ANSWER: Duration = Duration::from_ps(80 * 64);
 
 fn switch(packets: u64) -> [Queue; 2] {
     let trimming = Some(Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: true,
         last_hop: false,

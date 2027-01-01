@@ -19,7 +19,7 @@ pub struct Config {
     /// of the pace over the bandwidth
     pub margin: u32,
     /// `LossThresh`: a probe that loses more of what was in flight went too high
-    pub loss_thresh: u32,
+    pub loss_threshold: u32,
     /// `Beta`: what a round with a loss leaves of the short-term bounds
     pub beta: u32,
     /// `Headroom`: of `inflight_longterm`, left free for other flows between probes
@@ -242,7 +242,7 @@ impl Bbr3 {
     }
 
     fn too_high(&self, lost: u64, in_flight: u64) -> bool {
-        lost > part(in_flight, self.config.loss_thresh)
+        lost > part(in_flight, self.config.loss_threshold)
     }
 
     fn start_round(&mut self, delivered: u64) {
@@ -588,9 +588,9 @@ impl CongestionControl for Bbr3 {
         if !lost.app_limited {
             // where in this segment the loss passed the threshold
             let (before, lost_before) = (lost.in_flight - lost.bytes, lost.lost - lost.bytes);
-            let allowed = part(before, self.config.loss_thresh).saturating_sub(lost_before);
+            let allowed = part(before, self.config.loss_threshold).saturating_sub(lost_before);
             let safe =
-                before + allowed * u64::from(UNIT) / u64::from(UNIT - self.config.loss_thresh);
+                before + allowed * u64::from(UNIT) / u64::from(UNIT - self.config.loss_threshold);
             let target = self.bdp(self.bw()).min(window.cwnd);
             self.inflight_longterm = safe.max(part(target, self.config.beta));
         }

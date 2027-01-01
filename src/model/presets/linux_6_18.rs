@@ -56,8 +56,8 @@ pub const TCP_DCTCP: Config = Config {
 
 /// PLB (Qureshi et al., SIGCOMM 2022), for `Tcp::with_paths`. a kernel has it off unless told
 pub const PLB: Repathing = Repathing {
-    threshold: 500_000,
+    congestion_threshold: 500_000,
     rounds: 12,
     idle_rounds: 3,
-    pause: Duration::from_s(60),
+    suspend_after_rto: Duration::from_s(60),
 };

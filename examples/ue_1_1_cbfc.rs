@@ -25,7 +25,7 @@ const GAP: u32 = 20;
 const CLASS: u8 = 1;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PACKET - HEADER,
-    header: HEADER,
+    header_size: HEADER,
     class: CLASS,
     spray: false,
 };

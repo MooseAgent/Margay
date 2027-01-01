@@ -70,7 +70,7 @@ fn roce(config: Config, link: Link) -> Rocev2 {
 
 /// the round trip of a packet over `hops` links and its ACK, and the time of the other bytes
 fn least(config: Config, link: Link, hops: u64, size: u64) -> Duration {
-    let (mss, header) = (u64::from(config.mss), u64::from(config.header));
+    let (mss, header) = (u64::from(config.mss), u64::from(config.header_size));
     let first = size.min(mss) + header;
     let rest = size + size.div_ceil(mss) * header - first;
     let ack = link.speed.time(config.ack_size.into());
@@ -108,9 +108,18 @@ fn fat_tree(transport: &str, options: &Options) -> Result<(), Fail> {
     let until = Time::ZERO + Duration::from_ms(options.number("ms", 100)?);
     let offered = Rate(Rate::of(LINK.speed).0 / 100 * options.number("load", 70)?);
     let flows = workload::poisson(seed, hosts, FLOW_SIZES, offered, until);
-    for (id, Arrival { at, src, dst, size }) in (0..).zip(flows.iter().copied()) {
+    for (
+        id,
+        Arrival {
+            start,
+            src,
+            dst,
+            size,
+        },
+    ) in (0..).zip(flows.iter().copied())
+    {
         let dst = tree.hosts[dst as usize];
-        network.start(at, tree.hosts[src as usize], Flow::new(dst, id, size))?;
+        network.start(start, tree.hosts[src as usize], Flow::new(dst, id, size))?;
     }
     let (done, lost) = run(network, (Time::MAX, options))?;
     let half = FABRIC.k / 2;
@@ -159,8 +168,14 @@ fn write_flows(options: &Options) -> Result<(), Fail> {
     let hosts = FABRIC.leaves * FABRIC.hosts_per_leaf;
     let flows = workload::poisson(seed, hosts, sizes, offered, until);
     println!("{}", flows.len());
-    for Arrival { at, src, dst, size } in flows {
-        let start = at.as_ps() as f64 / 1e12 + 1e-4;
+    for Arrival {
+        start,
+        src,
+        dst,
+        size,
+    } in flows
+    {
+        let start = start.as_ps() as f64 / 1e12 + 1e-4;
         println!("{src} {dst} 3 100 {size} {start:.9}");
     }
     Ok(())
@@ -247,7 +262,7 @@ fn leaf_spine(transport: &str, flows: &str, options: &Options) -> Result<(), Fai
         let leaf = |host| host / FABRIC.hosts_per_leaf;
         let hops = if leaf(src) == leaf(dst) { 2 } else { 4 };
         // as that simulator has it: a full packet at each hop, and every byte on one link
-        let bytes = size + size.div_ceil(config.mss.into()) * u64::from(config.header);
+        let bytes = size + size.div_ceil(config.mss.into()) * u64::from(config.header_size);
         let hop = LINK.delay.times(2) + LINK.speed.time(config.mss.into());
         let least = hop.times(hops) + LINK.speed.time(bytes);
         let ns = |time: Duration| time.as_ps() / 1_000;

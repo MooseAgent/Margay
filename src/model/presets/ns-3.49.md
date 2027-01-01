@@ -14,7 +14,7 @@ ns-3 at its release 3.49, commit `418210e8914e` of <https://github.com/nsnam/ns-
 | `RENO.abc_limit` | no limit | `TcpLinuxReno`, which `TcpDctcp` extends, grows a window by the segments an acknowledgement covers (`tcp-linux-reno.cc`) |
 | `RENO` | `Increase::PerWindow`, the count kept at a cut | `TcpLinuxReno::CongestionAvoidance` adds a segment once `m_cWndCnt` reaches the window, and nothing in `tcp-linux-reno.cc` sets that count to 0 at a cut |
 | `VEGAS` | 2, 4 and 1 segments, the minimum RTT of a window | `Alpha`, `Beta` and `Gamma` in `tcp-vegas.cc`, and `m_minRtt` there |
-| `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not ns-3's. Its `SegmentSize` is 536 bytes by default, and every program we compared sets its own |
+| `TCP.mss`, `TCP.header_size` | 1,460 and 40 bytes | Not ns-3's. Its `SegmentSize` is 536 bytes by default, and every program we compared sets its own |
 
 ns-3 uses `TcpCubic` unless a program sets `SocketType` (`tcp-l4-protocol.cc`). `TCP` here has ns-3's timers and initial window with NewReno.
 

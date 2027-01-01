@@ -307,7 +307,7 @@ impl Application<Message> for Gpu {
     type Input = ();
     type Record = End;
 
-    const LINK_CHANGED: bool = false;
+    const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<Gpu, Message>>(&mut self, (): (), host: &mut H) {
         self.provision(host);
@@ -464,7 +464,7 @@ impl Application<Message> for Controller {
     type Input = Infallible;
     type Record = Change;
 
-    const LINK_CHANGED: bool = false;
+    const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<Controller, Message>>(&mut self, input: Infallible, _: &mut H) {
         match input {}

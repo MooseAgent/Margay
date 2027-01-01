@@ -23,7 +23,7 @@ pub const VEGAS: Algorithm = Algorithm::Vegas(Vegas::new(vegas::Config {
 /// packets of 1 KB
 pub const TCP: Config = Config {
     mss: 960,
-    header: 40,
+    header_size: 40,
     ..Config::new(Duration::from_ms(200))
 };
 pub const HOST_SPEED: Speed = Speed::mbps(100);

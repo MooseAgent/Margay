@@ -27,7 +27,7 @@ const LATENCY: Duration = Duration::from_ns(250);
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 0,
     spray: false,
 };
@@ -180,14 +180,14 @@ fn a_host_is_reached_at_the_port_it_has_in_a_network() {
     let mptcp = tcp::mptcp::Config::new(config, 3);
     let homa = homa::Config {
         mss: 1_000,
-        header: 64,
+        header_size: 64,
         control_size: 64,
-        unscheduled: 100_000,
+        unscheduled_bytes: 100_000,
         rtt_bytes: 100_000,
         cutoffs: Arc::from([]),
         by_bytes_left: false,
         scheduled_classes: 2,
-        resend: None,
+        resend_timeout: None,
     };
     all_arrive("open loop", |_| OpenLoop::new(OPEN_LOOP));
     all_arrive("RoCEv2", roce);
@@ -294,7 +294,7 @@ fn a_sender_knows_which_of_its_ports_the_receiver_means() {
         });
         let down = order.iter().position(|place| *place == 1).unwrap() as u32;
         let port = (hosts[1], down);
-        (network.link_down(ns(100_000), port, Time::MAX, WhileDown::Drop)).unwrap();
+        (network.tx_down(ns(100_000), port, Time::MAX, WhileDown::Drop)).unwrap();
         let flow = Flow::new(hosts[1], 0, 100_000_000);
         network.start(Time::ZERO, hosts[0], flow).unwrap();
         let (run, nodes, _) = run(network);
@@ -490,7 +490,7 @@ fn a_host_hears_of_outages() {
     let port = (host.unwrap(), 0);
     let us = |us: u64| ns(1_000 * us);
     for (from, until) in [(20, 50), (30, 60), (70, 90), (80, 80)] {
-        (network.link_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
+        (network.tx_down(us(from), port, us(until), WhileDown::Hold)).unwrap();
     }
     let (_, _, trace) = run(network);
     let heard = trace.iter().map(|(time, _, record)| match record {

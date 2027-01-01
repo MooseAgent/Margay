@@ -12,7 +12,7 @@ mod options;
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::ue_1_1;
-use margay::model::presets::uet_htsim_65ea315::{self, DELAY, EVS, HEADER, MSS, SPRAYING};
+use margay::model::presets::uet_htsim_65ea315::{self, DELAY, EVS, HEADER_SIZE, MSS, SPRAYING};
 use margay::model::uet::Nscc;
 use margay::model::{FatTree, Flow, Link, Marking, Network, Queue, Random, Speed, Trimming, Uet};
 use options::numbers;
@@ -20,7 +20,7 @@ use std::error::Error;
 
 const SPEED: Speed = Speed::gbps(800);
 const HOSTS: u32 = 128;
-const PACKET: u64 = (MSS + HEADER) as u64;
+const PACKET: u64 = (MSS + HEADER_SIZE) as u64;
 /// windows in a row
 const ROW: usize = 5;
 
@@ -32,10 +32,10 @@ fn arrivals(
 ) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
     let link = Link::new(SPEED, DELAY);
     // a packet and its ACK over the six links of the longest path
-    let base_rtt = (DELAY * 2 + SPEED.time(PACKET) + SPEED.time(HEADER.into())) * 6;
+    let base_rtt = (DELAY * 2 + SPEED.time(PACKET) + SPEED.time(HEADER_SIZE.into())) * 6;
     let bdp = ue_1_1::bdp(SPEED, base_rtt).next_multiple_of(PACKET);
     let trimming = Trimming {
-        bytes: HEADER,
+        size: HEADER_SIZE,
         class: 0,
         newest: true,
         last_hop: true,

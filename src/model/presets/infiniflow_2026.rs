@@ -66,12 +66,14 @@ pub const fn pfc(lanes: u8, each: u32) -> Buffer {
 
 /// `buffer`: bytes for a port. in units of packets Qmin is 3 and Qmax 6
 pub const fn infiniflow(channels: u32, buffer: u32) -> infiniflow::Config {
-    let roce::Config { mss, header, .. } = roce();
+    let roce::Config {
+        mss, header_size, ..
+    } = roce();
     infiniflow::Config {
         channels,
-        buffer,
-        qmin: 3 * (mss + header),
-        qmax: 6 * (mss + header),
+        buffer_size: buffer,
+        qmin: 3 * (mss + header_size),
+        qmax: 6 * (mss + header_size),
         priority_class: ACK_LANE,
         update_size: 30,
     }

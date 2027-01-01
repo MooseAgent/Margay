@@ -78,10 +78,10 @@ impl Bolt {
 impl CongestionControl for Bolt {
     type Telemetry = Header;
 
-    fn stamp(&mut self, Progress { at, size }: Progress) -> Header {
+    fn stamp(&mut self, Progress { offset, size }: Progress) -> Header {
         Header {
-            first: at < self.bytes(),
-            last: size - at <= self.bytes(),
+            first: offset < self.bytes(),
+            last: size - offset <= self.bytes(),
             inc: true,
             dec: false,
             congestion: None,

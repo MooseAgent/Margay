@@ -360,8 +360,8 @@ impl<C: CongestionControl> Mptcp<C> {
         );
         assert!(
             config.tcp.rank == Rank::None
-                && config.tcp.probe_after.is_none()
-                && config.tcp.demotion.is_empty(),
+                && config.tcp.probe_mode_after.is_none()
+                && config.tcp.demotion_thresholds.is_empty(),
             "MPTCP has neither the ranks and probes of pFabric nor the classes of PIAS"
         );
         assert!(
@@ -539,9 +539,9 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     type Timer = Timer;
     type Record = Record;
 
-    const FLOW_CLASSES: bool = true;
+    const USES_FLOW_CLASS: bool = true;
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = false;
+    const HANDLES_INIT: bool = false;
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));

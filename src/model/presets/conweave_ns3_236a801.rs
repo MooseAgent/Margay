@@ -99,7 +99,7 @@ pub const CONGA: conga::Config = conga::Config {
     period: Duration::from_us(50),
     share: 200_000,
     bits: 3,
-    age: Duration::from_us(500),
+    aging_time: Duration::from_us(500),
 };
 /// the pause after which CONGA and LetFlow begin a flowlet
 pub const FLOWLET_GAP: Duration = Duration::from_us(100);

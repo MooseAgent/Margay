@@ -375,8 +375,8 @@ fn run(plan: Plan, options: &Options) -> Result<Duration, Box<dyn Error>> {
     let mut network = Network::with_program(1, routing);
     network.cut_through(swing_2024::FLIT);
     let sender = OpenLoop::new(open_loop::Config {
-        mss: swing_2024::PACKET,
-        header: 0,
+        mss: swing_2024::PACKET_SIZE,
+        header_size: 0,
         class: 0,
         spray: false,
     });

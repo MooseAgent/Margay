@@ -35,7 +35,7 @@ pub struct Path {
     /// one way, for the first bit
     pub delay: Duration,
     /// what each 8 bytes of a packet add, store-and-forward
-    pub eight_bytes: Duration,
+    pub per_8_bytes: Duration,
     /// of its slowest cable
     pub gbps: u64,
 }
@@ -43,7 +43,7 @@ pub struct Path {
 impl Path {
     /// from the first bit of a packet sent to the last one there
     pub fn time(&self, bytes: u64) -> Duration {
-        self.delay + Duration::from_ps(self.eight_bytes.times(bytes).as_ps() / 8)
+        self.delay + Duration::from_ps(self.per_8_bytes.times(bytes).as_ps() / 8)
     }
 }
 
@@ -93,7 +93,7 @@ impl Topology {
         paths[from as usize] = Some(Path {
             cables: 0,
             delay: Duration::ZERO,
-            eight_bytes: Duration::ZERO,
+            per_8_bytes: Duration::ZERO,
             gbps: u64::MAX,
         });
         let mut next = std::collections::VecDeque::from([from]);
@@ -106,7 +106,7 @@ impl Topology {
                 paths[*far as usize] = Some(Path {
                     cables: path.cables + 1,
                     delay: path.delay + cable.delay,
-                    eight_bytes: path.eight_bytes + Speed::gbps(cable.gbps).time(8),
+                    per_8_bytes: path.per_8_bytes + Speed::gbps(cable.gbps).time(8),
                     gbps: path.gbps.min(cable.gbps),
                 });
                 if self.switches[*far as usize] {
@@ -242,11 +242,11 @@ mod tests {
     #[test]
     fn a_path_has_the_fewest_cables() {
         let paths = Topology::read(FILE).unwrap().paths(0);
-        let path = |cables, delay, eight_bytes, gbps| {
+        let path = |cables, delay, per_8_bytes, gbps| {
             Some(Path {
                 cables,
                 delay: Duration::from_ns(delay),
-                eight_bytes: Duration::from_ps(eight_bytes),
+                per_8_bytes: Duration::from_ps(per_8_bytes),
                 gbps,
             })
         };

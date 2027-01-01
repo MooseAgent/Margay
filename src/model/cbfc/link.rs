@@ -288,7 +288,7 @@ impl LinkCredits {
             news: 0,
             pools: match limit {
                 CreditLimit::PerClass(_) => u8::MAX,
-                CreditLimit::Port(_) => 0,
+                CreditLimit::PerPort(_) => 0,
             },
             turn: 0,
             edge,

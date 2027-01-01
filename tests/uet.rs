@@ -156,7 +156,7 @@ fn a_pdc_goes_on_after_the_last_psn() {
             };
             let setup = (config, nscc(trimming).filter(|_| has_window));
             let trimmed = Trimming {
-                bytes: 64,
+                size: 64,
                 class: 0,
                 newest: false,
                 last_hop: true,
@@ -234,7 +234,7 @@ fn the_last_packet_is_as_long_as_what_is_left() {
 fn trimming(last_hop: bool) -> [Queue; 2] {
     let bdp = ue_1_1::bdp(SPEED, BASE_RTT);
     let trimming = Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: false,
         last_hop,
@@ -412,7 +412,7 @@ fn a_host_sends_on_the_ports_that_are_up() {
         let (run, nodes, at, done) = planes(4, packets, |network, hosts| {
             for port in [2, 3] {
                 let whole = cut + Duration::from_ps(200 * SLOT);
-                network.cable_down(cut, (hosts[0], port), whole).unwrap();
+                network.link_down(cut, (hosts[0], port), whole).unwrap();
             }
         });
         assert_eq!(at, 400 * SLOT + BASE_RTT.as_ps());
@@ -431,7 +431,7 @@ fn a_sender_leaves_the_ports_its_receiver_has_lost() {
         for port in [2, 3] {
             let port = (hosts[1], port);
             network
-                .cable_down(half_past(100), port, half_past(300))
+                .link_down(half_past(100), port, half_past(300))
                 .unwrap();
         }
     });
@@ -541,9 +541,9 @@ fn half_rate() -> Setup {
         rccc: Some(rccc::Config {
             mtu: 4_096,
             max_wnd: 8 * 4_096,
-            grant: 4 * 4_096,
-            interval: Duration::from_ps(8 * PACED),
-            share: false,
+            grant_size: 4 * 4_096,
+            grant_interval: Duration::from_ps(8 * PACED),
+            splits_demand: false,
             eqds: false,
         }),
         mss: 4_096 - 64,
@@ -933,7 +933,7 @@ fn every_class_goes_on_after_an_outage() {
             };
             network.start(Time::ZERO, hosts[0], flow).unwrap();
         }
-        network.cable_down(down, (hosts[0], 1), up).unwrap();
+        network.link_down(down, (hosts[0], 1), up).unwrap();
         let (run, nodes, trace) = run(network);
         (run, nodes, hosts, done(&trace))
     };
@@ -988,7 +988,7 @@ impl CongestionControl for Told {
 #[test]
 fn a_congestion_control_reads_what_switches_write() {
     let trimming = Trimming {
-        bytes: 64,
+        size: 64,
         class: 0,
         newest: true,
         last_hop: true,
@@ -1052,7 +1052,7 @@ impl CongestionControl for Window {
 #[test]
 fn a_window_is_any_number_of_bytes() {
     for config in [config(), half_rate().0] {
-        let packet = u64::from(config.mss + config.header);
+        let packet = u64::from(config.mss + config.header_size);
         let fct = |window| {
             let mut network = Network::new(1);
             let switch = network.switch(Duration::ZERO);

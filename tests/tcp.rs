@@ -1267,7 +1267,7 @@ fn patience_doubles_while_nothing_answers() {
     // the switch drops what it has for the receiver
     let to_receiver = (SwitchId(0), 0);
     (network.network)
-        .link_down(Time::ZERO, to_receiver, Time::MAX, WhileDown::Drop)
+        .tx_down(Time::ZERO, to_receiver, Time::MAX, WhileDown::Drop)
         .unwrap();
     network.flow(0, Duration::ZERO, 1_460);
     let (inputs, _) = network.network.build().unwrap();
@@ -1291,7 +1291,7 @@ fn one_rto_after_another_halves_once() {
     let mut tcp = dumbbell(config, even, &ROOMY, Duration::from_us(25));
     let port = (tcp.senders[0], 0);
     let up = Time::ZERO + MIN_RTO * 2;
-    (tcp.network.link_down(Time::ZERO, port, up, WhileDown::Drop)).unwrap();
+    (tcp.network.tx_down(Time::ZERO, port, up, WhileDown::Drop)).unwrap();
     tcp.flow(0, Duration::ZERO, 1 << 50);
     let (inputs, nodes) = tcp.network.build().unwrap();
     let (mut run, mut trace) = (Both::new(inputs), Trace::new());
@@ -1347,8 +1347,8 @@ fn reductions(config: Config, growth: Algorithm, one_in: u64) -> Vec<(f64, u64)>
     run.run(Time::ZERO + Duration::from_s(400), &mut trace)
         .unwrap();
     assert_eq!(cuts(&trace, Cause::Timeout), 0);
-    let packet = u64::from(config.mss + config.header);
-    let trip = Duration::from_ms(60) + byte * (2 * packet + 2 * u64::from(config.header));
+    let packet = u64::from(config.mss + config.header_size);
+    let trip = Duration::from_ms(60) + byte * (2 * packet + 2 * u64::from(config.header_size));
     let cut = |(time, _, record): &(Time, NodeId, Record<tcp::Record>)| match record {
         Record::Transport(tcp::Record::CwndReduced { cwnd, .. }) => {
             Some((time.as_ps() as f64 / trip.as_ps() as f64, *cwnd))
@@ -1608,9 +1608,7 @@ fn opened(handshake: Option<Handshake>, silent: Duration) -> Dumbbell {
     let fast = link(BYTE, Duration::from_us(25));
     let mut tcp = dumbbell(config, fast, &ROOMY, Duration::from_us(25));
     let (from, until) = ((tcp.senders[0], 0), Time::ZERO + silent);
-    (tcp.network
-        .link_loss(Time::ZERO, from, until, LossModel::ALL))
-    .unwrap();
+    (tcp.network.tx_loss(Time::ZERO, from, until, LossModel::ALL)).unwrap();
     tcp.flow(0, Duration::ZERO, 1_460);
     tcp
 }
@@ -1620,7 +1618,10 @@ fn a_handshake_takes_a_round_trip() {
     let round_trip = Duration::from_us(100) + ACK * 4;
     let [none, one, early] = [None, Some(5_000), Some(30)].map(|timeout| {
         let timeout = timeout.map(Duration::from_us);
-        let handshake = timeout.map(|timeout| Handshake { timeout, syns: 6 });
+        let handshake = timeout.map(|timeout| Handshake {
+            timeout,
+            max_syns: 6,
+        });
         ended(opened(handshake, Duration::ZERO))
     });
     assert_eq!(one, (0, 0, none.2 + round_trip));
@@ -1631,9 +1632,12 @@ fn a_handshake_takes_a_round_trip() {
 /// SYNs leave at 0, 5, 15 and 35 ms
 #[test]
 fn a_syn_goes_again_after_twice_as_long() {
-    let fct = |silent, syns| {
+    let fct = |silent, max_syns| {
         let timeout = Duration::from_ms(5);
-        let tcp = opened(Some(Handshake { timeout, syns }), Duration::from_ms(silent));
+        let tcp = opened(
+            Some(Handshake { timeout, max_syns }),
+            Duration::from_ms(silent),
+        );
         done(&tcp.finish().0)
     };
     let first = fct(0, 1)[0].2;
@@ -1750,7 +1754,7 @@ fn a_short_probe_shows_the_losses_before_it() {
     let (cut, whole) = (Duration::from_us(18), Duration::from_us(28));
     let port = (tcp.senders[0], 0);
     let network = &mut tcp.network;
-    (network.link_down(Time::ZERO + cut, port, Time::ZERO + whole, WhileDown::Drop)).unwrap();
+    (network.tx_down(Time::ZERO + cut, port, Time::ZERO + whole, WhileDown::Drop)).unwrap();
     tcp.flow(0, Duration::ZERO, 19 * 1_460 + 100);
     let (again, timeouts, fct) = ended(tcp);
     assert_eq!((again, timeouts), (5, 0), "{fct:?}");
@@ -1761,7 +1765,7 @@ fn a_short_probe_shows_the_losses_before_it() {
 fn alone(congestion: Algorithm, queue: &[Queue]) -> (Both<Device<Tcp>>, NodeId, NodeId) {
     let config = Config {
         mss: 1_460,
-        header: 40,
+        header_size: 40,
         ..bbr_2016::TCP
     };
     let slow = link(BYTE, Duration::from_us(25));
@@ -1818,7 +1822,7 @@ fn bbr_finds_the_path() {
 fn bbr3(queue: u64) -> (Vec<(Mode, u64, u64)>, Bbr3) {
     let config = bbr3::Config {
         margin: 990,
-        loss_thresh: 20,
+        loss_threshold: 20,
         beta: 700,
         headroom: 150,
         full_loss_count: 6,
@@ -2040,7 +2044,7 @@ fn a_flow_goes_down_the_classes_as_it_sends() {
     let switch = network.switch(Duration::ZERO);
     let config = Config {
         class: 1,
-        demotion: &[2 * 1_460, 5 * 1_460],
+        demotion_thresholds: &[2 * 1_460, 5 * 1_460],
         ..Config::new(MIN_RTO)
     };
     for _ in 0..2 {

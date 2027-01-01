@@ -28,7 +28,7 @@ const PACKET: u32 = 1_000;
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -318,7 +318,7 @@ fn a_full_queue_drops_and_neither_sender_wins_the_room() {
 fn a_full_queue_trims_what_may_be_trimmed() {
     let class = Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: false,
             last_hop: false,
@@ -800,7 +800,7 @@ fn queues_that_cannot_be_are_refused() {
     };
     let trimming = |bytes, class| Queue {
         trimming: Some(Trimming {
-            bytes,
+            size: bytes,
             class,
             newest: false,
             last_hop: false,

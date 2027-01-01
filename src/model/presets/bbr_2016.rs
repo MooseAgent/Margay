@@ -28,7 +28,7 @@ pub const fn bbr(seed: u64) -> Algorithm {
 /// TCP as Linux has it by default since the paper, as far as margay can say it
 pub const TCP: Config = Config {
     mss: 1_448,
-    header: 52,
+    header_size: 52,
     initial_window: 10,
     recovery: Recovery::Rack,
     rto_rule: RtoRule::Linux,

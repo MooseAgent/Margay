@@ -136,11 +136,20 @@ where
         host_queues: &QUEUES,
     };
     let fabric = (fabric.build(&mut network, |_| (transport(), ()))).unwrap();
-    for (n, Arrival { at, src, dst, size }) in (0..).zip(flows) {
+    for (
+        n,
+        Arrival {
+            start,
+            src,
+            dst,
+            size,
+        },
+    ) in (0..).zip(flows)
+    {
         let dst = fabric.hosts[*dst as usize];
         let (id, size) = (id(n), *size);
         let flow = Flow::new(dst, id, size);
-        (network.start(*at, fabric.hosts[*src as usize], flow)).unwrap();
+        (network.start(*start, fabric.hosts[*src as usize], flow)).unwrap();
     }
     let (inputs, _) = network.build().unwrap();
     let mut trace = Vec::new();

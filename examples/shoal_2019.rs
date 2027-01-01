@@ -33,7 +33,7 @@ type Row = (u32, u32, u64, u64);
 fn poisson(nodes: u32, load: f64, count: u64, seed: u64) -> Vec<Row> {
     let mut random = Random::new(seed, 0, 20);
     let uniform = |random: &mut Random| (random.next() >> 11) as f64 / (1u64 << 53) as f64;
-    let payload = u64::from(SHOAL.cell - SHOAL.header);
+    let payload = u64::from(SHOAL.cell_size - SHOAL.header_size);
     let bytes_a_second = 100e9 / 8.0 * f64::from(nodes) * load / 100.0;
     let gap = Duration::from_ps((MEAN / bytes_a_second * 1e12) as u64);
     let mut now = Time::ZERO;
@@ -82,7 +82,10 @@ fn main() -> Result<(), Fail> {
         nodes: options.number("nodes", SHOAL.nodes.into())? as u32,
         ..SHOAL
     };
-    let (slot, payload) = (config.slot, u64::from(config.cell - config.header));
+    let (slot, payload) = (
+        config.slot,
+        u64::from(config.cell_size - config.header_size),
+    );
     let seed = options.number("seed", 1)?;
     let cells = |size: u64| Ok::<u64, Fail>(options.number("size", size)?.div_ceil(payload));
     let some = |name| Ok::<u32, Fail>(options.number(name, 0)? as u32);
@@ -170,8 +173,8 @@ fn main() -> Result<(), Fail> {
     }
     println!(
         "most cells in a queue {}, at a node {}",
-        transports().map(Shoal::longest_queue).max().unwrap_or(0),
-        transports().map(Shoal::most_queued).max().unwrap_or(0),
+        transports().map(Shoal::max_queue_length).max().unwrap_or(0),
+        transports().map(Shoal::max_queued).max().unwrap_or(0),
     );
     Ok(())
 }

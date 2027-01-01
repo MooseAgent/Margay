@@ -4,7 +4,7 @@ The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraetherne
 
 | Preset | Value | Where it stands |
 | --- | --- | --- |
-| `MSS`, `HEADER` | 4,086 and 64 bytes | `packet_size` of 4,150 in `main_uec.cpp`, less `UecSrc::_hdr_size` in `uec.cpp` |
+| `MSS`, `HEADER_SIZE` | 4,086 and 64 bytes | `packet_size` of 4,150 in `main_uec.cpp`, less `UecSrc::_hdr_size` in `uec.cpp` |
 | `EVS` | 64 | `path_entropy_size` in `main_uec.cpp` |
 | `DELAY` | 1 µs | `hop_latency` in `main_uec.cpp` |
 | `FAST_INCREASE_BELOW` | 1 µs | `fast_increase` in `uec.cpp` |
@@ -15,8 +15,8 @@ The simulator of the Ultra Ethernet Consortium, <https://github.com/ultraetherne
 | `nscc(..).qa_threshold` | 4 times the target | `initNsccParams`, with trimming and without |
 | `nscc(..).average_for_invalid` | true | `processAck`: an ACK without a valid RTT is taken to have the average delay |
 | `REPS` | 8 values, frozen for 10 ms | `repsBufferSize` and `exit_freeze_after` in `buffer_reps.cpp` |
-| `rccc(..).grant` | 16,384 bytes | `UecSink::_credit_per_pull`: four packets of 4,096 bytes, whatever their size is set to |
-| `rccc(..).interval` | their time at 99% of the link | `main_uec.cpp` makes each `UecPullPacer` with a rate of 0.99 |
+| `rccc(..).grant_size` | 16,384 bytes | `UecSink::_credit_per_pull`: four packets of 4,096 bytes, whatever their size is set to |
+| `rccc(..).grant_interval` | their time at 99% of the link | `main_uec.cpp` makes each `UecPullPacer` with a rate of 0.99 |
 | `rccc(..).share` | true | `computePullTarget` in `uec.cpp` divides what it asks for by `activeSources()` |
 | `SPRAYING` | `Recycle` | `mixed`, the default of `-load_balancing_algo`: `UecMpMixed` in `uec_mp.cpp` |
 | `uet(..).ack_gen_trigger` | 16,128 bytes of payload | `UecSink::_bytes_unacked_threshold` is 16,384 bytes of whole packets, which four full packets pass. Less four headers, four payloads pass it |

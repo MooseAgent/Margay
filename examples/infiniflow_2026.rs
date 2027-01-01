@@ -97,11 +97,13 @@ where
 
 /// `buffer`: bytes for a port. Qmin and Qmax are in packets
 fn marked(options: &Options, channels: u32, buffer: u32) -> Fallible<InfiniFlow> {
-    let roce::Config { mss, header, .. } = preset::roce();
+    let roce::Config {
+        mss, header_size, ..
+    } = preset::roce();
     let packets = |name, or| Ok::<_, Box<dyn Error>>(options.number(name, or)? as u32);
     Ok(InfiniFlow::new(infiniflow::Config {
-        qmin: packets("qmin", 3)? * (mss + header),
-        qmax: packets("qmax", 6)? * (mss + header),
+        qmin: packets("qmin", 3)? * (mss + header_size),
+        qmax: packets("qmax", 6)? * (mss + header_size),
         ..preset::infiniflow(channels, buffer)
     }))
 }

@@ -45,7 +45,7 @@ pub const LINKGUARDIAN: Config = Config {
     loopback: LOOPBACK,
     reordering: Some(REORDERING_100G),
     dummies: 3,
-    header: 3,
+    header_size: 3,
     control_size: 64,
     first_class: 0,
     last_class: 2,

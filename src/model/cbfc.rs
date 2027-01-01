@@ -48,14 +48,14 @@ pub enum CreditLimit {
     /// VC_CreditLimit: for each lossless class
     PerClass(u32),
     /// TotalCredits: for all of them together, so that one can block the others
-    Port(u32),
+    PerPort(u32),
 }
 
 impl CreditLimit {
     /// the most that one class can use
     fn credits(self) -> u32 {
         match self {
-            CreditLimit::PerClass(credits) | CreditLimit::Port(credits) => credits,
+            CreditLimit::PerClass(credits) | CreditLimit::PerPort(credits) => credits,
         }
     }
 }
@@ -76,7 +76,7 @@ impl Cbfc {
             CreditLimit::PerClass(credits) => {
                 u64::from(credits) * u64::from(self.classes.count_ones())
             }
-            CreditLimit::Port(credits) => credits.into(),
+            CreditLimit::PerPort(credits) => credits.into(),
         };
         credits * u64::from(self.credit_size)
     }
@@ -284,7 +284,7 @@ impl Credits {
         match self.costs.cbfc.limit {
             CreditLimit::PerClass(_) if !self.costs.cbfc.is_lossless(class) => {}
             CreditLimit::PerClass(_) => self.review_class(at, class, port),
-            CreditLimit::Port(_) => {
+            CreditLimit::PerPort(_) => {
                 for class in ones(self.costs.cbfc.classes.into()) {
                     self.review_class(at, class as u8, port);
                 }
@@ -351,7 +351,7 @@ impl Credits {
         let class = port.last_class();
         let PortCounters { packets, bytes, .. } = port.counters();
         let link = &mut self.links[at as usize];
-        // the new packet, or the one before if the cable is cut
+        // the new packet, or the one before if the link is cut
         if port.lost_on_link() > before.lost && self.costs.cbfc.is_lossless(class) {
             link.resynchronize(now, &self.costs.cbfc);
             self.cc_update = self.cc_update.min(link.cc_update);

@@ -13,7 +13,7 @@ use margay::model::{Flow, HostId, Link, Network, Queue, Speed};
 use options::numbers;
 use std::error::Error;
 
-const PACKET: u64 = (TCP.mss + TCP.header) as u64;
+const PACKET: u64 = (TCP.mss + TCP.header_size) as u64;
 /// from router to router
 const BETWEEN: Duration = Duration::from_ms(5);
 /// seconds

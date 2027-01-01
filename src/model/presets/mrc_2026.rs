@@ -17,7 +17,7 @@ pub const SOURCE: Source = Source {
 /// payload of a full packet
 pub const MSS: u32 = 4_096;
 /// Ethernet, IPv6 in IPv6, UDP and RoCE headers, ICRC and FCS
-pub const HEADER: u32 = 138;
+pub const HEADER_SIZE: u32 = 138;
 /// EVs a connection uses, over all planes
 pub const EVS: u16 = 128;
 
@@ -30,7 +30,8 @@ pub const FABRIC_LINK_DELAY: Duration = Duration::from_ns(112);
 
 /// a full packet across a T1 and its ACK back, over ports of `port` with nothing queued
 pub const fn base_rtt(port: Speed) -> Duration {
-    let wire = port.time((8 + MSS + HEADER) as u64).as_ps() + port.time(8 + HEADER as u64).as_ps();
+    let wire = port.time((8 + MSS + HEADER_SIZE) as u64).as_ps()
+        + port.time(8 + HEADER_SIZE as u64).as_ps();
     let links = HOST_LINK_DELAY.as_ps() + FABRIC_LINK_DELAY.as_ps();
     Duration::from_ps(4 * (wire + links) + 6 * LATENCY.as_ps())
 }
@@ -45,14 +46,14 @@ pub const fn spraying(base_rtt: Duration) -> Spraying {
 
 /// its congestion control, Ultra Ethernet's, on a NIC with `planes` ports of `port`. switches trim
 pub const fn nscc(planes: u16, port: Speed, base_rtt: Duration) -> nscc::Config {
-    ue_1_1::nscc(port.times(planes as u64), base_rtt, MSS + HEADER, true)
+    ue_1_1::nscc(port.times(planes as u64), base_rtt, MSS + HEADER_SIZE, true)
 }
 
 /// MRC where a full packet and its ACK take `base_rtt` on the longest path
 pub const fn mrc(base_rtt: Duration) -> Config {
     Config {
         mss: MSS,
-        header: HEADER,
+        header_size: HEADER_SIZE,
         class: 2,
         rtx_class: 1,
         rccc: None,
@@ -85,7 +86,7 @@ pub const fn queues(port: Speed) -> [Queue; 3] {
     let data = Queue {
         marking: Some(marking(bdp)),
         trimming: Some(Trimming {
-            bytes: HEADER,
+            size: HEADER_SIZE,
             class: 0,
             newest: false,
             last_hop: true,
@@ -106,7 +107,7 @@ pub mod roce {
 
     pub const ROCE: Config = Config {
         mss: super::MSS,
-        header: 98,
+        header_size: 98,
         ack_size: 86,
         rto: Some(Duration::from_ms(7)),
         ..dcqcn_2015::ROCE

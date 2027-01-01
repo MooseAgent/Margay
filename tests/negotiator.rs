@@ -104,7 +104,7 @@ fn short_flows_go_first() {
     let flows = [(0, 0, 5, 3_000_000), (20_000, 0, 5, 9_000)];
     let (_, _, done) = run(SMALL, 1, &flows);
     let one_queue = Config {
-        demotion: &[],
+        demotion_thresholds: &[],
         ..SMALL
     };
     let (_, _, fifo) = run(one_queue, 1, &flows);

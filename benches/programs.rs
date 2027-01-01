@@ -48,8 +48,8 @@ impl<H, const DEQUEUED: bool> Program<H> for Pass<DEQUEUED> {
         true => Events::NONE.ingress().dequeued(),
         false => Events::NONE.ingress(),
     };
-    const PICKS_NEXT_HOPS: bool = false;
-    const FLOWS_BY_ENTROPY: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
@@ -152,7 +152,7 @@ where
         for _ in 0..each {
             let burst = OpenLoop::new(open_loop::Config {
                 mss: bytes,
-                header: HEADER,
+                header_size: HEADER,
                 class: 1,
                 spray: true,
             });

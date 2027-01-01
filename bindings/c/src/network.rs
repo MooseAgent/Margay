@@ -5,7 +5,7 @@ use margay::kernel::{Duration, Inputs, Node, NodeId, Parallel, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::hpcc_2019 as hpcc_preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
-    ACK_SIZE, HEADER, MSS, TELEMETRY, TELEMETRY_ACK_SIZE, TIMESTAMP,
+    ACK_SIZE, HEADER_SIZE, MSS, TELEMETRY_SIZE, TELEMETRY_ACK_SIZE, TIMESTAMP_SIZE,
 };
 use margay::model::presets::{ue_1_1, uet_htsim_65ea315 as uet_preset};
 use margay::model::program::telemetry::Telemetry;
@@ -112,27 +112,27 @@ pub fn new(topology: &str, transport: &str, seed: u64) -> Result<Made, Fail> {
     let rtt = base_rtt(&topology, MSS, 0)?;
     match transport {
         "rocev2" => {
-            let transport = (acks_first(HEADER, false), FixedRate(line));
+            let transport = (acks_first(HEADER_SIZE, false), FixedRate(line));
             roce(&topology, nic, transport, marking, seed)
         }
         "dcqcn" => {
             let control = dcqcn::Dcqcn::new(hpcc_preset::dcqcn(line));
-            let transport = (acks_first(HEADER, false), control);
+            let transport = (acks_first(HEADER_SIZE, false), control);
             roce(&topology, nic, transport, marking, seed)
         }
         "timely" => {
             let control = timely::Timely::new(hpcc_preset::timely(line));
-            let transport = (acks_first(HEADER + TIMESTAMP, false), control);
+            let transport = (acks_first(HEADER_SIZE + TIMESTAMP_SIZE, false), control);
             roce(&topology, nic, transport, marking, seed)
         }
         "hpcc" => {
             let control = hpcc::Hpcc::new(hpcc_preset::hpcc(line, rtt));
-            let config = hpcc_preset::roce(HEADER + TELEMETRY, TELEMETRY_ACK_SIZE, true, false);
+            let config = hpcc_preset::roce(HEADER_SIZE + TELEMETRY_SIZE, TELEMETRY_ACK_SIZE, true, false);
             roce(&topology, nic, (config, control), marking, seed)
         }
         "dctcp" => {
             let control = dctcp::Dctcp::new(hpcc_preset::dctcp(line, rtt));
-            let config = hpcc_preset::roce(HEADER, ACK_SIZE, false, false);
+            let config = hpcc_preset::roce(HEADER_SIZE, ACK_SIZE, false, false);
             roce(
                 &topology,
                 nic,
@@ -211,13 +211,13 @@ where
 
 /// packets, queues and NSCC as uet-htsim has them. queues trim
 fn uet(topology: &Topology, nic: u64, seed: u64) -> Result<Made, Fail> {
-    let packet = uet_preset::MSS + uet_preset::HEADER;
-    let base_rtt = base_rtt(topology, packet, uet_preset::HEADER)?;
+    let packet = uet_preset::MSS + uet_preset::HEADER_SIZE;
+    let base_rtt = base_rtt(topology, packet, uet_preset::HEADER_SIZE)?;
     let bdp = |gbps| ue_1_1::bdp(Speed::gbps(gbps), base_rtt).next_multiple_of(packet.into());
     let wire = |cable: &Cable| {
         let bdp = bdp(cable.gbps);
         let trimming = Trimming {
-            bytes: uet_preset::HEADER,
+            bytes: uet_preset::HEADER_SIZE,
             class: 0,
             newest: true,
             last_hop: true,

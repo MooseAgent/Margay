@@ -155,7 +155,7 @@ fn exp(x: f64) -> f64 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Arrival {
     /// start time
-    pub at: Time,
+    pub start: Time,
     /// host number
     pub src: u32,
     pub dst: u32,
@@ -188,10 +188,10 @@ pub fn poisson(
     let mut arrivals = Vec::new();
     for from in 0..hosts {
         let mut random = Random::new(seed, from, ARRIVALS);
-        let mut at = Time::ZERO;
+        let mut start = Time::ZERO;
         loop {
-            match at.checked_add(exponential(between, &mut random)) {
-                Some(next) if next < until => at = next,
+            match start.checked_add(exponential(between, &mut random)) {
+                Some(next) if next < until => start = next,
                 _ => break,
             }
             // one of the others: numbers from `from` on stand for the host one above
@@ -199,14 +199,14 @@ pub fn poisson(
             let to = other + u32::from(other >= from);
             let bytes = sizes.sample(&mut random);
             arrivals.push(Arrival {
-                at,
+                start,
                 src: from,
                 dst: to,
                 size: bytes,
             });
         }
     }
-    arrivals.sort_by_key(|arrival| (arrival.at, arrival.src));
+    arrivals.sort_by_key(|arrival| (arrival.start, arrival.src));
     arrivals
 }
 
@@ -263,7 +263,7 @@ pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
             }
         }
         arrivals.push(Arrival {
-            at: at.ok_or_else(|| wrong("no start"))?,
+            start: at.ok_or_else(|| wrong("no start"))?,
             src,
             dst,
             size: size.ok_or_else(|| wrong("no size"))?,
@@ -281,7 +281,7 @@ pub fn connection_matrix(text: &str) -> Result<Vec<Arrival>, FormatError> {
         let word = format!("{} connections, not as many as it says", arrivals.len());
         return Err(FormatError::whole(&word));
     }
-    arrivals.sort_by_key(|arrival| arrival.at);
+    arrivals.sort_by_key(|arrival| arrival.start);
     Ok(arrivals)
 }
 
@@ -322,7 +322,7 @@ mod tests {
         let text = "Nodes 4\nConnections 2\n# one flow and one more\n\
                     3->1 id 7 start 0.5 size 2000\n\n0->3 start 12 size 1\n";
         let flow = |us: f64, src, dst, size| Arrival {
-            at: Time::ZERO + Duration::from_ps((us * 1e6) as u64),
+            start: Time::ZERO + Duration::from_ps((us * 1e6) as u64),
             src,
             dst,
             size,

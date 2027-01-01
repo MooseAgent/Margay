@@ -55,7 +55,7 @@ fn main() -> Result<(), Fail> {
             paths.swap(place, random.below(place as u64 + 1) as usize);
         }
         for path in &paths[..(u64::from(PATHS) * percent / 100) as usize] {
-            network.link_down(Time::ZERO, (leaf, *path), over, WhileDown::Drop)?;
+            network.tx_down(Time::ZERO, (leaf, *path), over, WhileDown::Drop)?;
         }
     }
     let tcp = |rto| {

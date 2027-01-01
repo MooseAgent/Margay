@@ -20,7 +20,7 @@ pub const BASE_RTT: Duration = Duration::from_ms(100);
 /// Reno that has at most 32 packets in flight
 pub const TCP: Config = Config {
     mss: 960,
-    header: 40,
+    header_size: 40,
     receive_window: Some(32),
     ..Config::new(Duration::from_s(1))
 };

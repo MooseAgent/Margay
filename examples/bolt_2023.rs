@@ -19,7 +19,7 @@ mod options;
 
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::bolt_2023::{
-    ACK_SIZE, DUMBBELL_RTT, HEADER, PACKET_SIZE, SPEED, STAR_RTT, bolt, switch,
+    ACK_SIZE, DUMBBELL_RTT, HEADER_SIZE, PACKET_SIZE, SPEED, STAR_RTT, bolt, switch,
 };
 use margay::model::presets::{csg_htsim_841d9e7, hpcc_2019};
 use margay::model::program::{self, Program, telemetry::Telemetry};
@@ -91,8 +91,8 @@ impl Scenario {
         S: Program<roce::Header<C::Telemetry>, Input = Infallible, Record = Infallible>,
     {
         let config = Config {
-            mss: self.packet - HEADER,
-            header: HEADER,
+            mss: self.packet - HEADER_SIZE,
+            header_size: HEADER_SIZE,
             ack_size: ACK_SIZE,
             class: 1,
             classes: 1,
@@ -129,7 +129,7 @@ impl Scenario {
             network.start(start, HostId(receivers + sender), Flow::new(dst, id, size))?;
         }
         if let Some((sender, at)) = self.cut {
-            network.cable_down(at, (HostId(receivers + sender), 0), Time::MAX)?;
+            network.link_down(at, (HostId(receivers + sender), 0), Time::MAX)?;
         }
         let (inputs, nodes) = network.build()?;
         let mut run = Parallel::new(inputs, 1);
@@ -178,7 +178,7 @@ impl Scenario {
             Some("swift") => {
                 let control = swift::Swift::new(swift::Config {
                     mtu: self.packet,
-                    mss: self.packet - HEADER,
+                    mss: self.packet - HEADER_SIZE,
                     initial_window: line_rate.bytes(self.base_rtt) as f64 / f64::from(self.packet),
                     base_target: Duration::from_us(50),
                     hop_target: Duration::ZERO,
@@ -216,9 +216,9 @@ fn incast(options: &Options) -> Result<(), Fail> {
         until: Time::MAX,
     };
     let seen = scenario.with(options)?;
-    let packets = size.div_ceil(u64::from(scenario.packet - HEADER));
+    let packets = size.div_ceil(u64::from(scenario.packet - HEADER_SIZE));
     let alone = Scenario::time(scenario.packet, &scenario.delays())
-        + SPEED.time(size + packets * u64::from(HEADER));
+        + SPEED.time(size + packets * u64::from(HEADER_SIZE));
     let slowdown = |(_, fct): &(Time, Duration)| us(*fct) / us(alone);
     let mut slowdowns: Vec<f64> = seen.done.iter().map(slowdown).collect();
     let delay = |(_, queue): &(u64, u64)| us(SPEED.time(*queue)) / 1e3;

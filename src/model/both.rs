@@ -167,25 +167,25 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     type Timer = Either<A::Timer, B::Timer>;
     type Record = Either<A::Record, B::Record>;
 
-    const SYMMETRIC_ROUTING: bool = A::SYMMETRIC_ROUTING || B::SYMMETRIC_ROUTING;
-    const FLOW_CLASSES: bool = A::FLOW_CLASSES || B::FLOW_CLASSES;
-    const FLOW_PORTS: bool = A::FLOW_PORTS || B::FLOW_PORTS;
+    const NEEDS_SYMMETRIC_ROUTES: bool = A::NEEDS_SYMMETRIC_ROUTES || B::NEEDS_SYMMETRIC_ROUTES;
+    const USES_FLOW_CLASS: bool = A::USES_FLOW_CLASS || B::USES_FLOW_CLASS;
+    const USES_FLOW_PORT: bool = A::USES_FLOW_PORT || B::USES_FLOW_PORT;
     const USES_ALL_PORTS: bool = A::USES_ALL_PORTS && B::USES_ALL_PORTS;
-    const BEGINS: bool = A::BEGINS || B::BEGINS;
+    const HANDLES_INIT: bool = A::HANDLES_INIT || B::HANDLES_INIT;
 
     fn share(&mut self, other: &Self) {
         self.first.transport.share(&other.first.transport);
         self.second.transport.share(&other.second.transport);
     }
 
-    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
-        if A::BEGINS {
+    fn init<N: Nic<Self>>(&mut self, nic: &mut N) {
+        if A::HANDLES_INIT {
             let (transport, mut shared) = self.first.parts(Self::FIRST, nic);
-            transport.begin(&mut shared);
+            transport.init(&mut shared);
         }
-        if B::BEGINS {
+        if B::HANDLES_INIT {
             let (transport, mut shared) = self.second.parts(Self::SECOND, nic);
-            transport.begin(&mut shared);
+            transport.init(&mut shared);
         }
         self.ask(nic);
     }

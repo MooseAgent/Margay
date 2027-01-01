@@ -40,7 +40,7 @@ struct Part {
     departures: DuePorts,
     /// the ports that are not of this part. none: all are
     others: Option<PortSet>,
-    /// of the cables whose packets it hears: those of the other's ports, if there is another part
+    /// of the links whose packets it hears: those of the other's ports, if there is another part
     cuts: Cuts,
 }
 

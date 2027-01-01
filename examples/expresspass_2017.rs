@@ -242,13 +242,19 @@ fn write_flows(options: &Options) -> Result<(), Fail> {
     let sizes = FlowSizeCdf::new(&sizes).map_err(|error| format!("sizes: {error:?}"))?;
     // 6 hosts share 2 links up, which carry headers too
     let load = options.number("load", 60)? * 10 / 3;
-    let packet = u64::from(EXPRESSPASS.mss + EXPRESSPASS.header);
+    let packet = u64::from(EXPRESSPASS.mss + EXPRESSPASS.header_size);
     let payload = Rate::of(LINK.speed).0 / packet * u64::from(EXPRESSPASS.mss);
     let offered = Rate(payload * load / 1_000);
     let until = Time::ZERO + Duration::from_us(options.number("us", 5_000)?);
     let (seed, hosts) = (options.number("seed", 1)?, PODS * TORS * HOSTS_PER_TOR);
-    for Arrival { at, src, dst, size } in workload::poisson(seed, hosts, sizes, offered, until) {
-        println!("{src} {dst} {size} {:.6}", at.as_ps() as f64 / 1e6);
+    for Arrival {
+        start,
+        src,
+        dst,
+        size,
+    } in workload::poisson(seed, hosts, sizes, offered, until)
+    {
+        println!("{src} {dst} {size} {:.6}", start.as_ps() as f64 / 1e6);
     }
     Ok(())
 }

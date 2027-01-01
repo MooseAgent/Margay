@@ -20,7 +20,7 @@ const SWITCH: [Queue; 2] = [
     Queue::new(2 * 15 * 9_000),
     Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: true,
             last_hop: false,

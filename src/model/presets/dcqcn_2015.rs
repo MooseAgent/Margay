@@ -20,7 +20,7 @@ pub const SPEED: Speed = Speed::gbps(40);
 /// RoCEv2 with an MTU of 1,024 bytes, data in a class that PFC pauses
 pub const ROCE: Config = Config {
     mss: 1_024,
-    header: 62,
+    header_size: 62,
     ack_size: 66,
     class: 1,
     classes: 1,
@@ -42,7 +42,7 @@ pub const DCQCN: dcqcn::Config = dcqcn::Config {
     clamp_target: false,
     increase_timer: Duration::from_us(55),
     byte_counter: Some(10_000_000),
-    fast_recovery: 5,
+    fast_recovery_steps: 5,
     additive_increase: Rate::mbps(40),
     hyper_increase: Rate::mbps(400),
     window_rtt: None,

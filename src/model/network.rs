@@ -121,7 +121,7 @@ struct Lightpath {
     lock: Duration,
     /// connected to before the run
     peer: Option<u32>,
-    /// no light: a cable for commands
+    /// no light: a link for commands
     management: bool,
 }
 
@@ -190,7 +190,7 @@ pub enum NetworkError {
     Circuit(OcsId, u32, u32),
     /// queues that a port cannot have, and why
     Queues(PortId, &'static str),
-    /// packets of a transport with `Transport::SYMMETRIC_ROUTING` would not go back on the
+    /// packets of a transport with `Transport::NEEDS_SYMMETRIC_ROUTES` would not go back on the
     /// links they came on, between these two
     Asymmetric(SwitchId, SwitchId),
     /// a flow from port 0 of the first would come to another port of the second, and the transport
@@ -207,11 +207,11 @@ pub enum NetworkError {
     /// the program of the switches does not go with the transport or the multipath
     Program(&'static str),
     /// `reroute` of this switch by the routes of another one or of another network, or by some that
-    /// were made before all switches, hosts and cables were there
+    /// were made before all switches, hosts and links were there
     Routes(SwitchId),
-    /// `cable_speed` at this port asks for more than the cable was made with, or is for a fiber to an
+    /// `link_speed` at this port asks for more than the link was made with, or is for a fiber to an
     /// optical circuit switch
-    CableSpeed(PortId),
+    LinkSpeed(PortId),
     /// link layer retry on a link that corrupts every packet: none would get through
     Retry,
     Input(InputError),
@@ -305,9 +305,9 @@ impl std::fmt::Display for NetworkError {
             NetworkError::Routes(switch) => {
                 write!(f, "routes that are not those of switch {} here", switch.0)
             }
-            NetworkError::CableSpeed(port) => write!(
+            NetworkError::LinkSpeed(port) => write!(
                 f,
-                "{port:?}: a cable cannot get faster than it was made, and a fiber keeps its speed"
+                "{port:?}: a link cannot get faster than it was made, and a fiber keeps its speed"
             ),
             NetworkError::Retry => {
                 write!(f, "link layer retry on a link that corrupts every packet")
@@ -541,7 +541,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.attach_to(ocs, path, link, queues)
     }
 
-    /// a cable from the next port of `switch` to `ocs`, for commands: `Asic::connect` and
+    /// a link from the next port of `switch` to `ocs`, for commands: `Asic::connect` and
     /// `Host::connect`
     pub fn management_link(
         &mut self,
@@ -785,7 +785,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         (hosts.map(|host| host.ports.iter().map(&mut address).collect())).collect()
     }
 
-    /// what is at the far end of the cable or circuit of each port of a switch, if that is a
+    /// what is at the far end of the link or circuit of each port of a switch, if that is a
     /// switch: its number, and the port there
     fn switch_peers(&self) -> Vec<Vec<Option<(u32, u32)>>> {
         let ports = |(_, ports): &(_, Vec<CableEnd>)| vec![None; ports.len()];
@@ -977,7 +977,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
     }
 
-    /// another network has another one, and so has this one before all its cables are there
+    /// another network has another one, and so has this one before all its links are there
     fn wiring_hash(&self) -> u64 {
         let word = |end: &CableEnd| match *end {
             CableEnd::Switch(switch) => switch.into(),
@@ -1014,7 +1014,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     }
 
     /// the routes of every switch by number, as a routing protocol has them once it knows of
-    /// `links`. to be called when all switches, hosts and cables are there. a program can hold
+    /// `links`. to be called when all switches, hosts and links are there. a program can hold
     /// several (`Asic::set_routes`), and `reroute` lets some take effect at a time
     pub fn routes(&self, links: &LinkState) -> Result<Vec<Routes>, NetworkError> {
         let mut graph = self.graph();
@@ -1320,15 +1320,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let (routes, directory) = self.initial_routes();
         self.check_reroutes()?;
         let directory = directory.wired(self.wiring(planes), self.management());
-        if T::SYMMETRIC_ROUTING {
+        if T::NEEDS_SYMMETRIC_ROUTES {
             self.check_symmetry(&routes, &directory)?;
         }
-        if T::SYMMETRIC_ROUTING && S::PICKS_NEXT_HOPS {
+        if T::NEEDS_SYMMETRIC_ROUTES && S::SELECTS_NEXT_HOPS {
             return Err(NetworkError::Program(
                 "picks next hops itself, and the transport needs symmetric routes",
             ));
         }
-        if S::FLOWS_BY_ENTROPY && self.multipath == Multipath::SourceRouting {
+        if S::READS_ENTROPY && self.multipath == Multipath::SourceRouting {
             return Err(NetworkError::Program(
                 "tells flows apart by entropy values, which source routing uses up",
             ));
@@ -1600,8 +1600,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             inputs.event(time, NodeId(switch), Input::Program(input))?;
         }
         // after the links: a host that starts as its link goes down finds it down
-        for host in nodes.hosts.iter().filter(|_| T::BEGINS) {
-            inputs.event(Time::ZERO, *host, Input::Begin)?;
+        for host in nodes.hosts.iter().filter(|_| T::HANDLES_INIT) {
+            inputs.event(Time::ZERO, *host, Input::Init)?;
         }
         for (time, host, start) in self.starts {
             inputs.event(time, nodes.hosts[host], Input::App(start))?;

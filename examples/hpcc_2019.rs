@@ -17,7 +17,7 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::Rate;
 use margay::model::presets::hpcc_2019 as preset;
 use margay::model::presets::ns3_datacenter_4dd55d8::{
-    ACK_SIZE, HEADER, MSS, TELEMETRY, TELEMETRY_ACK_SIZE, TIMESTAMP,
+    ACK_SIZE, HEADER_SIZE, MSS, TELEMETRY_ACK_SIZE, TELEMETRY_SIZE, TIMESTAMP_SIZE,
 };
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::CongestionControl;
@@ -75,7 +75,10 @@ where
     network.buffer(preset::buffer(nic(topology)?));
     let wire = |cable: &Cable| {
         let speed = match in_ns {
-            true => whole_ns(Speed::gbps(cable.gbps), (config.mss + config.header).into()),
+            true => whole_ns(
+                Speed::gbps(cable.gbps),
+                (config.mss + config.header_size).into(),
+            ),
             false => Speed::gbps(cable.gbps),
         };
         let link = Link::new(speed, cable.delay);
@@ -115,7 +118,7 @@ where
         let paths = paths.entry(from).or_insert_with(|| topology.paths(from));
         let path = paths[to as usize].ok_or("no path")?;
         // the round trip of one packet, and every byte with its headers on the slowest link
-        let bytes = size + size.div_ceil(MSS.into()) * u64::from(HEADER);
+        let bytes = size + size.div_ceil(MSS.into()) * u64::from(HEADER_SIZE);
         let least = path.delay + path.time(MSS.into()) + Speed::gbps(path.gbps).time(bytes);
         println!(
             "{from} {to} {size} {start} {} {}",
@@ -137,12 +140,18 @@ fn generate(topology: &Topology, nic: u64, (load, us, seed): (u64, u64, u64)) {
     let offered = Rate(Rate::gbps(nic).0 / 100 * load);
     let flows = workload::poisson(seed, hosts.len() as u32, preset::WEB_SEARCH, offered, until);
     println!("{}", flows.len());
-    for Arrival { at, src, dst, size } in flows {
+    for Arrival {
+        start,
+        src,
+        dst,
+        size,
+    } in flows
+    {
         let (from, to) = (hosts[src as usize], hosts[dst as usize]);
         // a priority group and a port, which margay does not read
         println!(
             "{from} {to} 3 100 {size} {:.9}",
-            at.as_ps() as f64 / 1e12 + 1e-4
+            start.as_ps() as f64 / 1e12 + 1e-4
         );
     }
 }
@@ -189,12 +198,17 @@ fn main() -> Result<(), Fail> {
     let (line, with) = (Rate::gbps(nic), (&topology, &flows[..]));
     match algorithm.as_str() {
         "hpcc" => {
-            let config = preset::roce(HEADER + TELEMETRY, TELEMETRY_ACK_SIZE, true, false);
+            let config = preset::roce(
+                HEADER_SIZE + TELEMETRY_SIZE,
+                TELEMETRY_ACK_SIZE,
+                true,
+                false,
+            );
             let control = hpcc::Hpcc::new(preset::hpcc(line, base_rtt));
             run(with, (config, control), preset::marking, how)
         }
         "dcqcn" => {
-            let config = preset::roce(HEADER, ACK_SIZE, false, acks_first);
+            let config = preset::roce(HEADER_SIZE, ACK_SIZE, false, acks_first);
             run(
                 with,
                 (config, dcqcn::Dcqcn::new(preset::dcqcn(line))),
@@ -203,7 +217,7 @@ fn main() -> Result<(), Fail> {
             )
         }
         "timely" => {
-            let config = preset::roce(HEADER + TIMESTAMP, ACK_SIZE, false, acks_first);
+            let config = preset::roce(HEADER_SIZE + TIMESTAMP_SIZE, ACK_SIZE, false, acks_first);
             run(
                 with,
                 (config, timely::Timely::new(preset::timely(line))),
@@ -212,7 +226,7 @@ fn main() -> Result<(), Fail> {
             )
         }
         "dctcp" => {
-            let config = preset::roce(HEADER, ACK_SIZE, false, false);
+            let config = preset::roce(HEADER_SIZE, ACK_SIZE, false, false);
             let control = dctcp::Dctcp::new(preset::dctcp(line, base_rtt));
             run(with, (config, control), preset::dctcp_marking, how)
         }

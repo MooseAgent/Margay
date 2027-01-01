@@ -61,7 +61,7 @@ fn run(case: Case, cycles: u64) -> Result<Seen, Box<dyn Error>> {
     );
     let config = Config {
         mss: case.segment,
-        header: HEADER,
+        header_size: HEADER,
         delayed_ack: (case.answers == 2).then_some(WAIT),
         ..Config::new(MIN_RTO)
     };

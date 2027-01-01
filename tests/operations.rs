@@ -22,7 +22,7 @@ const PAYLOAD: u64 = 936;
 fn open_loop() -> OpenLoop {
     OpenLoop::new(open_loop::Config {
         mss: PAYLOAD as u32,
-        header: 64,
+        header_size: 64,
         class: 0,
         spray: false,
     })

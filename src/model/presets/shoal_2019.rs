@@ -19,7 +19,7 @@ pub const SHOAL: Config = Config {
     nodes: 512,
     slot: Duration::from_ps(5_632),
     guard: Duration::from_ps(512),
-    cell: 64,
-    header: 8,
+    cell_size: 64,
+    header_size: 8,
     slow_start: None,
 };

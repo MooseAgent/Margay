@@ -274,7 +274,7 @@ fn main() -> Result<(), Fail> {
             flows.retain(|flow| flow.src / hosts != flow.dst / hosts);
             let flow = |flow: &Arrival| {
                 let (src, dst) = (flow.src.into(), flow.dst.into());
-                [src, dst, flow.size, flow.at.as_ps() / 1_000]
+                [src, dst, flow.size, flow.start.as_ps() / 1_000]
             };
             let links = (0..leaves).flat_map(|leaf| (0..spines).map(move |spine| (leaf, spine)));
             let mut links: Vec<_> = links.collect();

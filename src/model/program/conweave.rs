@@ -144,7 +144,7 @@ pub struct Counters {
     pub held: u64,
     /// times that held packets went on after a TAIL, and at T_resume
     pub cleared: u64,
-    pub timed_out: u64,
+    pub timeouts: u64,
 }
 
 #[derive(Clone)]
@@ -378,7 +378,7 @@ impl Receiving {
     ) {
         let now = asic.now();
         if self.resume <= now {
-            counters.timed_out += 1;
+            counters.timeouts += 1;
             self.release(asic);
         } else if self.timer.is_none_or(|timer| timer > self.resume) {
             self.timer = Some(self.resume);

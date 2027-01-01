@@ -30,14 +30,14 @@ This page lists what margay leaves out, within each section by how much we expec
 
 ## Links
 
-- A cable can go on at a lower speed during a run, and at its first speed again, but not at a higher one. A fiber to a circuit switch keeps its speed. Transports are not told of it and keep the rates that they are configured with, and so does what a link takes to return credits.
-- A switch that cuts through waits for the whole packet from a cable that has become slower, even where the packet leaves on a cable that is slower still.
-- A cut hits packets at the port that sends them. A packet whose last bit has left arrives, wherever on the way the cable is cut.
-- With cut-through, a packet is out of danger once its head has reached the next switch. If the cable is cut after that, a real switch passes on a truncated packet, which the receiver discards.
+- A link can go on at a lower speed during a run, and at its first speed again, but not at a higher one. A fiber to a circuit switch keeps its speed. Transports are not told of it and keep the rates that they are configured with, and so does what a link takes to return credits.
+- A switch that cuts through waits for the whole packet from a link that has become slower, even where the packet leaves on a link that is slower still.
+- A cut hits packets at the port that sends them. A packet whose last bit has left arrives, wherever on the way the link is cut.
+- With cut-through, a packet is out of danger once its head has reached the next switch. If the link is cut after that, a real switch passes on a truncated packet, which the receiver discards.
 - Random loss hits packets with equal probability, whatever their length. Bit errors hit long packets more often.
-- A failure loses whole packets, or makes a cable slower. Faults that delay packets, change them or send them to the wrong port are not modeled.
+- A failure loses whole packets, or makes a link slower. Faults that delay packets, change them or send them to the wrong port are not modeled.
 - A switch that fails keeps what its program remembers, such as flowlets, and its routes. A real one starts without them.
-- A cable works in both directions from the moment of its repair. What links take to train is part of the time that it is given to be down.
+- A link works in both directions from the moment of its repair. What it takes to train is part of the time that it is given to be down.
 - A packet costs its bytes plus 8 of preamble and 12 of inter-frame gap. Forward error correction and the alignment of packets to 8 bytes are not modeled.
 
 ## Optical circuits

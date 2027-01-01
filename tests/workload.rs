@@ -39,8 +39,8 @@ fn poisson_flows_ask_for_their_load() {
 #[test]
 fn flows_come_in_order_from_every_host_to_another() {
     let flows = workload::poisson(1, HOSTS, WEB_SEARCH, HALF, second());
-    assert!(flows.windows(2).all(|pair| pair[0].at <= pair[1].at));
-    assert!(flows.iter().all(|flow| flow.at < second()));
+    assert!(flows.windows(2).all(|pair| pair[0].start <= pair[1].start));
+    assert!(flows.iter().all(|flow| flow.start < second()));
     assert!(flows.iter().all(|flow| flow.src != flow.dst));
     assert!(
         flows
@@ -63,7 +63,12 @@ fn flows_come_in_order_from_every_host_to_another() {
 /// every number of a flow, folded into one
 fn fold(flows: &[Arrival]) -> u64 {
     flows.iter().fold(0, |sum: u64, flow| {
-        let numbers = [flow.at.as_ps(), flow.src.into(), flow.dst.into(), flow.size];
+        let numbers = [
+            flow.start.as_ps(),
+            flow.src.into(),
+            flow.dst.into(),
+            flow.size,
+        ];
         numbers.iter().fold(sum, |sum, number| {
             (sum ^ number).wrapping_mul(0x0000_0100_0000_01b3)
         })
@@ -114,7 +119,7 @@ fn leaves_and_spines(switch: &[Queue], arrivals: &[Arrival]) -> (Trace, Arc<Dire
     for (id, arrival) in (0..).zip(arrivals) {
         let flow = Flow::new(fabric.hosts[arrival.dst as usize], id, arrival.size);
         let from = fabric.hosts[arrival.src as usize];
-        network.start(arrival.at, from, flow).unwrap();
+        network.start(arrival.start, from, flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();
     let mut run = Both::new(inputs);
@@ -140,7 +145,7 @@ fn took(trace: &Trace) -> Vec<Duration> {
 #[test]
 fn a_segment_crosses_leaves_and_spines_at_the_rate_of_each_line() {
     let one = |to| Arrival {
-        at: Time::ZERO,
+        start: Time::ZERO,
         src: 0,
         dst: to,
         size: 1_460,

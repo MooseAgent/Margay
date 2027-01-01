@@ -20,7 +20,7 @@ pub struct Config {
     /// virtual channels of a port. a packet is in that of its entropy value modulo this
     pub channels: u32,
     /// bytes for what comes in at a port, and the highest limit of a channel
-    pub buffer: u32,
+    pub buffer_size: u32,
     /// in bytes. with more than `qmax` queued at the far end the limit of a channel falls, and with
     /// `qmin` or less it rises
     pub qmin: u32,
@@ -119,7 +119,7 @@ impl InfiniFlow {
     pub fn in_flight(&self, port: u32, channel: u32) -> (u32, u32) {
         let port = self.ports.get(port as usize);
         let sending = port.and_then(|port| port.sending.get(&Some(channel)));
-        sending.map_or((self.config.buffer, 0), |sending| {
+        sending.map_or((self.config.buffer_size, 0), |sending| {
             (sending.limit, sending.sent.wrapping_sub(sending.left))
         })
     }
@@ -127,7 +127,7 @@ impl InfiniFlow {
     /// bytes that may leave at `port` before the next credit update
     pub fn credits(&self, port: u32) -> u32 {
         let port = self.ports.get(port as usize);
-        port.map_or(self.config.buffer, |port| {
+        port.map_or(self.config.buffer_size, |port| {
             port.limit.wrapping_sub(port.sent)
         })
     }
@@ -208,7 +208,7 @@ impl InfiniFlow {
         asic.send(port, packet);
         asic.notify_idle(port);
         if let Some(from) = from {
-            self.release((from, channel, bytes), self.config.buffer, asic);
+            self.release((from, channel, bytes), self.config.buffer_size, asic);
         }
     }
 
@@ -245,12 +245,12 @@ impl<H> Program<H> for InfiniFlow {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress().port_idle();
-    const PICKS_NEXT_HOPS: bool = false;
+    const SELECTS_NEXT_HOPS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor<bool>, asic: &mut X) {
         let Config {
             channels,
-            buffer,
+            buffer_size: buffer,
             priority_class,
             ..
         } = self.config;
@@ -298,7 +298,10 @@ impl<H> Program<H> for InfiniFlow {
 
     fn message<X: Asic<H, Self>>(&mut self, from: Source, update: Update, asic: &mut X) {
         let Config {
-            buffer, qmin, qmax, ..
+            buffer_size: buffer,
+            qmin,
+            qmax,
+            ..
         } = self.config;
         let port = &mut self.ports[from.port as usize];
         port.limit = update.limit;

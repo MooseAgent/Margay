@@ -46,7 +46,7 @@ pub struct Config {
     /// in bytes, for each other rack. what does not fit is dropped
     pub voq_size: u64,
     /// traffic class of reports and of what the controller says
-    pub class: u8,
+    pub control_class: u8,
     pub matching: MatchingAlgorithm,
 }
 
@@ -249,7 +249,7 @@ impl<H> Program<H> for DemandAware {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress().port_idle().link_changed();
-    const FLOWS_BY_ENTROPY: bool = false;
+    const READS_ENTROPY: bool = false;
 
     fn input<X: Asic<H, Self>>(&mut self, _: Start, asic: &mut X) {
         let (config, racks) = (&self.config, self.config.racks.len());
@@ -309,7 +309,7 @@ impl<H> Program<H> for DemandAware {
                 let bytes = 64 + 8 * voqs.len() as u32;
                 let circuit = tor.circuit;
                 let demand = Message::Demand { voqs, circuit };
-                asic.send_message(tor.rack.control.0, config.class, bytes, demand);
+                asic.send_message(tor.rack.control.0, config.control_class, bytes, demand);
                 asic.timer(config.period, Timer::Period);
             }
             (
@@ -328,7 +328,7 @@ impl<H> Program<H> for DemandAware {
                         continue;
                     }
                     let circuit = Message::Circuit(chosen[at]);
-                    asic.send_message(rack.control.1, config.class, 64, circuit);
+                    asic.send_message(rack.control.1, config.control_class, 64, circuit);
                     // one of the two ends says it
                     if chosen[at].is_none_or(|peer| at < peer as usize) {
                         let peer = chosen[at].map(|peer| config.racks[peer as usize].fiber.1);

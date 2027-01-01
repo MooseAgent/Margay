@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (id, flow) in flows.iter().enumerate() {
         let (src, dst) = (tree.hosts[flow.src as usize], tree.hosts[flow.dst as usize]);
         let (id, size) = (id as u32, flow.size);
-        network.start(flow.at, src, Flow::new(dst, id, size))?;
+        network.start(flow.start, src, Flow::new(dst, id, size))?;
     }
     let (inputs, _) = network.build()?;
     let mut trace = Vec::new();

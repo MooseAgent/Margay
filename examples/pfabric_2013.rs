@@ -127,7 +127,7 @@ fn ideal(flows: &[Arrival], fabric: Fabric) -> Fcts {
             }
         }
         let ends = running.iter().map(|place| now + active[*place].0).min();
-        let arrives = flows.get(next).map(|flow| flow.at);
+        let arrives = flows.get(next).map(|flow| flow.start);
         let then = ends
             .into_iter()
             .chain(arrives)
@@ -140,11 +140,11 @@ fn ideal(flows: &[Arrival], fabric: Fabric) -> Fcts {
         active.retain(|(left, id)| {
             if *left == Duration::ZERO {
                 let flow = &flows[*id];
-                fct[*id] = Some((now - flow.at) + (alone(flow, fabric) - wire(flow)));
+                fct[*id] = Some((now - flow.start) + (alone(flow, fabric) - wire(flow)));
             }
             *left > Duration::ZERO
         });
-        while let Some(flow) = flows.get(next).filter(|flow| flow.at <= now) {
+        while let Some(flow) = flows.get(next).filter(|flow| flow.start <= now) {
             active.push((wire(flow), next));
             next += 1;
         }
@@ -184,9 +184,14 @@ where
         network.host(fabric.leaves[0], host_link, (queues, queues), arbiter, ())?;
     }
     for (id, flow) in (0..).zip(flows) {
-        let Arrival { at, src, dst, size } = *flow;
+        let Arrival {
+            start,
+            src,
+            dst,
+            size,
+        } = *flow;
         let dst = fabric.hosts[dst as usize];
-        network.start(at, fabric.hosts[src as usize], Flow::new(dst, id, size))?;
+        network.start(start, fabric.hosts[src as usize], Flow::new(dst, id, size))?;
     }
     let (inputs, nodes) = network.build()?;
     let mut run = Parallel::new(inputs, threads);
@@ -232,7 +237,7 @@ fn read(text: &str) -> Result<Vec<Arrival>, Fail> {
             return Err(format!("not a flow: {line}").into());
         };
         Ok(Arrival {
-            at: Time::from_ps((seconds.parse::<f64>()? * 1e12) as u64),
+            start: Time::from_ps((seconds.parse::<f64>()? * 1e12) as u64),
             src: src.parse()?,
             dst: dst.parse()?,
             size: packets.parse::<u64>()? * MSS,
@@ -240,7 +245,7 @@ fn read(text: &str) -> Result<Vec<Arrival>, Fail> {
     };
     let mut flows: Vec<Arrival> = text.lines().map(flow).collect::<Result<_, _>>()?;
     // the ids of a host go up with time
-    flows.sort_by_key(|flow| flow.at);
+    flows.sort_by_key(|flow| flow.start);
     Ok(flows)
 }
 
@@ -276,9 +281,15 @@ fn main() -> Result<(), Fail> {
         (Some(file), _) => read(&std::fs::read_to_string(file)?)?,
         (None, Some(incast)) => {
             let (count, bytes) = incast.split_once(',').ok_or("incast=N,BYTES")?;
-            let (at, dst, size) = (Time::ZERO, 0, bytes.parse()?);
+            let (start, dst, size) = (Time::ZERO, 0, bytes.parse()?);
             let from = 1..=count.parse()?;
-            from.map(|src| Arrival { at, src, dst, size }).collect()
+            from.map(|src| Arrival {
+                start,
+                src,
+                dst,
+                size,
+            })
+            .collect()
         }
         (None, None) => {
             let until = Time::ZERO + Duration::from_ms(options.number("ms", 100)?);
@@ -297,11 +308,16 @@ fn main() -> Result<(), Fail> {
     };
     if let Some(file) = options.word("write") {
         let lines = flows.iter().enumerate().map(|(id, flow)| {
-            let Arrival { at, src, dst, size } = flow;
+            let Arrival {
+                start,
+                src,
+                dst,
+                size,
+            } = flow;
             let seconds = format!(
                 "{}.{:012}",
-                at.as_ps() / 1_000_000_000_000,
-                at.as_ps() % 1_000_000_000_000
+                start.as_ps() / 1_000_000_000_000,
+                start.as_ps() % 1_000_000_000_000
             );
             format!("{id} {seconds} 0 0 {} 0 0 {src} {dst}\n", size / MSS)
         });
@@ -310,10 +326,10 @@ fn main() -> Result<(), Fail> {
     let window = |config: Config| -> Result<Config, Fail> {
         let least = config.receive_window.unwrap_or(0);
         let window = options.number("window", least.into())? as u32;
-        let probe = options.number("probe", config.probe_after.unwrap_or(0).into())? as u32;
+        let probe = options.number("probe", config.probe_mode_after.unwrap_or(0).into())? as u32;
         Ok(Config {
             receive_window: Some(window).filter(|window| *window > 0),
-            probe_after: Some(probe).filter(|probe| *probe > 0),
+            probe_mode_after: Some(probe).filter(|probe| *probe > 0),
             ..config
         })
     };
@@ -324,7 +340,7 @@ fn main() -> Result<(), Fail> {
     let run = (seed, options.number("threads", 1)? as usize, until);
     let size = options.number("queue", paper.queue)?;
     let tcp = |config: Config, queue| {
-        let queues = vec![queue; config.demotion.len() + 1];
+        let queues = vec![queue; config.demotion_thresholds.len() + 1];
         let ended = |record| match record {
             tcp::Record::Completion { flow, fct, .. } => Some((flow, fct)),
             _ => None,
@@ -359,7 +375,7 @@ fn main() -> Result<(), Fail> {
             };
             let load = options.number("load", 600)?.clamp(500, 900);
             let config = Config {
-                demotion: &thresholds[(load as usize - 450) / 100],
+                demotion_thresholds: &thresholds[(load as usize - 450) / 100],
                 ..pias_2015::TCP_DCTCP
             };
             tcp(window(config)?, pias_2015::QUEUE)?
@@ -407,7 +423,7 @@ fn main() -> Result<(), Fail> {
     let [hosts, switches, last] =
         dropped.map(|(packets, percent)| format!("{packets} packets ({percent:.2}% of all bytes)"));
     println!("dropped {hosts} in hosts, {switches} in the fabric and {last} at the last hop");
-    let Some(last) = ended.iter().map(|(flow, fct)| flow.at + *fct).max() else {
+    let Some(last) = ended.iter().map(|(flow, fct)| flow.start + *fct).max() else {
         println!("{of}");
         return Ok(());
     };

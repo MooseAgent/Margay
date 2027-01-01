@@ -113,8 +113,8 @@ const NO_PORT: u32 = u32::MAX;
 pub enum Input<A, S = Infallible> {
     /// to a host: for its application
     App(A),
-    /// to a host: the run begins. `Network::build` has one for each, if `Transport::BEGINS`
-    Begin,
+    /// to a host: the run begins. `Network::build` has one for each, if `Transport::HANDLES_INIT`
+    Init,
     /// to a switch: for its program
     Program(S),
     /// to a switch: these are its routes now
@@ -123,11 +123,11 @@ pub enum Input<A, S = Infallible> {
     Reconfigure { port: u32, peer: Option<u32> },
     /// to an optical circuit switch: go on to the next matching now, and after every slot
     Rotate,
-    /// the cable at `port` is cut until `until`, and what is on it or goes on it is lost. each of
+    /// the link at `port` is cut until `until`, and what is on it or goes on it is lost. each of
     /// its ends gets this, and `LinkDown` once it notices
-    CableCut { port: u32, until: Time },
-    /// until `until` the link loses packets that `port` sends, and nobody is told
-    LinkLoss {
+    LinkCut { port: u32, until: Time },
+    /// until `until` packets that `port` sends are lost, and nobody is told
+    TxLoss {
         port: u32,
         until: Time,
         loss: PacketLoss,
@@ -139,9 +139,9 @@ pub enum Input<A, S = Infallible> {
         until: Time,
         loss: PacketLoss,
     },
-    /// the link is down for `port` of a switch or a host
+    /// the link is down for `port` of a switch or a host, which sends nothing
     LinkDown { port: u32, outage: Outage },
-    /// the cable at `port` goes on at `speed`, both ways
+    /// the link at `port` goes on at `speed`, both ways
     LinkSpeed { port: u32, speed: Speed },
 }
 
@@ -303,11 +303,11 @@ where
     fn part(&self, input: &Self::Input) -> Option<u32> {
         match (self, input) {
             // one part sends over the cable, and another hears what comes in
-            (Device::Switch(_), Input::CableCut { .. } | Input::LinkSpeed { .. }) => None,
+            (Device::Switch(_), Input::LinkCut { .. } | Input::LinkSpeed { .. }) => None,
             (
                 Device::Switch(switch),
                 Input::LinkDown { port, .. }
-                | Input::LinkLoss { port, .. }
+                | Input::TxLoss { port, .. }
                 | Input::SwitchLoss { port, .. },
             ) => Some(switch.part(*port)),
             _ => Some(0),
@@ -321,17 +321,17 @@ where
             Device::Ocs(_) => None,
         };
         match (self, input) {
-            (Device::Host(_), Input::App(_) | Input::Begin)
+            (Device::Host(_), Input::App(_) | Input::Init)
             | (Device::Switch(_), Input::Program(_))
             | (Device::Ocs(_), Input::Rotate) => true,
             (Device::Switch(switch), Input::Reroute(routes)) => switch.can_reroute(routes),
             (Device::Switch(_), Input::SwitchLoss { port, .. }) => at(*port).is_some(),
             (Device::Ocs(ocs), Input::Reconfigure { port, peer }) => ocs.can_connect(*port, *peer),
-            (Device::Ocs(ocs), Input::CableCut { port, .. }) => ocs.has(*port),
+            (Device::Ocs(ocs), Input::LinkCut { port, .. }) => ocs.has(*port),
             (
                 _,
-                Input::CableCut { port, .. }
-                | Input::LinkLoss { port, .. }
+                Input::LinkCut { port, .. }
+                | Input::TxLoss { port, .. }
                 | Input::LinkDown { port, .. },
             ) => at(*port).is_some(),
             (_, Input::LinkSpeed { port, speed }) => {

@@ -16,7 +16,7 @@ pub const CONGA: Config = Config {
     period: Duration::from_us(32),
     share: 200_000,
     bits: 3,
-    age: Duration::from_ms(10),
+    aging_time: Duration::from_ms(10),
 };
 /// Tfl: a pause between flowlets
 pub const FLOWLET_GAP: Duration = Duration::from_us(500);

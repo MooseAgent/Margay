@@ -27,7 +27,7 @@ fn once(metres: u64) -> (u64, f64) {
         [(); 16].map(|()| {
             let nic = OpenLoop::new(open_loop::Config {
                 mss: PAYLOAD,
-                header: HEADER,
+                header_size: HEADER,
                 class: 0,
                 spray: false,
             });

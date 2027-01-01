@@ -46,7 +46,7 @@ fn run(
     for (leaf, paths) in leaves.into_iter().zip(down) {
         for path in paths {
             let port = (leaf, *path);
-            (network.link_down(Time::ZERO, port, FOREVER, WhileDown::Drop)).unwrap();
+            (network.tx_down(Time::ZERO, port, FOREVER, WhileDown::Drop)).unwrap();
         }
     }
     for ([src, dst], (id, size)) in hosts.into_iter().zip(flows) {

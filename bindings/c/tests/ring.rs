@@ -3,7 +3,7 @@
 use margay::kernel::{Duration, Parallel, Time};
 use margay::model::app::Completion;
 use margay::model::presets::hpcc_2019 as preset;
-use margay::model::presets::ns3_datacenter_4dd55d8::{ACK_SIZE, HEADER};
+use margay::model::presets::ns3_datacenter_4dd55d8::{ACK_SIZE, HEADER_SIZE};
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::FixedRate;
 use margay::model::{
@@ -135,7 +135,7 @@ fn native(compute: u64, waits: bool) -> Vec<u64> {
             let beside = beside.map(|node| HostId(place(node % MEMBERS).unwrap() as u32));
             let ring = RingAllReduce::new(beside, CHUNK, STEPS, Duration::from_ps(compute));
             let ring = ring.window(if waits { 1 } else { u32::MAX });
-            let config = preset::roce(HEADER, ACK_SIZE, false, true);
+            let config = preset::roce(HEADER_SIZE, ACK_SIZE, false, true);
             (Roce::new(config, FixedRate(line)), ring)
         },
     );

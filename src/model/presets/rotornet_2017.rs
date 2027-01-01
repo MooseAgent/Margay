@@ -21,11 +21,11 @@ pub const RECONFIGURATION: Duration = Duration::from_us(20);
 
 pub const ROTOR_LB: Config = Config {
     mss: 1_436,
-    header: 64,
-    speed: LINK.speed,
+    header_size: 64,
+    line_rate: LINK.speed,
     guard: Duration::from_us(3),
     indirect: true,
-    patience: Duration::from_us(2),
+    answer_delay: Duration::from_us(2),
     class: 1,
     control_class: 0,
 };

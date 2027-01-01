@@ -25,7 +25,7 @@ const LINK: Link = Link {
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -233,7 +233,7 @@ fn told(packets: WhileDown) -> Fabric {
         let last = Time::ZERO + (made - CABLE - WIRE);
         let lit = Time::ZERO + (made + SLOT * 100 - CABLE);
         let port = (SwitchId(0), 1);
-        fabric.network.link_down(last, port, lit, packets).unwrap();
+        fabric.network.tx_down(last, port, lit, packets).unwrap();
     }
     fabric
 }
@@ -301,7 +301,7 @@ fn a_cut_fiber_is_seen_at_the_far_end_of_its_circuit() {
     network.connect(ocs, 0, 1).unwrap();
     network.detect_loss_of_signal(ocs, WhileDown::Hold).unwrap();
     let [cut, whole] = [500, 600].map(|packets| Time::ZERO + FIRST + SLOT * packets);
-    network.cable_down(cut, (SwitchId(1), 1), whole).unwrap();
+    network.link_down(cut, (SwitchId(1), 1), whole).unwrap();
     fabric.send(0, 1, 1_000);
     let ran = fabric.run();
     assert_eq!(ran.counters().1, 27);
@@ -318,7 +318,7 @@ fn a_port_drops_while_its_own_fiber_is_cut() {
     let network = &mut fabric.network;
     network.connect(fabric.ocs, 0, 1).unwrap();
     let [cut, whole] = [500, 600].map(|packets| Time::ZERO + FIRST + SLOT * packets);
-    network.cable_down(cut, (SwitchId(0), 1), whole).unwrap();
+    network.link_down(cut, (SwitchId(0), 1), whole).unwrap();
     fabric.send(0, 1, 1_000);
     let ran = fabric.run();
     let dropped = ran.run.node(ran.switches[0]).port(1).counters().dropped;
@@ -354,7 +354,7 @@ fn a_change_pays_when_its_gap_is_the_time_it_saves() {
             let port = (SwitchId(0), 1);
             fabric
                 .network
-                .link_down(Time::ZERO, port, lit, WhileDown::Hold)
+                .tx_down(Time::ZERO, port, lit, WhileDown::Hold)
                 .unwrap();
         }
         fabric.send(0, 2, 1_000);
@@ -605,9 +605,9 @@ fn a_link_that_comes_up_early_sends_at_once() {
     let hold = WhileDown::Hold;
     fabric
         .network
-        .link_down(Time::ZERO, port, late, hold)
+        .tx_down(Time::ZERO, port, late, hold)
         .unwrap();
-    fabric.network.link_down(up, port, up, hold).unwrap();
+    fabric.network.tx_down(up, port, up, hold).unwrap();
     fabric.send(0, 1, 10);
     let ran = fabric.run();
     // the first packet is on the fiber at 1 ms, and nine follow it
@@ -628,9 +628,9 @@ fn a_host_whose_link_comes_up_early_sends_from_then() {
     let hold = WhileDown::Hold;
     fabric
         .network
-        .link_down(Time::ZERO, host, late, hold)
+        .tx_down(Time::ZERO, host, late, hold)
         .unwrap();
-    fabric.network.link_down(up, host, up, hold).unwrap();
+    fabric.network.tx_down(up, host, up, hold).unwrap();
     fabric.send(0, 1, 10);
     let ran = fabric.run();
     let took = Duration::from_ms(1) + SLOT * 9 + FIRST + ONWARD;

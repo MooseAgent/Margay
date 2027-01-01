@@ -31,7 +31,7 @@ Ultra Ethernet Specification v1.1, Ultra Ethernet Consortium, October 12, 2026, 
 | `CREDIT_MTUS` | 4 | Section 3.6.14.6: `k` is typically a small constant such as four |
 | `CREDIT_RATE` | 99% | Section 3.6.14.7: marginally smaller than `linkspeed`, for example 99% |
 | `rccc(..).max_wnd` | 1.5 BDP | Section 3.6.14.2, `MaxWnd` |
-| `rccc(..).grant`, `interval` | 4 MTU rounded down to 256 bytes, and their time at 99% of the links | Section 3.6.14.6, `OnCreditTimer` |
+| `rccc(..).grant_size`, `grant_interval` | 4 MTU rounded down to 256 bytes, and their time at 99% of the links | Section 3.6.14.6, `OnCreditTimer` |
 | `rccc(..).share` | false | Section 3.6.9.1 lets a sender ask for less than it could use, and gives no rule |
 | `marking(..)` | 0.2 to 0.8 of Plane_BDP, at dequeue | Section 3.6.17 for the thresholds. Section 3.6.13 says switches mark at dequeue |
 

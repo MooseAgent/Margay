@@ -92,11 +92,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let line = Rate::gbps(GBPS);
     let telemetry = preset::roce(
-        preset::HEADER + preset::TELEMETRY,
+        preset::HEADER_SIZE + preset::TELEMETRY_SIZE,
         preset::TELEMETRY_ACK_SIZE,
         true,
     );
-    let plain = |extra| preset::roce(preset::HEADER + extra, preset::ACK_SIZE, false);
+    let plain = |extra| preset::roce(preset::HEADER_SIZE + extra, preset::ACK_SIZE, false);
     match algorithm.as_str() {
         "hpcc" => run(telemetry, hpcc::Hpcc::new(preset::hpcc(line)), burst),
         "powertcp" => run(
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             burst,
         ),
         "timely" => run(
-            plain(preset::TIMESTAMP),
+            plain(preset::TIMESTAMP_SIZE),
             timely::Timely::new(preset::timely(line)),
             burst,
         ),

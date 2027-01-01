@@ -115,7 +115,7 @@ Switch latency is added to the delay of the incoming edge. It costs nothing and 
 
 Queues have a traffic class each. Classes are served by strict priority or deficit round robin, and a token bucket can limit the rate of a class. A queue can mark (at enqueue as in DCTCP or at dequeue as in Ultra Ethernet), trim, or order packets by rank as in pFabric. The queues of a switch can share a buffer, with dynamic thresholds or with those that a traffic manager sets for each packet, as ABM does. A class can be lossless with PFC or credit-based flow control. A program can go further: BFC gives each flow a class of its own at every hop and pauses that class alone, and InfiniFlow has thousands of queues per port, which it keeps itself.
 
-Every switch has a table of next hops to each switch with hosts. It starts with the shortest paths, and `Multipath` says how a packet picks among them. `Network::routes` computes the tables for a network that has lost a cable or a switch, or has other circuits. `Network::reroute` puts one into effect at a time, so a study decides when each switch learns of a change. Until all have, packets can loop or be lost, as in a real network. A program can hold several tables and change from one to the other at any event. A port that is listed twice among the next hops gets 2 shares of the flows, as in WCMP.
+Every switch has a table of next hops to each switch with hosts. It starts with the shortest paths, and `Multipath` says how a packet picks among them. `Network::routes` computes the tables for a network that has lost a link or a switch, or has other circuits. `Network::reroute` puts one into effect at a time, so a study decides when each switch learns of a change. Until all have, packets can loop or be lost, as in a real network. A program can hold several tables and change from one to the other at any event. A port that is listed twice among the next hops gets 2 shares of the flows, as in WCMP.
 
 A switch chip has a traffic manager behind its ingress pipeline, and so has a switch in margay. The program picks the port of a packet, and the traffic manager gets the packet on its way into a queue there. All packets go that way, also those that the program kept for a while and those that it made. So a traffic manager works behind any program, and what it counts is complete.
 
@@ -132,7 +132,7 @@ What `egress` makes of a packet goes on the wire. The queue counts the packet as
 
 A switch program passes on what it knows in 5 ways: in a shim that the next switches read (CONGA), in a signal that the receiver reflects to the sender of any transport (CSIG), in the header of a specific transport (INT for HPCC), in a packet of its own to the sender (Bolt), or in a message to a switch or a host.
 
-A message is a packet with contents that the study defines. It has a size and a class, waits in the same queues as all others, and can be lost. One for a port goes to the device at the far end of the cable. One for a device takes a shortest path, and the switches on the way do not see it as theirs. A command to an optical circuit switch travels the same way, up to the switch port that the circuit switch is managed from. So a controller can be the application of a host, and what it knows is as old as the packets that told it.
+A message is a packet with contents that the study defines. It has a size and a class, waits in the same queues as all others, and can be lost. One for a port goes to the device at the far end of the link. One for a device takes a shortest path, and the switches on the way do not see it as theirs. A command to an optical circuit switch travels the same way, up to the switch port that the circuit switch is managed from. So a controller can be the application of a host, and what it knows is as old as the packets that told it.
 
 ### Optical circuit switches
 
@@ -141,7 +141,7 @@ An optical circuit switch has no buffer and reads no headers. Its state is a mat
 | Step | Parameter |
 | --- | --- |
 | Decide on a matching | the controller's decision time in `DemandAware`. 0 for a schedule |
-| Send it to the switch | the way of a packet to the cable of `Network::management_link` |
+| Send it to the switch | the way of a packet to the link of `Network::management_link` |
 | Reconfigure | the reconfiguration delay of the switch |
 | Lock the receivers, and bring the link up | the lock time of each fiber. With `Network::detect_loss_of_signal` a port sends nothing until then |
 | Drain and reroute | the drain time in `DemandAware`, or the guard time of a schedule |
@@ -162,15 +162,15 @@ This matters where circuits change by a timetable. A ToR that is ahead sends bef
 
 Failures are input events with a time. What a failure does to packets and what a port knows of it are different inputs, so that a study can have one without the other.
 
-`Input::CableCut` cuts a cable. A packet gets through if the cable is whole from the moment its first bit leaves the port until its last bit has left. A port passes a packet on long before its last bit leaves, so the end that receives it decides whether a cut hit it. It looks for a cut only until the last packet that can have been on the cable has arrived. At any other time this costs one comparison per visit. What a port puts on a cable that is cut is lost at once. Cuts can overlap, as when a switch fails at the end of a cable that is already cut.
+`Input::LinkCut` cuts a link, in both directions. A packet gets through if the link is whole from the moment its first bit leaves the port until its last bit has left. A port passes a packet on long before its last bit leaves, so the end that receives it decides whether a cut hit it. It looks for a cut only until the last packet that can have been on the link has arrived. At any other time this costs one comparison per visit. What a port puts on a link that is cut is lost at once. Cuts can overlap, as when a switch fails at the end of a link that is already cut.
 
-`Input::LinkDown` tells a port that its link is down. It sends nothing and holds or drops its packets, and the host or the program hears of it. The packet on the wire is not affected. `Network::cable_down` gives a port both inputs, the second one `detection_time` later.
+`Input::LinkDown` tells a port that its link is down. It sends nothing and holds or drops its packets, and the host or the program hears of it. The packet on the wire is not affected. `Network::link_down` gives the ports at both ends both inputs, the second one `detection_time` later.
 
-`Input::LinkLoss` and `Input::SwitchLoss` are gray failures, which nobody is told of. A link loses packets that a port has sent, and a switch loses packets before they come to the queues of a port. `Match` says which packets it can hit, by the switches of source and destination, by class, or as a share of all pairs of hosts or of all flows. A share always means the same pairs, as with a broken entry of a forwarding table. Of these `LossModel` picks some or all. A fault draws from a stream of its own, so the rest of a run draws the same numbers with it and without.
+`Input::TxLoss` and `Input::SwitchLoss` are gray failures, which nobody is told of. The first loses packets that a port has sent, and the second loses packets in a switch before they come to the queues of a port. `Match` says which packets it can hit, by the switches of source and destination, by class, or as a share of all pairs of hosts or of all flows. A share always means the same pairs, as with a broken entry of a forwarding table. Of these `LossModel` picks some or all. A fault draws from a stream of its own, so the rest of a run draws the same numbers with it and without.
 
 PFC pauses and credits get through in all of these cases, because a real port repeats them until they do. A port with a failure goes the slower of its [ways](#switches), and is back on the fast ones once it is over.
 
-`Network::cable_speed` lets a cable go on at a lower speed, as a link does that has lost some of its lanes. A packet on the wire goes on as it began, and the next one leaves at the new speed. The lookahead of a run depends on the speed that a cable is made with, so a cable cannot become faster than that.
+`Network::link_speed` lets a link go on at a lower speed, as one does that has lost some of its lanes. A packet on the wire goes on as it began, and the next one leaves at the new speed. The lookahead of a run depends on the speed that a link is made with, so a link cannot become faster than that.
 
 ## Randomness and hashing
 

@@ -79,11 +79,11 @@ impl<T: Transport> Transport for PerPort<T> {
     type Timer = (u32, T::Timer);
     type Record = T::Record;
 
-    const SYMMETRIC_ROUTING: bool = T::SYMMETRIC_ROUTING;
-    const FLOW_CLASSES: bool = T::FLOW_CLASSES;
-    const FLOW_PORTS: bool = true;
+    const NEEDS_SYMMETRIC_ROUTES: bool = T::NEEDS_SYMMETRIC_ROUTES;
+    const USES_FLOW_CLASS: bool = T::USES_FLOW_CLASS;
+    const USES_FLOW_PORT: bool = true;
     const USES_ALL_PORTS: bool = true;
-    const BEGINS: bool = T::BEGINS;
+    const HANDLES_INIT: bool = T::HANDLES_INIT;
 
     fn share(&mut self, other: &Self) {
         for (own, other) in self.transports.iter_mut().zip(&other.transports) {
@@ -91,10 +91,10 @@ impl<T: Transport> Transport for PerPort<T> {
         }
     }
 
-    fn begin<N: Nic<Self>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Self>>(&mut self, nic: &mut N) {
         for port in 0..self.transports.len() as u32 {
             let (transport, mut nic) = self.parts(port, nic);
-            transport.begin(&mut nic);
+            transport.init(&mut nic);
         }
     }
 

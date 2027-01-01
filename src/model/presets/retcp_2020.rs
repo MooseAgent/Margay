@@ -36,7 +36,7 @@ pub const MARKING_THRESHOLDS: [usize; 2] = [10, 31];
 /// Linux with jumbo frames
 pub const TCP: Config = Config {
     mss: 8_948,
-    header: 52,
+    header_size: 52,
     recovery: Recovery::Rack,
     delayed_ack: None,
     min_rto: Duration::from_ms(10),

@@ -27,7 +27,7 @@ pub const fn ndp(speed: Speed) -> ndp::Config {
     let pull_interval = Duration::from_ps(speed.time(9_000 + 64).as_ps() * 100 / 99);
     ndp::Config {
         mss: 9_000,
-        header: 64,
+        header_size: 64,
         initial_window: 15,
         pull_interval,
         class: 1,
@@ -36,7 +36,7 @@ pub const fn ndp(speed: Speed) -> ndp::Config {
 
 /// payload and header bytes of a full packet of EQDS: 4,150 in all
 pub const EQDS_MSS: u32 = 4_086;
-pub const EQDS_HEADER: u32 = 64;
+pub const EQDS_HEADER_SIZE: u32 = 64;
 
 /// how EQDS sprays, and over how many entropy values
 pub const EQDS_SPRAYING: Spraying = Spraying::SkipOnce;
@@ -49,20 +49,20 @@ pub const fn eqds(speed: Speed, queue: u64, window: u32) -> uet::Config {
     let rto = Duration::from_ps(150_000_000 + 6 * speed.time(queue).as_ps());
     uet::Config {
         mss: EQDS_MSS,
-        header: EQDS_HEADER,
+        header_size: EQDS_HEADER_SIZE,
         class: 1,
         rtx_class: 1,
         rccc: Some(rccc::Config {
-            mtu: EQDS_MSS + EQDS_HEADER,
+            mtu: EQDS_MSS + EQDS_HEADER_SIZE,
             max_wnd: window,
-            grant: 4_096,
-            interval: Duration::from_ps(speed.time(4_160 + 38).as_ps() * 99 / 100),
-            share: false,
+            grant_size: 4_096,
+            grant_interval: Duration::from_ps(speed.time(4_160 + 38).as_ps() * 99 / 100),
+            splits_demand: false,
             eqds: true,
         }),
         start_psn: 0,
         // the sink counts whole packets against 16,384 bytes: every fourth full packet
-        ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * EQDS_HEADER,
+        ack_gen_trigger: ue_1_1::ACK_GEN_TRIGGER - 4 * EQDS_HEADER_SIZE,
         ack_gen_min_pkt_add: 0,
         rto,
         rto_doublings: 0,
@@ -74,7 +74,7 @@ pub const fn eqds(speed: Speed, queue: u64, window: u32) -> uet::Config {
 /// NewReno, for MPTCP too. data in class 1 and ACKs in class 0
 pub const TCP: tcp::Config = tcp::Config {
     mss: 1_460,
-    header: 40,
+    header_size: 40,
     initial_window: 10,
     recovery: Recovery::NewReno,
     class: 1,
@@ -84,7 +84,7 @@ pub const TCP: tcp::Config = tcp::Config {
 /// packets of 4,000 bytes in all, an ACK of 40 for each
 pub const SWIFT: roce::Config = roce::Config {
     mss: 4_000,
-    header: 0,
+    header_size: 0,
     ack_size: 40,
     class: 0,
     classes: 1,

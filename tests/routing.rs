@@ -15,7 +15,7 @@ const LINK: Link = ethernet(800, Duration::from_ns(10));
 const ROOMY: [Queue; 1] = [Queue::new(1 << 30)];
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: 936,
-    header: 64,
+    header_size: 64,
     class: 0,
     spray: false,
 };
@@ -212,7 +212,7 @@ fn a_cut_cable_is_cut_both_ways() {
         let hosts = [left.unwrap(), right.unwrap()];
         if let Some((switch, port)) = cut {
             let port = (switches[switch as usize], port);
-            network.cable_down(Time::ZERO, port, Time::MAX).unwrap();
+            network.link_down(Time::ZERO, port, Time::MAX).unwrap();
         }
         for (from, to) in [(0, 1), (1, 0)] {
             for id in 0..3 {

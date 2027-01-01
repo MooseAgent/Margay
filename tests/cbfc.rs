@@ -22,7 +22,7 @@ const HEADER: u32 = 64;
 const PAYLOAD: u64 = (PACKET - HEADER) as u64;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PACKET - HEADER,
-    header: HEADER,
+    header_size: HEADER,
     class: 1,
     spray: false,
 };
@@ -118,7 +118,7 @@ fn start(network: &mut Network<OpenLoop>, from: u32, to: u32, id: u32, size: u64
 fn with(cbfc: Cbfc, ports: u64) -> Buffer {
     let credits = match cbfc.limit {
         CreditLimit::PerClass(credits) => u64::from(credits * cbfc.classes.count_ones()),
-        CreditLimit::Port(credits) => credits.into(),
+        CreditLimit::PerPort(credits) => credits.into(),
         other => panic!("{other:?}"),
     };
     Buffer {
@@ -296,7 +296,7 @@ fn a_class_without_credits_blocks_no_other() {
     // alone it would take one slot a packet, and beside class 1 at a tenth, 1.1
     assert_eq!(slot(CreditLimit::PerClass(16 * 40)), 1);
     // class 1 takes the credits of the port, and the other goes at its pace
-    assert!(slot(CreditLimit::Port(16 * 40)) >= 9);
+    assert!(slot(CreditLimit::PerPort(16 * 40)) >= 9);
 }
 
 /// one update tells of two classes, and what its timer lets through is less than four need: each
@@ -394,7 +394,7 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
         let packets = 2 + random.below(8) as u32;
         let limit = match random.below(2) {
             0 => CreditLimit::PerClass(16 * packets),
-            _ => CreditLimit::Port(32 * packets),
+            _ => CreditLimit::PerPort(32 * packets),
         };
         let buffer = with(cbfc(0b110, limit), 6);
         let mut network = Network::new(seed);

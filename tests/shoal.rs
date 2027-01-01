@@ -15,7 +15,7 @@ type Row = (usize, usize, u64, u64);
 /// how many slots each flow takes
 fn run(config: Config, flows: &[Row]) -> Vec<u64> {
     let mut network = Shoal::network(config, LINK, 1).unwrap();
-    let payload = u64::from(config.cell - config.header);
+    let payload = u64::from(config.cell_size - config.header_size);
     for (id, &(from, to, cells, at)) in (0..).zip(flows) {
         let flow = Flow::new(HostId(to as u32), id, cells * payload);
         let start = Time::ZERO + config.slot * at;

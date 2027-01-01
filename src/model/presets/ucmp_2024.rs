@@ -34,7 +34,7 @@ const PACKET: u32 = 1_500;
 pub const fn ndp(initial_window: u32) -> ndp::Config {
     ndp::Config {
         mss: PACKET - 64,
-        header: 64,
+        header_size: 64,
         initial_window,
         pull_interval: SPEED.time(PACKET as u64 - 64),
         class: 1,
@@ -45,7 +45,7 @@ pub const NDP_QUEUES: [Queue; 2] = [
     Queue::new(80 * PACKET as u64),
     Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: true,
             last_hop: false,
@@ -73,11 +73,11 @@ pub const DCTCP_QUEUES: [Queue; 1] = [Queue {
 
 pub const ROTOR_LB: rotor_lb::Config = rotor_lb::Config {
     mss: PACKET - 64,
-    header: 64,
-    speed: SPEED,
+    header_size: 64,
+    line_rate: SPEED,
     guard: Duration::from_us(1),
     indirect: true,
-    patience: Duration::from_us(2),
+    answer_delay: Duration::from_us(2),
     class: 1,
     control_class: 0,
 };

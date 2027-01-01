@@ -22,12 +22,12 @@ pub struct Config {
     /// for ahead, and the most it is given while it asks for none
     pub max_wnd: u32,
     /// bytes that one Credit CP gives, a multiple of 256
-    pub grant: u32,
+    pub grant_size: u32,
     /// from a Credit CP that gives `grant` to the next. one that gives less takes less
-    pub interval: Duration,
+    pub grant_interval: Duration,
     /// a sender with something for `n` receivers asks each for an `n`th of what it could
     /// use, so that less credit is given to it than it has time to spend
-    pub share: bool,
+    pub splits_demand: bool,
     /// EQDS, as htsim has it. it differs in 3 rules:
     /// - a sender whose packets were trimmed gets the credit to send them again before any other
     ///   gets some
@@ -98,7 +98,7 @@ impl Credit {
         if self.speculating || more > 0 {
             more = more.max(config.mtu.into());
         }
-        if config.share {
+        if config.splits_demand {
             more /= busy as i64;
         }
         let more = more.div_euclid(UNIT.into());
@@ -197,7 +197,7 @@ impl Pacer {
     /// to the sender whose turn it is. if none wants credit an idle one is given some, so
     /// that it can start at once
     pub fn grant(&mut self, config: &Config) -> Option<Grant> {
-        let full = config.grant / UNIT;
+        let full = config.grant_size / UNIT;
         if let Some(to) = self.repairs.pop_front() {
             let account = self.accounts.get_mut(&to).expect("made by `want`");
             account.repairs = account.repairs.saturating_sub(full);
@@ -209,7 +209,7 @@ impl Pacer {
                 to,
                 back: account.back,
                 given: account.given,
-                pause: config.interval,
+                pause: config.grant_interval,
             });
         }
         let wants = self.active.pop_front();
@@ -242,7 +242,9 @@ impl Pacer {
             to,
             back: account.back,
             given: account.given,
-            pause: Duration::from_ps(config.interval.as_ps() * u64::from(more) / u64::from(full)),
+            pause: Duration::from_ps(
+                config.grant_interval.as_ps() * u64::from(more) / u64::from(full),
+            ),
         })
     }
 }
@@ -255,15 +257,15 @@ mod tests {
     const CONFIG: Config = Config {
         mtu: 4_096,
         max_wnd: 32_768,
-        grant: 16_384,
-        interval: Duration::from_us(1),
-        share: false,
+        grant_size: 16_384,
+        grant_interval: Duration::from_us(1),
+        splits_demand: false,
         eqds: false,
     };
     /// 16 units a turn, and a first window of 128
     const EQDS: Config = Config {
         eqds: true,
-        grant: 4_096,
+        grant_size: 4_096,
         ..CONFIG
     };
     const BACK: (u32, Address, u32) = (0, Address::new(SwitchId(0), 0), 0);
@@ -335,7 +337,7 @@ mod tests {
     fn asking_earns_a_turn() {
         for (config, turns) in [(CONFIG, 0), (EQDS, 2)] {
             let config = Config {
-                grant: 4_096,
+                grant_size: 4_096,
                 ..config
             };
             let mut pacer = Pacer::default();

@@ -155,14 +155,14 @@ burst.run(end, &mut with)?;
 ## Failures
 
 ```rust
-// a cable, a whole switch, and a port that holds its packets
-network.cable_down(at, (tor, 0), until)?;
+// a link, a whole switch, and a port that sends nothing and holds its packets
+network.link_down(at, (tor, 0), until)?;
 network.switch_down(at, spine, until)?;
-network.link_down(at, (host, 0), until, WhileDown::Hold)?;
-// ports take 1 ms to notice that their cable is cut
+network.tx_down(at, (host, 0), until, WhileDown::Hold)?;
+// ports take 1 ms to notice that their link is down
 network.detection_time(Duration::from_ms(1));
-// a cable that goes on at half its speed, as with half of its lanes
-network.cable_speed(at, (tor, 0), Speed::gbps(400))?;
+// a link that goes on at half its speed, as with half of its lanes
+network.link_speed(at, (tor, 0), Speed::gbps(400))?;
 // bit errors: a link corrupts 1 packet in 1,000
 network.link_from((tor, 0))?.loss = LossModel::random(0.001);
 // a gray failure: a spine loses 2% of its packets and reports nothing
@@ -172,20 +172,20 @@ let packets = Match { src: Some(tor), dst: Some(other), pairs: u32::MAX / 2, ..M
 network.switch_loss(at, spine, until, PacketLoss { packets, model: LossModel::ALL })?;
 ```
 
-What a failure does to packets and who is told of it are separate:
+What a failure does to packets and who is told of it are separate. `link_` is about both directions of a link, `tx_` about what one port sends, and `switch_` about all ports of a switch.
 
 | Failure | Packets | Who is told |
 | --- | --- | --- |
-| `cable_down`, `switch_down` | what is on the cable or goes on it is lost. What waits once the port notices is dropped, and so is what comes before the repair | hosts and switch programs at both ends, after `detection_time` |
-| `link_down` | held or dropped at the port | the host, or the program of the switch |
-| `link_loss`, `switch_loss` | those that match are lost, at random or every nth | nobody |
-| `cable_speed` | each takes longer | nobody |
+| `link_down`, `switch_down` | what is on the link or goes on it is lost. What waits once the port notices is dropped, and so is what comes before the repair | hosts and switch programs at both ends, after `detection_time` |
+| `tx_down` | held or dropped at the port, which still receives | the host, or the program of the switch |
+| `tx_loss`, `switch_loss` | those that match are lost, at random or every nth | nobody |
+| `link_speed` | each takes longer | nobody |
 | `Link::loss` | corrupted, and sent again with `Link::retry` | nobody |
 
-Ultra Ethernet and MRC stop using a path on their own. The switches keep their routes until you give them others. Here they all learn of the cable after 50 ms:
+Ultra Ethernet and MRC stop using a path on their own. The switches keep their routes until you give them others. Here they all learn of the link after 50 ms:
 
 ```rust
-let without = LinkState::default().cable_down((tor, 0));
+let without = LinkState::default().link_down((tor, 0));
 for routes in network.routes(&without)? {
     network.reroute(at + Duration::from_ms(50), routes.switch(), routes)?;
 }
@@ -194,7 +194,7 @@ for routes in network.routes(&without)? {
 A run can also be given a failure as it goes on, or a copy of it. `NodeMap` has the same functions, which return inputs:
 
 ```rust
-for (time, node, input) in map.cable_down(later, (tor, 0), until)? {
+for (time, node, input) in map.link_down(later, (tor, 0), until)? {
     run.event(time, node, input)?;
 }
 ```

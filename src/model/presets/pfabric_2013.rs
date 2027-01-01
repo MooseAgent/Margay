@@ -55,7 +55,7 @@ pub const PFABRIC: Config = Config {
     receive_window: Some(23),
     max_rto: RTO,
     recovery: Recovery::Timeout,
-    probe_after: Some(5),
+    probe_mode_after: Some(5),
     rank: Rank::Srpt,
     ..Config::new(RTO)
 };

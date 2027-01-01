@@ -145,8 +145,8 @@ impl Case {
             let from = Time::ZERO + us(300);
             let until = from + us(100);
             match dice.below(u64::from(HOSTS + self.spines)) as u32 {
-                host @ 0..HOSTS => network.cable_down(from, (HostId(host), 0), until),
-                spine => network.cable_down(from, (leaves[0], spine - HOSTS), until),
+                host @ 0..HOSTS => network.link_down(from, (HostId(host), 0), until),
+                spine => network.link_down(from, (leaves[0], spine - HOSTS), until),
             }
             .unwrap();
         }
@@ -241,7 +241,7 @@ fn tcp_ends_every_flow() {
     }
     let probes = tcp::Config {
         max_rto: Duration::from_ms(1),
-        probe_after: Some(2),
+        probe_mode_after: Some(2),
         ..pfabric_2013::PFABRIC
     };
     tcp("pFabric", probes, &Algorithm::RENO);
@@ -322,7 +322,7 @@ fn bfc_ends_every_flow() {
             ..ns3::roce(48, 60, true)
         };
         let switch = program::bfc::Config {
-            threshold: case.base_rtt,
+            pause_threshold: case.base_rtt,
             pause_single: case.seed % 3 == 0,
             ..bfc_2022::BFC
         };
@@ -422,7 +422,7 @@ fn uet(name: &str, has_window: bool, change: impl Fn(uet::Config, &Case) -> uet:
             let nscc = Nscc::new(htsim::nscc(speed, case.base_rtt, trimming));
             let control = has_window.then_some(nscc);
             let trims = Trimming {
-                bytes: htsim::HEADER,
+                size: htsim::HEADER_SIZE,
                 class: 0,
                 newest: true,
                 last_hop: true,
@@ -493,16 +493,16 @@ fn phost_and_dcpim_end_every_flow() {
         case.check("pHost", (), &queues, |number| {
             case.clocked(number, Phost::new(config))
         });
-        let slot = case.link.speed.time(1_500);
-        let bdp = (case.base_rtt.as_ps() / slot.as_ps()) as u32 + 2;
+        let packet_time = case.link.speed.time(1_500);
+        let bdp = (case.base_rtt.as_ps() / packet_time.as_ps()) as u32 + 2;
         let config = dcpim::Config {
-            slot,
-            round: case.base_rtt * 2,
-            short: bdp,
-            window: bdp * 2,
-            pause: slot * u64::from(bdp),
-            resend: slot * u64::from(bdp),
-            grace: case.base_rtt,
+            packet_time,
+            round_time: case.base_rtt * 2,
+            short_flow_packets: bdp,
+            token_window: bdp * 2,
+            window_timeout: packet_time * u64::from(bdp),
+            resend_timeout: packet_time * u64::from(bdp),
+            token_expiry: case.base_rtt,
             ..dcpim_2022::DCPIM
         };
         case.check("dcPIM", (), &queues, |number| {
@@ -526,24 +526,24 @@ fn homa_and_sird_end_every_flow() {
         let mut queues = [Queue::new(case.queue); 8];
         queues[0].size = 1 << 30;
         let bdp = case.link.speed.bytes(case.base_rtt);
-        let resend = Some(case.base_rtt * 3);
+        let resend_timeout = Some(case.base_rtt * 3);
         let config = homa::Config {
-            unscheduled: bdp,
+            unscheduled_bytes: bdp,
             rtt_bytes: bdp,
-            resend,
+            resend_timeout,
             ..homa_2018::homa(7)
         };
         case.check("Homa", (), &queues, |number| {
             case.clocked(number, Homa::new(config.clone()))
         });
         let config = sird::Config {
-            speed: case.link.speed,
+            line_rate: case.link.speed,
             bdp,
-            credit: bdp * 3 / 2,
-            unscheduled: bdp,
+            max_credit: bdp * 3 / 2,
+            unscheduled_threshold: bdp,
             sender_threshold: bdp / 2,
             min_limits: [bdp / 10; 2],
-            resend,
+            resend_timeout,
             ..sird_2025::SIRD
         };
         case.check("SIRD", (), &queues[..2], |number| {

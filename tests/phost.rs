@@ -124,11 +124,11 @@ fn a_receiver_serves_the_flow_with_the_fewest_packets_left() {
 }
 
 /// a sender has tokens for both flows, and uses those for the shorter. the tokens for the
-/// longer are void before its turn, so its receiver sends one, and no more, every 25 slots.
-/// the first of them after the shorter flow has ended is used, and 25 slots later the receiver
+/// longer expire before its turn, so its receiver sends one, and no more, every 25 packet times.
+/// the first of them after the shorter flow has ended is used, and 25 packet times later the receiver
 /// sends more
 #[test]
-fn a_token_not_used_in_time_is_void() {
+fn a_token_not_used_in_time_expires() {
     let flows = [(us(0), 0, 1, 100), (us(0), 0, 2, 300)];
     let (fcts, _) = phost(1 << 30, &flows);
     // the first two tokens come together

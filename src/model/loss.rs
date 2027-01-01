@@ -111,7 +111,7 @@ pub struct Loss {
     pub src: Address,
     /// as it came
     pub bytes: u32,
-    /// of the node: where it was to leave, or had come in if its cable was cut. none if it was
+    /// of the node: where it was to leave, or had come in if its link was cut. none if it was
     /// to leave nowhere
     pub port: Option<u32>,
 }
@@ -127,11 +127,11 @@ pub enum LossReason {
     Program,
     /// the link is down, and its port keeps nothing
     LinkDown,
-    /// on its cable as that was cut
-    CableCut,
+    /// on its link as that was cut
+    LinkCut,
     /// on its link, as `Link::loss` says
     Corrupted,
-    /// by a fault of its link or of a switch, which no device sees: `Network::link_loss` and
+    /// by a fault of its link or of a switch, which no device sees: `Network::tx_loss` and
     /// `switch_loss`
     Silent,
     /// at an optical circuit switch, with no circuit or before it is lit

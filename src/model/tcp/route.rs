@@ -5,7 +5,7 @@ use crate::kernel::{Duration, Time};
 use crate::model::directory::{Directory, HostId};
 use crate::model::host::{Flow, Nic, resolve};
 use crate::model::packet::{Address, Packet};
-use crate::model::paths::{self, Edge, Fate, Feedback, Outgoing, PathSelection, Route};
+use crate::model::paths::{self, Endpoint, Fate, Feedback, Outgoing, PathSelection, Route};
 use std::marker::PhantomData;
 
 /// what a sender has of its host
@@ -28,7 +28,7 @@ pub(super) struct Connection<P: PathSelection> {
 }
 
 /// what the path selection may do, in a call about a flow or about none
-pub(super) struct HostEdge<'a, N, C> {
+pub(super) struct HostEndpoint<'a, N, C> {
     nic: &'a mut N,
     config: &'a Config,
     /// its id, and whether it has something to send
@@ -39,7 +39,9 @@ pub(super) struct HostEdge<'a, N, C> {
 /// paths that a connection remembers, for news of segments from before it moved
 const REMEMBERED: usize = 16;
 
-impl<C: CongestionControl, P: PathSelection, N: Nic<Tcp<C, P>>> Edge<P> for HostEdge<'_, N, C> {
+impl<C: CongestionControl, P: PathSelection, N: Nic<Tcp<C, P>>> Endpoint<P>
+    for HostEndpoint<'_, N, C>
+{
     fn now(&self) -> Time {
         self.nic.now()
     }
@@ -65,12 +67,19 @@ impl<C: CongestionControl, P: PathSelection, N: Nic<Tcp<C, P>>> Edge<P> for Host
             connection: self.flow.map(|(flow, _)| flow),
             marked: None,
         });
-        let (bytes, class) = (self.config.header, self.config.class);
+        let (bytes, class) = (self.config.header_size, self.config.class);
         self.send((port, to), path, (bytes, class), probe);
         sent
     }
 
-    fn tell(&mut self, port: u32, to: HostId, path: paths::Path, bytes: u32, message: P::Message) {
+    fn send_message(
+        &mut self,
+        port: u32,
+        to: HostId,
+        path: paths::Path,
+        bytes: u32,
+        message: P::Message,
+    ) {
         let message = paths::Header::Message(message);
         self.send((port, to), path, (bytes, self.config.ack_class), message);
     }
@@ -84,13 +93,13 @@ impl<C: CongestionControl, P: PathSelection, N: Nic<Tcp<C, P>>> Edge<P> for Host
     }
 }
 
-impl<'a, C: CongestionControl, N> HostEdge<'a, N, C> {
+impl<'a, C: CongestionControl, N> HostEndpoint<'a, N, C> {
     pub fn new(
         nic: &'a mut N,
         config: &'a Config,
         flow: Option<(u32, bool)>,
-    ) -> HostEdge<'a, N, C> {
-        HostEdge {
+    ) -> HostEndpoint<'a, N, C> {
+        HostEndpoint {
             nic,
             config,
             flow,
@@ -132,8 +141,8 @@ impl<P: PathSelection> Connection<P> {
             to: dst,
             flow: flow.id,
         };
-        let mut edge = HostEdge::new(host.nic, config, Some((flow.id, true)));
-        Connection::from(flow.id, host.paths.connect(route, &mut edge))
+        let mut endpoint = HostEndpoint::new(host.nic, config, Some((flow.id, true)));
+        Connection::from(flow.id, host.paths.connect(route, &mut endpoint))
     }
 
     /// of the flow with this id
@@ -155,13 +164,13 @@ impl<P: PathSelection> Connection<P> {
         config: &Config,
         host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) -> u32 {
-        if !P::CHOOSES {
+        if !P::CHANGES_PATHS {
             return self.entropy.wrapping_add(self.rerouted);
         }
         let now = host.nic.now();
-        let mut edge = HostEdge::new(host.nic, config, Some((packet.flow, true)));
+        let mut endpoint = HostEndpoint::new(host.nic, config, Some((packet.flow, true)));
         // without a path it goes as the packet before it
-        if let Some(path) = host.paths.next(&mut self.kept, packet, &mut edge) {
+        if let Some(path) = host.paths.next(&mut self.kept, packet, &mut endpoint) {
             self.entropy = path.entropy;
             if path.index != self.path.1 {
                 self.leave(now, path.index);
@@ -197,7 +206,7 @@ impl<P: PathSelection> Connection<P> {
         (config, flow): (&Config, u32),
         host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) {
-        if !P::CHOOSES {
+        if !P::CHANGES_PATHS {
             return;
         }
         let path = self.of(at);
@@ -207,8 +216,8 @@ impl<P: PathSelection> Connection<P> {
             bytes,
             rtt,
         };
-        let mut edge = HostEdge::new(host.nic, config, Some((flow, true)));
-        host.paths.feedback(&mut self.kept, feedback, &mut edge);
+        let mut endpoint = HostEndpoint::new(host.nic, config, Some((flow, true)));
+        host.paths.feedback(&mut self.kept, feedback, &mut endpoint);
     }
 
     /// DCTCP has counted the marks of a window of data
@@ -218,8 +227,8 @@ impl<P: PathSelection> Connection<P> {
         (config, flow): (&Config, u32),
         host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) {
-        let mut edge = HostEdge::new(host.nic, config, Some((flow, true)));
-        host.paths.round(&mut self.kept, marks, &mut edge);
+        let mut endpoint = HostEndpoint::new(host.nic, config, Some((flow, true)));
+        host.paths.round(&mut self.kept, marks, &mut endpoint);
     }
 
     /// an RTO has expired
@@ -229,7 +238,7 @@ impl<P: PathSelection> Connection<P> {
         host: &mut Host<'_, impl Nic<Tcp<C, P>>, P>,
     ) {
         self.rerouted += u32::from(config.protective_reroute);
-        let mut edge = HostEdge::new(host.nic, config, Some((flow, true)));
-        host.paths.timeout(&mut self.kept, &mut edge);
+        let mut endpoint = HostEndpoint::new(host.nic, config, Some((flow, true)));
+        host.paths.timeout(&mut self.kept, &mut endpoint);
     }
 }

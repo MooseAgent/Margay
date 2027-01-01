@@ -25,8 +25,8 @@ pub const FABRIC: LeafSpine = LeafSpine {
     latency: Duration::ZERO,
     host_link: LINK,
     fabric_link: LINK,
-    switch_queues: &queues(ROCE.mss + ROCE.header),
-    host_queues: &queues(ROCE.mss + ROCE.header),
+    switch_queues: &queues(ROCE.mss + ROCE.header_size),
+    host_queues: &queues(ROCE.mss + ROCE.header_size),
 };
 /// of the longest path
 pub const BASE_RTT: Duration = Duration::from_us(8);
@@ -50,10 +50,10 @@ pub const fn queues(packet: u32) -> [Queue; QUEUES] {
 
 pub const BFC: bfc::Config = bfc::Config {
     first_class: 1,
-    threshold: HOP_RTT,
+    pause_threshold: HOP_RTT,
     pause_single: true,
-    sticky: Duration::from_us(4),
-    entries: 100 * QUEUES,
+    sticky_time: Duration::from_us(4),
+    flow_table_entries: 100 * QUEUES,
 };
 
 /// go-back-N. a flow is in one of the 31 queues of its host's NIC

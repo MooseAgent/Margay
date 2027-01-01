@@ -36,7 +36,7 @@ const PACKET: u32 = 1_000;
 const PAYLOAD: u64 = 936;
 const OPEN_LOOP: open_loop::Config = open_loop::Config {
     mss: PAYLOAD as u32,
-    header: 64,
+    header_size: 64,
     class: 1,
     spray: false,
 };
@@ -269,7 +269,7 @@ fn a_description_of_hosts_is_checked() {
         (None, None)
     );
     let down = |network: &mut Network<OpenLoop>, port| {
-        network.link_down(Time::ZERO, port, Time::MAX, WhileDown::Hold)
+        network.tx_down(Time::ZERO, port, Time::MAX, WhileDown::Hold)
     };
     assert_eq!(down(&mut network, (host, 1)), Ok(()));
     assert_eq!(
@@ -392,7 +392,7 @@ fn a_flow_has_a_byte_at_least() {
 #[should_panic(expected = "a packet without payload has 1 to 65,535 bytes, and not 0")]
 fn an_ack_has_a_byte_at_least() {
     let config = tcp::Config {
-        header: 0,
+        header_size: 0,
         ..tcp::Config::new(Duration::from_ms(1))
     };
     Tcp::new(config, Algorithm::RENO);
@@ -542,9 +542,9 @@ impl Transport for Early {
     type Timer = Infallible;
     type Record = u32;
 
-    const BEGINS: bool = true;
+    const HANDLES_INIT: bool = true;
 
-    fn begin<N: Nic<Early>>(&mut self, nic: &mut N) {
+    fn init<N: Nic<Early>>(&mut self, nic: &mut N) {
         let Early(number) = *self;
         nic.record(|| number);
         let own = nic.address(0);
@@ -690,7 +690,7 @@ fn a_ring_over_ndp_ends() {
     let config = csg_htsim_841d9e7::ndp(LINK.speed);
     let data = Queue {
         trimming: Some(Trimming {
-            bytes: 64,
+            size: 64,
             class: 0,
             newest: true,
             last_hop: false,
@@ -798,7 +798,7 @@ fn a_ring_does_not_take_a_chunk_for_the_lost_one_before_it() {
     }
     let to_1 = network.address(HostId(1), 0).unwrap().port();
     let step = SERIALIZATION * 2 + CABLE * 2 + LATENCY;
-    (network.link_down(
+    (network.tx_down(
         Time::ZERO,
         (switch, to_1),
         Time::ZERO + step,

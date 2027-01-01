@@ -73,7 +73,7 @@ pub const PFABRIC: Config = Config {
     receive_window: Some(139),
     min_rto: Duration::from_us(250),
     max_rto: Duration::from_us(250),
-    probe_after: None,
+    probe_mode_after: None,
     ..pfabric_2013::PFABRIC
 };
 pub const PFABRIC_QUEUE: Queue = Queue {

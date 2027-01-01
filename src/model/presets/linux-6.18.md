@@ -19,6 +19,6 @@ The Linux kernel at its tag v6.18, <https://github.com/torvalds/linux/tree/v6.18
 | `RENO.abc_limit` | no limit | `tcp_slow_start` and `tcp_cong_avoid_ai` in `tcp_cong.c` grow a window by the packets an acknowledgement covers, however many |
 | `RENO` | `Increase::PerWindow`, the count starting again at a cut | `tcp_cong_avoid_ai` adds a packet once `snd_cwnd_cnt` reaches the window, and `tcp_init_cwnd_reduction` and `tcp_enter_loss` set that count to 0 (`tcp_input.c`) |
 | `CUBIC` | C of 0.4, β of 0.7, fast convergence, HyStart | `tcp_cubic.c`: `bic_scale` is 41 and `beta` 717 of 1,024, `fast_convergence` and `hystart` are 1 |
-| `TCP.mss`, `TCP.header` | 1,460 and 40 bytes | Not Linux's: margay's packet of 1,500 bytes |
+| `TCP.mss`, `TCP.header_size` | 1,460 and 40 bytes | Not Linux's: margay's packet of 1,500 bytes |
 
 `LinuxCubic` and `Reduction::Prr` are written from this source and count whole segments as it does. The observation window for DCTCP's α is that of RFC 8257, which is 1 segment longer than in `dctcp_update_alpha`. Loss recovery is NewReno, where Linux has SACK and RACK-TLP: `Recovery::Rack` is the choice for those. No preset here has been compared with a running kernel.

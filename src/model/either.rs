@@ -53,7 +53,7 @@ impl<M, A: Application<M>, B: Application<M>> Application<M> for Either<A, B> {
     type Input = Either<A::Input, B::Input>;
     type Record = Either<A::Record, B::Record>;
 
-    const LINK_CHANGED: bool = A::LINK_CHANGED || B::LINK_CHANGED;
+    const HANDLES_LINK_CHANGED: bool = A::HANDLES_LINK_CHANGED || B::HANDLES_LINK_CHANGED;
 
     fn input<H: Host<Self, M>>(&mut self, input: Self::Input, host: &mut H) {
         match (self, input) {

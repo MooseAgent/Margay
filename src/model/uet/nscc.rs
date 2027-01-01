@@ -20,7 +20,7 @@ pub struct Config {
     /// config_base_rtt: the RTT of a full packet on the longest path with nothing queued
     pub base_rtt: Duration,
     /// of the sender's link: the window's bound follows the base RTT at this speed
-    pub speed: Speed,
+    pub line_rate: Speed,
     /// bound on cwnd while the base RTT is `base_rtt`, in bytes. never below `mtu`
     pub max_wnd: u64,
     pub target_qdelay: Duration,
@@ -246,7 +246,7 @@ impl State {
     fn update_base_rtt(&mut self, config: &Config, rtt: Duration) {
         if self.base_rtt > rtt {
             self.base_rtt = rtt;
-            let max_wnd = config.speed.bytes(rtt * 3) / 2;
+            let max_wnd = config.line_rate.bytes(rtt * 3) / 2;
             // the standard has no floor here, and a window below a packet sends nothing
             self.max_wnd = max_wnd.max(config.mtu.into());
         }

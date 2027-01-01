@@ -9,5 +9,5 @@
 | `FABRIC`, `links_per_host` | one for each neighbor of its switch | section 5: a host sends as fast as all links from its switch together. In the simulator it has one link of 3.2 Tb/s |
 | `FABRIC`, `latency` | 300 ns | section 5: 300 ns of processing per hop. `defaultParams2D.py` has 150 ns at the input and 150 ns at the output |
 | `FABRIC`, `switch_queues` | 2 classes that take turns, without a limit | the simulator has 2 virtual channels on a torus. `defaultParams2D.py` has buffers of 64 MB for each port |
-| `PACKET` | 8,192 bytes | `defaultParams2D.py` |
+| `PACKET_SIZE` | 8,192 bytes | `defaultParams2D.py` |
 | `FLIT` | 256 bytes | `defaultParams2D.py`. A switch passes a packet on once the first flit is there |

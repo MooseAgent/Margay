@@ -18,18 +18,18 @@ pub const SOURCE: Source = Source {
 
 /// for hosts at `port`
 pub const fn phost(port: Speed) -> Config {
-    let slot = port.time(MSS + HEADER as u64);
+    let packet_time = port.time(MSS + HEADER_SIZE as u64);
     Config {
         mss: MSS as u32,
-        header: HEADER,
-        control_size: HEADER,
-        slot,
-        expiry: Duration::from_ps(slot.as_ps() * 3 / 2),
+        header_size: HEADER_SIZE,
+        control_size: HEADER_SIZE,
+        packet_time,
+        token_expiry: Duration::from_ps(packet_time.as_ps() * 3 / 2),
         free_tokens: BDP,
-        window: BDP,
-        pause: slot.times(25),
-        resend: slot.times(9),
-        short: BDP,
+        token_window: BDP,
+        window_timeout: packet_time.times(25),
+        resend_timeout: packet_time.times(9),
+        short_flow_packets: BDP,
         classes: [0, 1, 2],
     }
 }
@@ -38,8 +38,8 @@ pub const fn phost(port: Speed) -> Config {
 pub const fn fastpass(port: Speed) -> fastpass::Config {
     fastpass::Config {
         mss: MSS as u32,
-        header: HEADER,
-        timeslot: Duration::from_ps(port.time(MSS + HEADER as u64).as_ps() * 17 / 16),
+        header_size: HEADER_SIZE,
+        timeslot: Duration::from_ps(port.time(MSS + HEADER_SIZE as u64).as_ps() * 17 / 16),
         batch: TIMESLOTS as u32,
         class: 1,
     }
@@ -48,11 +48,11 @@ pub const fn fastpass(port: Speed) -> fastpass::Config {
 /// pFabric in the authors' simulator
 pub const PFABRIC: tcp::Config = tcp::Config {
     receive_window: Some(15),
-    probe_after: None,
+    probe_mode_after: None,
     ..pfabric_2013::PFABRIC
 };
 
-const HEADER: u32 = 40;
+const HEADER_SIZE: u32 = 40;
 /// packets
 const BDP: u32 = 8;
 

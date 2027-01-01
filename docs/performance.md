@@ -22,6 +22,7 @@ The table shows the largest scenario of each reproduction. Both simulators run t
 | [Swift](../reproductions/swift-2020/README.md) | permutation of 1,024 hosts, 2 MB each | htsim | 4.2 s | 0.41 s | 9.9x to 11x | 10x to 12x | 3.2x to 29x |
 | [MPTCP](../reproductions/mptcp-2011/README.md) | permutation of 128 hosts, 8 subflows each | htsim | 28.1 s | 18.9 s | 1.3x to 1.5x | 1.5x | 1.3x to 1.5x |
 | [Opera](../reproductions/opera-2020/README.md) | 648 hosts at 10% load for 100 ms | opera-sim, from htsim | 86.9 s | 35.0 s | 3.0x to 3.1x | 2.5x | 2.5x to 11x |
+| [Shoal](../reproductions/shoal-2019/README.md) | 20,000 flows between 128 nodes at 50% load | the authors' own | 159 s | 17.8 s | 5.9x to 6.2x | 7.8x to 8.9x | 1.7x to 47x |
 | [pFabric](../reproductions/pfabric-2013/README.md) | 144 hosts at 80% load for 200 ms | ns-2.35 | 373 s | 14.3 s | 26x to 28x | 26x to 27x | 26x to 30x |
 | [PIAS](../reproductions/pias-2015/README.md) | 144 hosts at 80% load for 100 ms | ns-2.35 | 202 s | 4.0 s | 44x to 50x | 50x | 44x to 50x |
 | [pHost](../reproductions/phost-2015/README.md) | 144 hosts at 60% load for 100 ms | YAPS | 27.3 s | 5.9 s | 4.4x to 4.7x | 4.2x to 4.6x | 3.9x to 4.7x |

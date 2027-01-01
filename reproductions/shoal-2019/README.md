@@ -1,6 +1,6 @@
 # Shoal
 
-In [Shoal](https://www.usenix.org/conference/nsdi19/presentation/shrivastav) (Shrivastav et al., NSDI 2019) circuit switches without buffers connect the nodes of a rack. The circuits change after every cell of 64 bytes, by a schedule that does not depend on the traffic, and give each node a turn with every other one. A node sends the cells of a flow by all others in turn, and they send them on. A flow has at most one cell waiting at each of them, and the next one goes there once it finds no more in its queue than the last one did. We run margay and the authors' simulator on the same flows. All 400,000 flows end in the same time slot in both.
+In [Shoal](https://www.usenix.org/conference/nsdi19/presentation/shrivastav) (Shrivastav et al., NSDI 2019) circuit switches without buffers connect the nodes of a rack. The circuits change after every cell of 64 bytes, by a schedule that does not depend on the traffic, and give each node a turn with every other one. A node sends the cells of a flow by all others in turn, and they send them on. A flow has at most one cell waiting at each of them, and the next one goes there once it finds no more in its queue than the last one did. We run margay and the authors' simulator on the same flows. All 500,000 flows end in the same time slot in both.
 
 ## Setup
 
@@ -18,6 +18,7 @@ Each row has 100,000 flows. The time slot of a flow's last cell is the same in b
 | 128 | 50% | 5.34 | 37.11 | 9 |
 | 512 | 10% | 6.91 | 22.04 | 5 |
 | 512 | 30% | 9.55 | 31.87 | 11 |
+| 512 | 50% | 11.81 | 42.39 | 12 |
 
 ## Comparison with the paper
 

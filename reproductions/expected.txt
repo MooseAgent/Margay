@@ -522,8 +522,17 @@ FCT 15.9 us at the 99th percentile, 6.0 us on average: 4.3 and 1.6 epochs. goodp
 $ negotiator_2024 fabric=thin-clos ms=1 pb=0 pq=0
 FCT 125.3 us at the 99th percentile, 17.4 us on average: 34.2 and 4.8 epochs. goodput 50.7%, 70.2% of grants accepted, 48025 flows
 $ shoal_2019 nodes=64 count=3000
+3000 flows, the last ends after 4678.02 us
+FCT up to 100 kB, us: mean 3.26 p99 15.23 p99.9 22.56
+goodput from 1 MB, Gb/s: mean 51.8
+most cells in a queue 6, at a node 35
 $ shoal_2019 nodes=64 pairs=64 size=200000
+64 flows, the last ends after 40.80 us
+most cells in a queue 2, at a node 72
 $ shoal_2019 nodes=64 incast=20 size=20000
+20 flows, the last ends after 42.70 us
+FCT up to 100 kB, us: mean 42.19 p99 42.40 p99.9 42.40
+most cells in a queue 20, at a node 20
 $ ucmp_2024 scheme=paths
 opera: 1.00 paths of 3.11 hops in a group, 0.0% have more than 1 and 0.0% more than 5. a byte takes 3.11 hops, and 3.11 with aging
 ksp: 1.00 paths of 2.80 hops in a group, 0.0% have more than 1 and 0.0% more than 5. a byte takes 2.81 hops, and 2.81 with aging

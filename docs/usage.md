@@ -259,6 +259,4 @@ From 0.1.0 on, a study that builds against 0.1.0 builds against every 0.1 if it 
 
 The promise covers `model`, and of `kernel` what a study of a network uses: times, the executors, the trace and the errors. It does not cover `Handler` and `Node`, with which one writes models of something else, because a faster executor may hand over events in another form.
 
-One version gives the same results on every machine. A later one can differ where a model was wrong, and its release notes name the reproductions that changed. The number of events, the checksum, and the passes of a run may differ between any 2 versions.
-
-Results can change when a model is corrected, and the release notes say so. To repeat a result, give the version and pin it with `margay = "=0.1.0"`.
+One version gives the same results on every machine. A later one can differ where a model was wrong, and its release notes name the reproductions that changed. So report the version with a result, and pin it to repeat one: `margay = "=0.1.0"`. The number of events, the checksum, and the passes of a run may differ between any 2 versions.

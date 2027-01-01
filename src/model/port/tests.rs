@@ -370,6 +370,9 @@ impl Port {
             Told::Send(packet) => {
                 let (mut packet, number) = packet.split();
                 let headers = far.numbers.put(number);
+                if self.is_lost_on_its_way(now, &packet, headers, far) {
+                    return;
+                }
                 self.admit(
                     now,
                     packet.class(),
@@ -412,10 +415,12 @@ fn alone(port: Port, given: &[(Time, Told)]) -> Far {
         served.is_told(*at, *told, &mut same);
     }
     served.catch_up(Time::MAX, &mut same);
-    served.recover(Time::MAX);
-    assert_eq!(served.is_plain(), was_plain);
     assert!((&far.arrived, &far.dropped) == (&same.arrived, &same.dropped));
     assert!(far.numbers.is_empty() && same.numbers.is_empty());
+    // with the first packet after all that it was told
+    let sent = Told::Send(numbered(0, 0, 100));
+    served.is_told(Time::from_ps(1 << 50), sent, &mut same);
+    assert_eq!(served.is_plain(), was_plain);
     far
 }
 

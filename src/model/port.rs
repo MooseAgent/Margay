@@ -531,7 +531,7 @@ struct Transmitter {
     armed: bool,
     /// of the port
     number: u16,
-    /// why it has more to do than others, a bit each, from `SLOW_PATH` to `CORRUPTS`. what follows
+    /// why it has more to do than others, a bit each, from `SCHEDULES` to `CORRUPTS`. what follows
     /// `profile` says more, but for the counters
     slow: u8,
     /// packets put on the wire, and their bytes
@@ -605,13 +605,13 @@ fn lose<G>(faults: &mut [Fault], now: Time, packet: &Fields<G>, random: &mut Ran
     is_lost
 }
 
-/// `Port::slow_path` is there
-const SLOW_PATH: u8 = 1;
+/// `Port::slow_path` has a scheduler
+const SCHEDULES: u8 = 1;
 /// `Port::call_back` was asked for
 const CALLS_BACK: u8 = 1 << 1;
 /// `Transmitter::sets` are to go
 const SETS: u8 = 1 << 2;
-/// an outage or a fault has begun, and may not be over
+/// an outage or a fault has begun. goes with the first packet that leaves after all are over
 const IMPAIRED: u8 = 1 << 3;
 /// the link has a `LossModel`
 const CORRUPTS: u8 = 1 << 4;
@@ -698,6 +698,7 @@ impl Transmitter {
     ) {
         let packet = &fields;
         let sets = self.take_sets();
+        self.recover(now);
         if self.slow & (CORRUPTS | IMPAIRED) == 0 {
             let wire = &self.profile.wire;
             let (takes, delay) = wire.of(packet.bytes());
@@ -736,6 +737,21 @@ impl Transmitter {
         let times = (now, begins - now + heard + link.delay);
         let (edge, headers) = (OutEdge(self.number.into()), Some(headers));
         out.send(times, edge, &Frame::Packet(*packet), headers);
+    }
+
+    /// a packet goes, so no outage is on. what is over of the faults no longer matters
+    fn recover(&mut self, now: Time) {
+        let is_over = self.faults.as_mut().is_none_or(|faults| {
+            let active = [&mut faults.link, &mut faults.switch];
+            let over = active.map(|active| {
+                active.retain(|fault| now < fault.until);
+                active.is_empty()
+            });
+            over == [true, true] && now >= faults.cut
+        });
+        if is_over {
+            self.slow &= !IMPAIRED;
+        }
     }
 
     /// on a link that corrupts packets: when this one begins, which takes `sent`, after those
@@ -810,7 +826,7 @@ impl<G: Copy> Port<G> {
                 down: None,
             })
         });
-        let mut slow = if slow_path.is_some() { SLOW_PATH } else { 0 };
+        let mut slow = if slow_path.is_some() { SCHEDULES } else { 0 };
         if profile.link.loss != LossModel::None {
             slow |= CORRUPTS;
         }
@@ -923,7 +939,7 @@ impl<G: Copy> Port<G> {
 
     #[inline(always)]
     fn slow_path(&self) -> Option<&SlowPath> {
-        match self.tx.slow & SLOW_PATH {
+        match self.tx.slow & (SCHEDULES | IMPAIRED) {
             0 => None,
             _ => self.slow_path.as_deref(),
         }
@@ -945,50 +961,43 @@ impl<G: Copy> Port<G> {
         class.min(self.queues.len().saturating_sub(1) as u8)
     }
 
+    /// whether the switch loses a packet on its way here, by a fault of its own
+    #[inline(always)]
+    pub(super) fn is_lost_on_its_way(
+        &mut self,
+        now: Time,
+        packet: &Fields<G>,
+        headers: Slot,
+        out: &mut impl Wire<Shim = G>,
+    ) -> bool {
+        // what is not inline gets a copy, here and below: a reference would keep the packet in
+        // memory on the usual way too
+        let fields = *packet;
+        self.tx.slow & IMPAIRED != 0 && self.lose_on_its_way(now, Queued { fields, headers }, out)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lose_on_its_way(
+        &mut self,
+        now: Time,
+        packet: Queued<G>,
+        out: &mut impl Wire<Shim = G>,
+    ) -> bool {
+        let is_lost = self.tx.faults.as_mut().is_some_and(|faults| {
+            lose(&mut faults.switch, now, &packet.fields, &mut faults.random)
+        });
+        if is_lost {
+            self.lose(now, LossReason::Silent, packet, out);
+        }
+        is_lost
+    }
+
     /// transmits a packet now if the port is idle, else queues it in the queue of `class`, trims
     /// or drops it. `limit`: bytes that a queue of this class, which holds this many, may hold
     /// now
     #[inline(always)]
     pub(super) fn admit(
-        &mut self,
-        now: Time,
-        class: u8,
-        (packet, headers): (&mut Fields<G>, Slot),
-        limit: impl Fn(u8, u64) -> u64,
-        out: &mut impl Wire<Shim = G>,
-    ) -> Admission {
-        // what is not inline gets a copy of the packet, here and below: a reference would keep it in
-        // memory on the usual way too
-        if self.tx.slow & IMPAIRED != 0 {
-            let fields = *packet;
-            return self.admit_impaired(now, class, Queued { fields, headers }, limit, out);
-        }
-        self.admit_whole(now, class, (packet, headers), limit, out)
-    }
-
-    /// an outage or a fault: the switch may lose it on its way here
-    #[cold]
-    #[inline(never)]
-    fn admit_impaired(
-        &mut self,
-        now: Time,
-        class: u8,
-        mut arrival: Queued<G>,
-        limit: impl Fn(u8, u64) -> u64,
-        out: &mut impl Wire<Shim = G>,
-    ) -> Admission {
-        self.recover(now);
-        if let Some(faults) = &mut self.tx.faults
-            && lose(&mut faults.switch, now, &arrival.fields, &mut faults.random)
-        {
-            return self.lose(now, LossReason::Silent, arrival, out);
-        }
-        let packet = (&mut arrival.fields, arrival.headers);
-        self.admit_whole(now, class, packet, limit, out)
-    }
-
-    #[inline(always)]
-    fn admit_whole(
         &mut self,
         now: Time,
         class: u8,
@@ -1468,7 +1477,7 @@ impl<G: Copy> Port<G> {
         out: &mut impl Wire<Shim = G>,
     ) -> bool {
         let wire = self.tx.free_at;
-        self.tx.slow |= SLOW_PATH | IMPAIRED;
+        self.tx.slow |= IMPAIRED;
         let slow_path = self.slow_path.get_or_insert_default();
         let down = slow_path.down.get_or_insert(Down {
             wire,
@@ -1554,28 +1563,6 @@ impl<G: Copy> Port<G> {
                 random: random.fork(),
             })
         })
-    }
-
-    /// what is over by `now` no longer matters, and the port may go the fast paths again
-    fn recover(&mut self, now: Time) {
-        let mut is_impaired = false;
-        if let Some(faults) = &mut self.tx.faults {
-            for active in [&mut faults.link, &mut faults.switch] {
-                active.retain(|fault| now < fault.until);
-                is_impaired |= !active.is_empty();
-            }
-            is_impaired |= now < faults.cut;
-        }
-        if let Some(slow_path) = &mut self.slow_path {
-            slow_path.down = slow_path.down.filter(|down| now < down.until());
-            is_impaired |= slow_path.down.is_some();
-            if slow_path.down.is_none() && slow_path.scheduler.is_none() {
-                self.tx.slow &= !SLOW_PATH;
-            }
-        }
-        if !is_impaired {
-            self.tx.slow &= !IMPAIRED;
-        }
     }
 
     pub(super) fn is_up(&self, now: Time) -> bool {

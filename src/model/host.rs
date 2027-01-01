@@ -425,10 +425,29 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
     where
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
-        let HostNode { stack, timers } = self;
         out.bodies.fetch(inbox);
         inbox.sort();
-        stack.link.limit = inbox.until().min(stack.link.cc_update());
+        self.stack.link.limit = inbox.until().min(self.stack.link.cc_update());
+        loop {
+            if let Some(next) = self.run_to_input(inbox, out) {
+                return next;
+            }
+            self.take_input(inbox, out);
+        }
+    }
+
+    /// all before the next input, and when the host has more to do if there is none. inputs are
+    /// few, and the loop is faster without what they do
+    #[inline(always)]
+    fn run_to_input(
+        &mut self,
+        inbox: &mut InboxOf<Device<T, A, S>>,
+        out: &mut OutboxOf<Device<T, A, S>>,
+    ) -> Option<Time>
+    where
+        T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
+    {
+        let HostNode { stack, timers } = self;
         // as `kernel::handle`, with the ports ahead of the timers
         loop {
             let (port, due) = stack.link.ports.due();
@@ -443,13 +462,12 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                     // what was due may be so later
                     continue;
                 }
-                return due.min(timer).min(stack.link.tell(until, out));
+                return Some(due.min(timer).min(stack.link.tell(until, out)));
             }
             if now == input {
-                if let Some((_, input)) = inbox.input() {
-                    stack.input(now, input, &mut Effects::new(now, timers, out));
-                }
-            } else if now == message {
+                return None;
+            }
+            if now == message {
                 if let Some(delivery) = inbox.message() {
                     stack.receive(&delivery, &mut Effects::new(now, timers, out));
                 }
@@ -461,6 +479,19 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                     stack.timer(now, timer, &mut Effects::new(now, timers, out));
                 }
             }
+        }
+    }
+
+    #[inline(never)]
+    fn take_input(
+        &mut self,
+        inbox: &mut InboxOf<Device<T, A, S>>,
+        out: &mut OutboxOf<Device<T, A, S>>,
+    ) where
+        T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
+    {
+        if let Some((now, input)) = inbox.input() {
+            (self.stack).input(now, input, &mut Effects::new(now, &mut self.timers, out));
         }
     }
 }

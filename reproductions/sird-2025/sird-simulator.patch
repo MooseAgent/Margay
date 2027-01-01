@@ -22,6 +22,41 @@ index 1277353..4b4b13f 100644
  # Explicitly define compilation rules since SunOS 4's make doesn't like gcc.
  # Also, gcc does not remove the .o before forking 'as', which can be a
  # problem if you don't own the file but can write to the directory.
+diff --git a/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-send-controller.cc b/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-send-controller.cc
+index 29e9751..a1e8cc5 100644
+--- a/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-send-controller.cc
++++ b/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-send-controller.cc
+@@ -38,7 +38,7 @@
+  *      have higher priority for transmission than pkts of msg2)
+  */
+ bool HomaTransport::SendController::OutbndMsgSorter::operator()(
+-    OutboundMessage *msg1, OutboundMessage *msg2)
++    OutboundMessage *msg1, OutboundMessage *msg2) const
+ {
+ 
+     switch (msg1->homaConfig->getSenderScheme())
+diff --git a/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-transport.h b/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-transport.h
+index a637dcf..1a3744c 100644
+--- a/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-transport.h
++++ b/ns2.34/ns-2.34/apps/r2p2-cc/homa/homa-transport.h
+@@ -211,7 +211,7 @@ public:
+         {
+         public:
+             OutbndMsgSorter() {}
+-            bool operator()(OutboundMessage *msg1, OutboundMessage *msg2);
++            bool operator()(OutboundMessage *msg1, OutboundMessage *msg2) const;
+         };
+         typedef std::set<OutboundMessage *, OutbndMsgSorter> SortedOutboundMsg;
+ 
+@@ -327,7 +327,7 @@ public:
+              *      a bool from the result of the comparison
+              */
+             bool operator()(const InboundMessage *msg1,
+-                            const InboundMessage *msg2)
++                            const InboundMessage *msg2) const
+             {
+                 return (msg1->bytesToGrant < msg2->bytesToGrant) ||
+                        (msg1->bytesToGrant == msg2->bytesToGrant &&
 diff --git a/ns2.34/ns-2.34/bin/string2c.tcl b/ns2.34/ns-2.34/bin/string2c.tcl
 new file mode 100644
 index 0000000..a006017

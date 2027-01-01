@@ -21,7 +21,7 @@ $margay flows=messages us=$until each=1 >margay.txt
 middle=$(date +%s%N)
 # shellcheck disable=SC2086
 reproductions/sird-2025/ns-2.sh messages "$(awk "BEGIN { print $until / 1e6 }")" scheme="$scheme" $words >ns-2.txt || {
-    tail -n 30 "$tree/build.log"
+    (cd "$tree/ns2.34/ns-2.34" && make -k ns CCOPT="-O2 -w -fpermissive -DUSE_INTERP_RESULT" 2>&1) | grep -E "error|undefined" | head -n 40 | cut -c1-300
     exit 1
 }
 echo "@beside $scheme $us $* | margay $(((middle - began) / 1000000)) ms, ns-2 with its build $((($(date +%s%N) - middle) / 1000000)) ms"

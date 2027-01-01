@@ -13,9 +13,9 @@ use margay::model::program::telemetry::{Telemetry, TelemetryHeader};
 use margay::model::roce::hpcc::{self, Hpcc};
 use margay::model::tcp::{self, Algorithm, Tcp};
 use margay::model::{
-    Admission, Alpha, Asic, Both as Transports, Descriptor, Events, Flow, Hop, HostId, Link,
-    LossReason, Managed, Network, OpenLoop, PortCounters, Program, Queue, Queues, Random, Rate,
-    Record, Roce, SwitchId, TrafficManager, Transport, open_loop,
+    Admission, Alpha, Asic, Both as Transports, Classes, Descriptor, Events, Flow, Hop, HostId,
+    Link, LossReason, Managed, Network, OpenLoop, PortCounters, Program, Queue, Queues, Random,
+    Rate, Record, Roce, SwitchId, TrafficManager, Transport, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -255,13 +255,15 @@ fn a_program_and_a_traffic_manager_do_what_one_program_would() {
 fn sonic() -> Mmu<Header> {
     Mmu::new(mmu::Config {
         size: 100_000,
-        lossless: 1 << 1,
-        lossy: 1,
+        lossless: Classes::of(&[1]),
+        lossy: Classes::of(&[0]),
         headroom: 5_000,
-        alpha: Alpha(1, 1),
+        alpha: Alpha::new(1, 1),
         is_unscheduled: |_| false,
-        unscheduled_alpha: Alpha(1, 1),
-        sharing: Sharing::Sonic { lossy: Alpha(1, 1) },
+        unscheduled_alpha: Alpha::new(1, 1),
+        sharing: Sharing::Sonic {
+            lossy: Alpha::new(1, 1),
+        },
         xon_offset: 2_000,
         xon: 1_000,
     })
@@ -273,7 +275,7 @@ fn sonic() -> Mmu<Header> {
 fn conweave_runs_over_a_managed_buffer() {
     let us = Duration::from_us;
     let conweave = ConWeave::new(conweave::Config {
-        classes: 0b11,
+        classes: Classes::of(&[0, 1]),
         paths: 2,
         reply: us(1),
         inactive: us(30),

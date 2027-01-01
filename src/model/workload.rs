@@ -3,6 +3,7 @@
 //! published distributions. or read from a connection matrix
 
 use super::FormatError;
+use super::checks::check_range;
 use super::random::Random;
 use super::rate::Rate;
 use crate::kernel::{Duration, Time};
@@ -124,8 +125,10 @@ pub fn exponential(mean: Duration, random: &mut Random) -> Duration {
 }
 
 /// a number from the lognormal distribution of mean 1. `sigma`: the standard deviation of its
-/// logarithm
+/// logarithm, up to 10
+#[track_caller]
 pub fn lognormal(sigma: f64, random: &mut Random) -> f64 {
+    check_range("sigma", sigma, 0.0..=10.0);
     // a normal number: a point of the plane, by the square of its distance, which is
     // exponential, and its direction, which is that of a point in the unit circle
     let one = Duration::from_ps(1 << 40);

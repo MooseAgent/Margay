@@ -4,6 +4,7 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::check_range;
 use crate::model::packet::Address;
 use crate::rapid;
 use std::convert::Infallible;
@@ -20,8 +21,10 @@ pub struct FlowletTable {
 }
 
 impl FlowletTable {
-    /// `size` entries, rounded up to a power of two
+    /// `size` entries, rounded up to a power of two and 2^24 at most
+    #[track_caller]
     pub fn new(gap: Duration, size: usize) -> FlowletTable {
+        check_range("size", size, 1..=1 << 24);
         FlowletTable {
             gap,
             size: size.next_power_of_two(),

@@ -7,9 +7,9 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Buffer, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, LossReason,
-    Network, NetworkError, OpenLoop, Pfc, PortCounters, PortId, Queue, Random, Record, Speed,
-    SwitchId, Xoff, open_loop,
+    Alpha, Buffer, Classes, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel,
+    LossReason, Network, NetworkError, OpenLoop, Pfc, PortCounters, PortId, Queue, Random, Record,
+    Speed, SwitchId, Xoff, open_loop,
 };
 use std::collections::BTreeSet;
 
@@ -214,11 +214,15 @@ fn a_retry_needs_its_cable_whole() {
 fn a_lossless_class_goes_on_after_a_cut() {
     let xoff = 100_000;
     let pfc = Pfc {
-        classes: 1 << 1,
+        classes: Classes::of(&[1]),
         xoff: Xoff::Bytes(xoff),
         xon_offset: xoff,
     };
-    let cbfc = Some(ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000)));
+    let cbfc = Some(ue_1_1::cbfc(
+        Classes::of(&[1]),
+        64,
+        CreditLimit::PerClass(1_000),
+    ));
     let retry = (LossModel::Bernoulli(1), Some(CABLE * 3));
     let mut hit = 0;
     for (pfc, cbfc, (loss, retry)) in [
@@ -231,7 +235,7 @@ fn a_lossless_class_goes_on_after_a_cut() {
             network.buffer(Buffer {
                 pfc,
                 cbfc,
-                alpha: Some(Alpha(1, 1)),
+                alpha: Some(Alpha::new(1, 1)),
                 ..Buffer::new(1 << 20)
             });
             let switch = network.switch(LATENCY);

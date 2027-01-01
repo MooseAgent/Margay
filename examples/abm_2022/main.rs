@@ -235,7 +235,7 @@ fn with<C: CongestionControl + Send>(
     match buffer {
         "abm" => simulate((abm(abm_2022::abm()), None), control, flows, how),
         "abm-ns3" => simulate((abm(ns3_datacenter::abm()), None), control, flows, how),
-        "dt" => simulate(((), Some(Alpha(1, 2))), control, flows, how),
+        "dt" => simulate(((), Some(Alpha::new(1, 2))), control, flows, how),
         "cs" => simulate(((), None), control, flows, how),
         "fab" => simulate(
             (Managed::new((), Fab::default()), None),

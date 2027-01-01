@@ -4,6 +4,7 @@
 
 use super::{Endpoint, Fate, Feedback, Kind, Outgoing, Path, PathSelection, Probed, Reply, Route};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_range, check_wait};
 use crate::model::directory::HostId;
 use crate::model::dre::Dre;
 use crate::model::packet::{Address, SwitchId};
@@ -116,6 +117,16 @@ pub struct Hermes {
 }
 
 impl Config {
+    #[track_caller]
+    fn check(&self) {
+        check_wait("decay.period", self.decay.period);
+        check_range("decay.share", self.decay.share, 1..=1_000_000);
+        check_range("gain", self.gain, ..=1_000_000);
+        if let Some(interval) = self.probe_interval {
+            check_wait("probe_interval", interval);
+        }
+    }
+
     fn quality(&self, sensed: &Sensed) -> Quality {
         match sensed.seen {
             Some((ecn, rtt)) if ecn < self.ecn_threshold && rtt < self.low_rtt => Quality::Good,
@@ -130,7 +141,8 @@ impl Config {
     fn is_notably_better(&self, a: &Sensed, b: &Sensed) -> bool {
         match (a.seen, b.seen) {
             (Some(a), Some(b)) => {
-                a.0.saturating_add(self.ecn_margin) < b.0 && a.1 + self.rtt_margin < b.1
+                let is_faster = a.1 < b.1 && b.1 - a.1 > self.rtt_margin;
+                a.0.saturating_add(self.ecn_margin) < b.0 && is_faster
             }
             _ => false,
         }
@@ -154,7 +166,8 @@ impl Config {
     /// with each packet and loss: whether too much is lost
     fn count(&self, sensed: &mut Sensed, now: Time, (sent, lost): (u64, u64)) {
         if now - sensed.since >= self.loss_period {
-            let too_much = sensed.lost * 1_000_000 > sensed.sent * u64::from(self.loss_threshold);
+            let [lost, sent] = [sensed.lost, sensed.sent].map(u128::from);
+            let too_much = lost * 1_000_000 > sent * u128::from(self.loss_threshold);
             sensed.failed |= too_much && self.quality(sensed) != Quality::Congested;
             (sensed.since, sensed.sent, sensed.lost) = (now, 0, 0);
         }
@@ -165,7 +178,9 @@ impl Config {
 
 impl Hermes {
     /// each host needs a `random` of its own
+    #[track_caller]
     pub fn new(config: Config, random: Random) -> Hermes {
+        config.check();
         Hermes {
             config,
             random,

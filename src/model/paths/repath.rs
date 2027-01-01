@@ -107,7 +107,8 @@ impl PathSelection for Option<Repathing> {
     fn timeout<E: Endpoint<Self>>(&mut self, connection: &mut Moving, endpoint: &mut E) {
         connection.congested = 0;
         if let Some(repathing) = self {
-            connection.stays_until = endpoint.now() + repathing.suspend_after_rto;
+            let stays_until = endpoint.now().saturating_add(repathing.suspend_after_rto);
+            connection.stays_until = stays_until;
         }
     }
 }

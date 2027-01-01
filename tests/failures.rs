@@ -7,7 +7,7 @@ use margay::kernel::{Duration, InputError, NodeId, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::{
-    Alpha, Application, Buffer, CreditLimit, Device, Flow, Host, HostId, Input, LeafSpine,
+    Alpha, Application, Buffer, Classes, CreditLimit, Device, Flow, Host, HostId, Input, LeafSpine,
     LeafSpineIds, Link, LinkState, LossModel, LossReason, Match, Multipath, Network, NetworkError,
     NodeInputs, NodeMap, OpenLoop, PacketLoss, PortId, Queue, Random, Record, Speed, SwitchId,
     WhileDown, open_loop,
@@ -213,7 +213,7 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
                 packets: Match {
                     src: leaf(dice.below(4)),
                     dst: leaf(dice.below(4)),
-                    classes: [u32::MAX, 1 << 1, !(1 << 1)][dice.below(3) as usize],
+                    classes: Classes::of([&[0, 1][..], &[1], &[0]][dice.below(3) as usize]),
                     ..Match::ALL
                 },
                 model: LossModel::Every(every),
@@ -270,7 +270,7 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
                         let is_active = (*from..*until).contains(&now);
                         let is_meant = src.is_none_or(|leaf| leaf == near)
                             && dst.is_none_or(|leaf| leaf == far)
-                            && classes >> 1 & 1 == 1;
+                            && classes.has(1);
                         if is_active && is_meant {
                             *matched += 1;
                             is_lost |= match loss.model {
@@ -469,7 +469,7 @@ fn a_fault_draws_numbers_of_its_own() {
             let [from, until] = [10, 40].map(|us| Time::ZERO + Duration::from_us(us));
             let loss = PacketLoss {
                 packets: Match {
-                    classes: 1 << 1,
+                    classes: Classes::of(&[1]),
                     ..Match::ALL
                 },
                 model: LossModel::Bernoulli((chance * 4e9) as u32),
@@ -550,8 +550,12 @@ fn a_lossless_class_goes_on_after_a_fault() {
     for every in 1..6 {
         let mut network = Network::new(1);
         network.buffer(Buffer {
-            cbfc: Some(ue_1_1::cbfc(1 << 1, 64, CreditLimit::PerClass(1_000))),
-            alpha: Some(Alpha(1, 1)),
+            cbfc: Some(ue_1_1::cbfc(
+                Classes::of(&[1]),
+                64,
+                CreditLimit::PerClass(1_000),
+            )),
+            alpha: Some(Alpha::new(1, 1)),
             ..Buffer::new(1 << 20)
         });
         let switch = network.switch(LATENCY);

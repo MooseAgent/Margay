@@ -6,15 +6,20 @@
 
 use super::NO_PORT;
 use super::cbfc::Cbfc;
+use super::checks::check_range;
+use super::classes::Classes;
 use super::packet::Frame;
 use super::port::Port;
-use crate::bits::ones;
 use crate::kernel::{Group, Time};
 use std::collections::VecDeque;
+
+/// bytes of a buffer: 1 TiB, as good as no limit. times an `Alpha` they fit in 64 bits
+pub(super) const MOST: u64 = 1 << 40;
 
 /// the buffer every switch has
 #[derive(Clone, Copy, Debug)]
 pub struct Buffer {
+    /// up to 2^40
     pub size: u64,
     /// dynamic thresholds (Choudhury and Hahne, 1998): a queue may hold this many times
     /// the bytes that are free. without it a queue is held to its own size alone
@@ -40,19 +45,65 @@ impl Buffer {
         }
     }
 
+    #[track_caller]
+    pub(super) fn check(&self) {
+        check_range("size", self.size, ..=MOST);
+        if let Some(pfc) = self.pfc {
+            check_range("pfc.xon_offset", pfc.xon_offset, ..=MOST);
+        }
+        if let Some(cbfc) = &self.cbfc {
+            cbfc.check();
+        }
+        let both = self.paused() & self.credited();
+        assert!(
+            both == Classes::default(),
+            "pfc.classes and cbfc.classes both have {both:?}, and a class is lossless by one of them"
+        );
+    }
+
+    /// the classes of PFC
+    pub(super) fn paused(&self) -> Classes {
+        self.pfc.map(|pfc| pfc.classes).unwrap_or_default()
+    }
+
+    /// and those with credits
+    #[inline(always)]
+    pub(super) fn credited(&self) -> Classes {
+        self.cbfc.map(|cbfc| cbfc.classes).unwrap_or_default()
+    }
+
     /// bytes set aside at a switch of this many ports
     pub(super) fn reserved(&self, ports: usize) -> u64 {
-        self.cbfc.map_or(0, |cbfc| cbfc.reserved() * ports as u64)
+        let port = self.cbfc.map_or(0, |cbfc| cbfc.reserved());
+        port.saturating_mul(ports as u64)
     }
 }
 
-/// a ratio, `Alpha(1, 8)` for one eighth
+/// a ratio, `Alpha::new(1, 8)` for one eighth
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Alpha(pub u32, pub u32);
+pub struct Alpha {
+    numerator: u16,
+    denominator: u16,
+}
 
 impl Alpha {
+    #[track_caller]
+    pub const fn new(numerator: u16, denominator: u16) -> Alpha {
+        assert!(denominator > 0, "the denominator of an alpha is 0");
+        Alpha {
+            numerator,
+            denominator,
+        }
+    }
+
+    /// of `MOST` bytes at most
     pub(super) fn of(self, bytes: u64) -> u64 {
-        bytes * u64::from(self.0) / u64::from(self.1)
+        bytes * u64::from(self.numerator) / u64::from(self.denominator)
+    }
+
+    /// 1 at most
+    pub(super) fn is_share(self) -> bool {
+        self.numerator <= self.denominator
     }
 }
 
@@ -60,9 +111,9 @@ impl Alpha {
 /// buffer than `xoff` pauses that class at the far end of its link
 #[derive(Clone, Copy, Debug)]
 pub struct Pfc {
-    /// bit `c`: class `c` is lossless. its queues take what the buffer has room for, are
-    /// FIFO, and have no part in trimming
-    pub classes: u32,
+    /// that are lossless. their queues take what the buffer has room for, are FIFO, and have no
+    /// part in trimming
+    pub classes: Classes,
     pub xoff: Xoff,
     /// the pause is lifted once the port holds this many bytes less than `xoff`, or none
     pub xon_offset: u64,
@@ -120,17 +171,6 @@ const NOWHERE: u32 = u32::MAX;
 impl Shared {
     pub(super) fn new<G: Copy>(buffer: Buffer, ports: &[Port<G>]) -> Shared {
         let classes = ports.iter().map(Port::classes).max().unwrap_or(0);
-        let paused = buffer.pfc.map_or(0, |pfc| pfc.classes);
-        let credited = buffer.cbfc.map_or(0, |cbfc| cbfc.classes);
-        assert!(
-            paused & credited == 0,
-            "a class is lossless by PFC or by credits"
-        );
-        // both are told which packet left by its place in the queue
-        assert!(
-            ports.iter().all(|port| port.is_fifo(paused | credited)),
-            "a lossless class is first in, first out, and trimming neither takes from it nor adds to it"
-        );
         let slots = buffer.pfc.map_or(0, |_| ports.len() * classes);
         Shared {
             buffer,
@@ -179,13 +219,13 @@ impl Shared {
 
     fn lossless(&self, class: u8) -> Option<Pfc> {
         let pfc = self.buffer.pfc?;
-        (pfc.classes >> class & 1 != 0).then_some(pfc)
+        pfc.classes.has(class).then_some(pfc)
     }
 
     /// the classes for which room is set aside, a bit each
     #[inline(always)]
     pub(super) fn credited(&self) -> u32 {
-        self.buffer.cbfc.map_or(0, |cbfc| cbfc.classes)
+        self.buffer.credited().bits()
     }
 
     /// room for `class` is set aside
@@ -270,7 +310,12 @@ impl Shared {
             return;
         };
         let classes = self.classes;
-        for class in ones(pfc.classes.into()).filter(|class| *class < classes) {
+        for class in pfc
+            .classes
+            .iter()
+            .map(usize::from)
+            .take_while(|class| *class < classes)
+        {
             let came = match arrivals.kinds() >> class & 1 {
                 0 => &[][..],
                 _ => arrivals.keys(class),

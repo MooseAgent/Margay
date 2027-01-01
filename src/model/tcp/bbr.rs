@@ -7,6 +7,7 @@ use super::Cause;
 use super::congestion::{Ack, CaState, CongestionControl, Control, Delivery, Window};
 use super::filter::Highest;
 use crate::kernel::{Duration, Time};
+use crate::model::checks::check_const_wait;
 use crate::model::{Random, Rate};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,8 +15,8 @@ pub struct Config {
     /// of the pace and of cwnd in Startup, in thousandths: 2 / ln 2, which doubles the rate
     /// every RTT
     pub high_gain: u32,
-    /// of the pace over the estimate, in thousandths
-    pub margin: u32,
+    /// how far below the estimate the pace is, in thousandths
+    pub pacing_margin: u32,
     /// the bandwidth is the highest of this many round trips
     pub bw_rounds: u64,
     /// the RTT is the lowest of this long
@@ -23,7 +24,7 @@ pub struct Config {
     /// how long ProbeRTT keeps four segments in flight
     pub probe_rtt: Duration,
     /// segments that cwnd leaves for what waits inside the hosts
-    pub quanta: u64,
+    pub quanta: u32,
     /// of the phase in which ProbeBW begins
     pub seed: u64,
 }
@@ -78,7 +79,22 @@ pub struct Bbr {
 }
 
 impl Bbr {
+    #[track_caller]
     pub const fn new(config: Config) -> Bbr {
+        assert!(
+            config.high_gain > 0 && config.high_gain <= 1_000_000,
+            "high_gain has to be from 1 to 1,000,000"
+        );
+        assert!(
+            config.pacing_margin < UNIT,
+            "pacing_margin has to be less than 1,000"
+        );
+        assert!(config.bw_rounds > 0, "bw_rounds has to be 1 at least");
+        check_const_wait(
+            config.min_rtt_window,
+            "min_rtt_window has to be from 1 ps to 1 day",
+        );
+        check_const_wait(config.probe_rtt, "probe_rtt has to be from 1 ps to 1 day");
         Bbr {
             config,
             random: 0,
@@ -130,7 +146,7 @@ impl Bbr {
     /// `gain` BDPs and room for what waits inside the hosts, in bytes
     fn inflight(&self, gain: u32, mss: u64) -> u64 {
         let probing = self.mode == Mode::ProbeBw && self.phase == 0;
-        let more = self.config.quanta + if probing { 2 } else { 0 };
+        let more = u64::from(self.config.quanta) + if probing { 2 } else { 0 };
         self.bw().bytes(self.min_rtt) * u64::from(gain) / u64::from(UNIT) + more * mss
     }
 
@@ -234,8 +250,9 @@ impl Bbr {
 
     fn paced(&self, rate: Rate, gain: u32) -> Rate {
         let unit = u128::from(UNIT);
-        let pace = u128::from(rate.0) * u128::from(gain) * u128::from(self.config.margin);
-        Rate((pace / (unit * unit)) as u64)
+        let share = u128::from(UNIT - self.config.pacing_margin);
+        let pace = u128::from(rate.0) * u128::from(gain) * share / (unit * unit);
+        Rate(u64::try_from(pace).unwrap_or(u64::MAX))
     }
 
     fn cwnd(&mut self, delivery: &Delivery, cwnd: u64) -> u64 {

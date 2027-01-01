@@ -8,8 +8,10 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_class, check_range};
+use crate::model::classes::{CLASSES, Classes};
 use crate::model::packet::Address;
-use crate::model::port::{Admission, CLASSES, Port};
+use crate::model::port::{Admission, Port};
 use crate::rapid;
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -26,7 +28,7 @@ pub struct Config {
     pub pause_single: bool,
     /// a flow with nothing queued here keeps its queue for this long
     pub sticky_time: Duration,
-    /// of the flow table, for each port. flows with the same place in it share a queue
+    /// of the flow table, for each port, up to 2^20. flows with the same place in it share a queue
     pub flow_table_entries: usize,
 }
 
@@ -63,7 +65,10 @@ fn slot(port: u32, class: u8) -> usize {
 }
 
 impl Bfc {
+    #[track_caller]
     pub fn new(config: Config) -> Bfc {
+        check_class("first_class", config.first_class);
+        check_range("flow_table_entries", config.flow_table_entries, 1..=1 << 20);
         Bfc {
             config,
             table: Vec::new(),
@@ -130,11 +135,20 @@ impl<H> Program<H> for Bfc {
             return asic.send(port, packet);
         }
         if self.table.is_empty() {
-            let flows = u32::MAX << self.config.first_class;
-            assert!(
-                (0..asic.ports()).all(|port| asic.port(port).is_fifo(flows)),
-                "a queue of a flow is first in, first out, and does not trim"
-            );
+            let first = self.config.first_class;
+            let flows = Classes::range(first..=31);
+            for number in 0..asic.ports() {
+                let port = asic.port(number);
+                assert!(
+                    usize::from(first) < port.classes(),
+                    "first_class is {first}, and port {number} has {} queues",
+                    port.classes()
+                );
+                assert!(
+                    port.is_fifo(flows),
+                    "a queue of a flow is first in, first out, and does not trim"
+                );
+            }
             let ports = asic.ports() as usize;
             self.table = vec![Entry::default(); ports * self.config.flow_table_entries];
             let slots = ports * CLASSES;

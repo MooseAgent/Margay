@@ -9,9 +9,10 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::Duration;
-use crate::model::directory::Source;
+use crate::model::checks::{check_class, check_range, check_span, check_wait};
+use crate::model::directory::{Directory, Source};
 use crate::model::host::MessageHandler;
-use crate::model::packet::{Connections, SwitchId};
+use crate::model::packet::{Address, Connections, SwitchId};
 use crate::model::{roce, tcp, uet};
 use std::collections::VecDeque;
 use std::hash::Hash;
@@ -30,13 +31,14 @@ pub struct Rack {
 }
 
 /// from the demand, bytes by source and then by destination rack, and the circuits there
-/// are: the circuits to have, by rack
+/// are: the circuits to have, by rack. each leads back: what `a` has for `b`, `b` has for `a`
 pub type MatchingAlgorithm = fn(&[Arc<[u64]>], &[Option<u32>]) -> Vec<Option<u32>>;
 
 #[derive(Clone, Debug)]
 pub struct Config {
     /// the controller: a switch without hosts, and its port to the circuit switch
     pub controller: (SwitchId, u32),
+    /// up to 8,183: as many lengths are in a report
     pub racks: Vec<Rack>,
     /// between two reports of a rack, and between two decisions
     pub period: Duration,
@@ -121,7 +123,12 @@ struct Tor {
 }
 
 impl DemandAware {
+    #[track_caller]
     pub fn new(config: Config) -> DemandAware {
+        check_range("racks.len()", config.racks.len(), ..=8_183);
+        check_wait("period", config.period);
+        check_span("drain", config.drain);
+        check_class("control_class", config.control_class);
         let switches = config.racks.iter().map(|rack| rack.switch.0 + 1).max();
         let mut racks = vec![None; switches.unwrap_or(0) as usize];
         for (at, rack) in (0..).zip(&config.racks) {
@@ -165,6 +172,14 @@ pub fn greedy(demand: &[Arc<[u64]>], circuits: &[Option<u32>]) -> Vec<Option<u32
         }
     }
     chosen
+}
+
+/// by rack, where each leads
+fn is_matching(circuits: &[Option<u32>], racks: usize) -> bool {
+    let leads_back = |(from, to): (u32, &Option<u32>)| {
+        to.is_none_or(|to| to != from && circuits.get(to as usize) == Some(&Some(from)))
+    };
+    circuits.len() == racks && (0..).zip(circuits).all(leads_back)
 }
 
 impl Tor {
@@ -251,6 +266,29 @@ impl<H> Program<H> for DemandAware {
     const EVENTS: Events = Events::NONE.ingress().port_idle().link_changed();
     const READS_ENTROPY: bool = false;
 
+    fn check(&self, directory: &Directory) -> Result<(), String> {
+        let (controller, ocs) = self.config.controller;
+        let racks = self.config.racks.iter().flat_map(|rack| {
+            let own = [Some(rack.control.0), Some(rack.fiber.0), rack.uplink];
+            let own = own.into_iter().flatten().map(|port| (rack.switch, port));
+            own.chain([(controller, rack.control.1)])
+        });
+        let mut ports = racks.chain([(controller, ocs)]);
+        let is_missing = |(switch, port): &(SwitchId, u32)| {
+            let most = u32::from(u16::MAX);
+            let fits = switch.0 < most && *port < most;
+            !fits || !directory.has_port(Address::new(*switch, *port))
+        };
+        // without a rack it only forwards
+        match ports.find(is_missing).filter(|_| !self.racks.is_empty()) {
+            Some((switch, port)) => Err(format!(
+                "is told of port {port} of switch {}, which is not there",
+                switch.0
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn input<X: Asic<H, Self>>(&mut self, _: Start, asic: &mut X) {
         let (config, racks) = (&self.config, self.config.racks.len());
         let own = self.racks.get(asic.switch().0 as usize).copied().flatten();
@@ -322,6 +360,10 @@ impl<H> Program<H> for DemandAware {
             ) => {
                 asic.timer(config.period, Timer::Period);
                 let chosen = (config.matching)(demand, circuits);
+                assert!(
+                    is_matching(&chosen, config.racks.len()),
+                    "matching gives {chosen:?}, where not each circuit leads back"
+                );
                 let mut connect = Vec::new();
                 for (at, rack) in config.racks.iter().enumerate() {
                     if chosen[at] == circuits[at] && chosen[at] == known[at] {

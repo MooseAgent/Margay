@@ -4,24 +4,23 @@
 //! whole numbers throughout, where the pseudocode has floating point of no set precision.
 //! not written: the receiver's window penalty (3.6.13.2), delay from CSIG (3.6.13.10)
 
-use super::congestion::{CongestionControl, Feedback, NackCause};
+use super::congestion::{CongestionControl, Feedback, NackCause, Start};
 use crate::kernel::{Duration, Time};
 use crate::model::Speed;
+use crate::model::checks::{check_range, check_span, check_wait};
 use std::sync::Arc;
 
 /// parts per million
-const PPM: u128 = 1_000_000;
+const PPM: u32 = 1_000_000;
 
 /// Table 3-97. `presets::ue_1_1::nscc` gives its defaults for a network
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Config {
-    /// nominal size of a full packet, in bytes
-    pub mtu: u32,
     /// config_base_rtt: the RTT of a full packet on the longest path with nothing queued
     pub base_rtt: Duration,
     /// of the sender's link: the window's bound follows the base RTT at this speed
     pub line_rate: Speed,
-    /// bound on cwnd while the base RTT is `base_rtt`, in bytes. never below `mtu`
+    /// bound on cwnd while the base RTT is `base_rtt`, in bytes. never below a full packet
     pub max_wnd: u64,
     pub target_qdelay: Duration,
     /// an average delay above this starts quick adapt without a loss
@@ -67,15 +66,19 @@ pub struct Nscc {
 }
 
 impl Nscc {
+    #[track_caller]
     pub fn new(config: Config) -> Nscc {
-        let shares = [config.delay_gain, config.max_md_jump];
+        check_wait("base_rtt", config.base_rtt);
+        check_span("target_qdelay", config.target_qdelay);
+        check_range("max_md_jump", config.max_md_jump, ..=PPM);
+        check_range("qa_gate", config.qa_gate, ..=u64::BITS - 1);
+        check_range("delay_gain", config.delay_gain, ..=PPM);
+        check_range("drained_delay", config.drained_delay, ..=PPM);
+        // times the bytes of an ACK, 2^32 at most, it has to fit in 128 bits
+        let (alpha, target) = (config.alpha, config.target_qdelay);
         assert!(
-            config.mtu > 0 && config.qa_gate < u64::BITS,
-            "a window has bytes"
-        );
-        assert!(
-            shares.iter().all(|share| u128::from(*share) <= PPM),
-            "a share is a million at most"
+            u128::from(alpha) * u128::from(target.as_ps()) < 1 << 96,
+            "alpha is {alpha} and target_qdelay {target}, and their product has to be below 2^96"
         );
         Nscc {
             state: State::new(&config),
@@ -96,8 +99,8 @@ impl CongestionControl for Nscc {
         Some(self.state.cwnd)
     }
 
-    fn start(&mut self, now: Time) {
-        self.state.start(now);
+    fn start(&mut self, start: &Start) {
+        self.state.start(start);
     }
 
     #[inline(always)]
@@ -110,15 +113,15 @@ impl CongestionControl for Nscc {
     }
 
     fn on_loss(&mut self, _: Time, bytes: u64) {
-        self.state.on_loss(&self.config, bytes);
+        self.state.on_loss(bytes);
     }
 }
 
 /// Table 3-98, without `inflight`
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct State {
-    /// `start` has been called
-    has_begun: bool,
+    /// bytes of a full packet. 0 before `start`
+    mtu: u64,
     cwnd: u64,
     base_rtt: Duration,
     max_wnd: u64,
@@ -142,12 +145,11 @@ struct State {
 
 impl State {
     fn new(config: &Config) -> State {
-        let max_wnd = config.max_wnd.max(config.mtu.into());
         State {
-            has_begun: false,
-            cwnd: max_wnd,
+            mtu: 0,
+            cwnd: config.max_wnd,
             base_rtt: config.base_rtt,
-            max_wnd,
+            max_wnd: config.max_wnd,
             achieved_bytes: 0,
             received_bytes: 0,
             fi_count: 0,
@@ -165,10 +167,12 @@ impl State {
 
     /// what arrived while there was nothing to send says nothing of the path, so quick adapt starts
     /// over. the standard has no rule for this
-    fn start(&mut self, now: Time) {
-        if !self.has_begun {
-            (self.last_adjust_time, self.last_dec_time) = (now, now);
-            self.has_begun = true;
+    fn start(&mut self, start: &Start) {
+        if self.mtu == 0 {
+            self.mtu = start.mtu.into();
+            self.max_wnd = self.max_wnd.max(self.mtu);
+            self.cwnd = self.max_wnd;
+            (self.last_adjust_time, self.last_dec_time) = (start.now, start.now);
         }
         self.achieved_bytes = 0;
         self.qa_endtime = None;
@@ -234,12 +238,12 @@ impl State {
         }
         self.trigger_qa = true;
         if !self.quick_adapt(config, now, in_flight, true, true, Duration::ZERO) {
-            self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu.into());
+            self.cwnd = self.cwnd.saturating_sub(bytes).max(self.mtu);
         }
     }
 
-    fn on_loss(&mut self, config: &Config, bytes: u64) {
-        self.cwnd = self.cwnd.saturating_sub(bytes).max(config.mtu.into());
+    fn on_loss(&mut self, bytes: u64) {
+        self.cwnd = self.cwnd.saturating_sub(bytes).max(self.mtu);
         self.bytes_ignored += bytes;
     }
 
@@ -248,17 +252,22 @@ impl State {
             self.base_rtt = rtt;
             let max_wnd = config.line_rate.bytes(rtt * 3) / 2;
             // the standard has no floor here, and a window below a packet sends nothing
-            self.max_wnd = max_wnd.max(config.mtu.into());
+            self.max_wnd = max_wnd.max(self.mtu);
         }
     }
 
     fn update_delay(&mut self, config: &Config, delay: Duration, marked: bool) {
         let sample = match !marked && delay > config.target_qdelay {
-            true => u128::from(self.base_rtt.as_ps()) * u128::from(config.drained_delay) / PPM,
+            true => {
+                u128::from(self.base_rtt.as_ps()) * u128::from(config.drained_delay)
+                    / u128::from(PPM)
+            }
             false => u128::from(delay.as_ps()),
         };
-        let gain = u128::from(config.delay_gain);
-        let average = (gain * sample + (PPM - gain) * u128::from(self.avg_delay.as_ps())) / PPM;
+        let (gain, rest) = (config.delay_gain, PPM - config.delay_gain);
+        let average = (u128::from(gain) * sample
+            + u128::from(rest) * u128::from(self.avg_delay.as_ps()))
+            / u128::from(PPM);
         self.avg_delay = Duration::from_ps(average as u64);
     }
 
@@ -286,7 +295,7 @@ impl State {
                 && (self.trigger_qa || is_loss || delay > config.qa_threshold)
                 && self.achieved_bytes < self.max_wnd >> config.qa_gate
             {
-                self.cwnd = self.achieved_bytes.max(config.mtu.into());
+                self.cwnd = self.achieved_bytes.max(self.mtu);
                 self.bytes_to_ignore = in_flight;
                 self.bytes_ignored = 0;
                 self.trigger_qa = false;
@@ -320,8 +329,9 @@ impl State {
         if delay < config.fast_increase_below {
             self.fi_count += newly_rcvd_bytes;
             if self.fi_count > self.cwnd || self.increase_mode {
-                let more = u128::from(newly_rcvd_bytes) * u128::from(config.fi_scale) / PPM;
-                self.cwnd = (self.cwnd + more as u64).min(self.max_wnd);
+                let more =
+                    u128::from(newly_rcvd_bytes) * u128::from(config.fi_scale) / u128::from(PPM);
+                self.cwnd = self.cwnd.saturating_add(more as u64).min(self.max_wnd);
                 self.increase_mode = true;
                 return;
             }
@@ -338,19 +348,21 @@ impl State {
         self.fi_count = 0;
         let (average, target) = (self.avg_delay.as_ps(), config.target_qdelay.as_ps());
         if average > target && now - self.last_dec_time > self.base_rtt {
+            let ppm = u128::from(PPM);
             let over =
                 u128::from(config.gamma) * u128::from(average - target) / u128::from(average);
-            let keep = (PPM - over.min(PPM)).max(u128::from(config.max_md_jump));
-            self.cwnd = ((u128::from(self.cwnd) * keep / PPM) as u64).max(config.mtu.into());
+            let keep = (ppm - over.min(ppm)).max(u128::from(config.max_md_jump));
+            self.cwnd = ((u128::from(self.cwnd) * keep / ppm) as u64).max(self.mtu);
             self.last_dec_time = now;
         }
     }
 
     fn fulfill_adjustment(&mut self, config: &Config, now: Time) {
-        self.cwnd += (self.inc_bytes / u128::from(self.cwnd)) as u64;
+        let more = self.inc_bytes / u128::from(self.cwnd);
+        self.cwnd = self.cwnd.saturating_add(more.min(u64::MAX.into()) as u64);
         if now - self.last_adjust_time >= config.adjust_period {
             self.last_adjust_time = now;
-            self.cwnd += config.eta;
+            self.cwnd = self.cwnd.saturating_add(config.eta);
         }
         self.cwnd = self.cwnd.min(self.max_wnd);
         self.inc_bytes = 0;
@@ -385,7 +397,7 @@ mod tests {
     impl Sender {
         fn new(config: Config) -> Sender {
             let mut nscc = Nscc::new(config);
-            nscc.start(Time::ZERO);
+            nscc.start(&Start::new(Time::ZERO, MTU as u32 - 64, MTU as u32));
             Sender { nscc, in_flight: 0 }
         }
 

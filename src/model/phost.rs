@@ -8,7 +8,7 @@
 //! happens then, and in its simulator nothing does
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_class, check_control, check_range, check_sizes, check_span, check_wait};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -39,9 +39,12 @@ pub struct Config {
     pub resend_timeout: Duration,
     /// a flow of up to as many packets is short
     pub short_flow_packets: u32,
-    /// traffic classes of control packets, of data of short flows, and of data of others.
-    /// their ranks are 0, 1 and 2
-    pub classes: [u8; 3],
+    /// traffic class of control packets, whose rank is 0
+    pub control_class: u8,
+    /// of data of short flows, whose rank is 1
+    pub short_flow_class: u8,
+    /// and of data of others, whose rank is 2
+    pub long_flow_class: u8,
 }
 
 /// header of a pHost packet
@@ -119,7 +122,7 @@ struct Sending {
     flow: Flow,
     dst: Address,
     packets: u32,
-    began: Time,
+    start: Time,
     /// packets that have not arrived, as the last token had it
     left: u32,
     /// when each expires, its number and its packet
@@ -152,11 +155,18 @@ struct Receiving {
 }
 
 impl Phost {
+    #[track_caller]
     pub fn new(config: Config) -> Phost {
         check_sizes(config.mss, config.header_size);
-        check_control(config.control_size);
-        assert!(config.packet_time > Duration::ZERO, "tokens would not end");
-        assert!(config.token_window > 0, "a flow would not get a token");
+        check_control("control_size", config.control_size);
+        check_wait("packet_time", config.packet_time);
+        check_span("token_expiry", config.token_expiry);
+        check_range("token_window", config.token_window, 1..);
+        check_span("window_timeout", config.window_timeout);
+        check_span("resend_timeout", config.resend_timeout);
+        check_class("control_class", config.control_class);
+        check_class("short_flow_class", config.short_flow_class);
+        check_class("long_flow_class", config.long_flow_class);
         Phost {
             config,
             sending: BTreeMap::new(),
@@ -193,7 +203,11 @@ impl Phost {
         self.sent = self.sent.wrapping_add(1);
         let packet = Packet {
             entropy: self.sent,
-            class: self.config.classes[rank as usize],
+            class: match rank {
+                0 => self.config.control_class,
+                1 => self.config.short_flow_class,
+                _ => self.config.long_flow_class,
+            },
             rank,
             ..Packet::new(dst, nic.address(0), bytes, header)
         };
@@ -215,10 +229,7 @@ impl Phost {
                 continue;
             }
             let Sending {
-                flow,
-                dst,
-                began: start,
-                ..
+                flow, dst, start, ..
             } = *sending;
             let short = sending.packets <= self.config.short_flow_packets;
             let mss = u64::from(self.config.mss);
@@ -387,7 +398,7 @@ impl Transport for Phost {
             flow,
             dst,
             packets,
-            began: start,
+            start,
             left: packets,
             tokens: (0..free).map(|packet| (expiry, packet, packet)).collect(),
         };
@@ -428,10 +439,10 @@ impl Transport for Phost {
                     return;
                 };
                 let expiry = nic.now() + self.config.token_expiry;
-                self.ready.remove(&(sending.left, sending.began, flow));
+                self.ready.remove(&(sending.left, sending.start, flow));
                 sending.left = left;
                 sending.tokens.push_back((expiry, number, packet));
-                self.ready.insert((left, sending.began, flow));
+                self.ready.insert((left, sending.start, flow));
                 self.send(nic);
             }
             Header::Data {
@@ -441,12 +452,12 @@ impl Transport for Phost {
             } => self.arrive(packet.src, flow, (number, which), nic),
             Header::Ack { flow } => {
                 if let Some(sending) = self.sending.remove(&flow) {
-                    (self.ready).remove(&(sending.left, sending.began, flow));
+                    (self.ready).remove(&(sending.left, sending.start, flow));
                     let done = Completion {
                         flow,
                         dst: sending.flow.dst,
                         size: sending.flow.size,
-                        fct: nic.now() - sending.began,
+                        fct: nic.now() - sending.start,
                     };
                     nic.record(|| done);
                     nic.sent(sending.flow);

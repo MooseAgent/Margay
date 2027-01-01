@@ -11,6 +11,8 @@ use super::sender::Sender;
 use super::{Flags, Rank, Receiver, Tcp, Tdn};
 use crate::kernel::{Duration, Time};
 use crate::model::app::ReceivedFlow;
+use crate::model::checks::check_range;
+use crate::model::classes::Classes;
 use crate::model::directory::{Directory, HostId};
 use crate::model::host::{Flow, Nic, Transport, ports_to, resolve};
 use crate::model::packet::{Address, Ecn, Packet};
@@ -104,7 +106,7 @@ pub struct Mptcp<C = Algorithm> {
 #[derive(Clone)]
 struct Outgoing<C> {
     flow: Flow,
-    began: Time,
+    start: Time,
     /// first byte that no subflow has taken, and first byte not yet received
     next: u64,
     una: u64,
@@ -246,7 +248,7 @@ impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
     fn notify_idle(&mut self, _: u32) {
         self.nic.notify_idle(self.port);
     }
-    fn notify_empty(&mut self, _: u32, classes: u32) {
+    fn notify_empty(&mut self, _: u32, classes: Classes) {
         self.nic.notify_empty(self.port, classes);
     }
     fn timer(&mut self, delay: Duration, tcp: super::Timer) {
@@ -350,26 +352,26 @@ impl Config {
 
 impl<C: CongestionControl> Mptcp<C> {
     /// every subflow starts with a copy of `congestion`
+    #[track_caller]
     pub fn new(config: Config, congestion: C) -> Mptcp<C> {
-        assert!(config.subflows > 0, "a flow has a subflow at least");
-        assert!(
-            config.tcp.tdns == 1
-                && config.tcp.persistent_connections.is_none()
-                && config.tcp.handshake.is_none(),
-            "MPTCP has one TDN, new connections and no handshake"
-        );
-        assert!(
-            config.tcp.rank == Rank::None
-                && config.tcp.probe_mode_after.is_none()
-                && config.tcp.demotion_thresholds.is_empty(),
-            "MPTCP has neither the ranks and probes of pFabric nor the classes of PIAS"
-        );
-        assert!(
-            !config.tcp.protective_reroute,
-            "a subflow of MPTCP keeps its path"
-        );
-        // checks the rest
-        Tcp::new(config.tcp, congestion.clone());
+        let tcp = &config.tcp;
+        tcp.check();
+        check_range("subflows", config.subflows, 1..);
+        let alien = [
+            (
+                tcp.persistent_connections.is_some(),
+                "persistent_connections",
+            ),
+            (tcp.handshake.is_some(), "a handshake"),
+            (tcp.tdns > 1, "more tdns than 1"),
+            (tcp.rank != Rank::None, "a rank"),
+            (tcp.probe_mode_after.is_some(), "probe_mode_after"),
+            (!tcp.demotion_thresholds.is_empty(), "demotion_thresholds"),
+            (tcp.protective_reroute, "protective_reroute"),
+        ];
+        for (is_set, name) in alien {
+            assert!(!is_set, "tcp has {name}, which MPTCP is not written for");
+        }
         Mptcp {
             config,
             congestion,
@@ -499,7 +501,7 @@ impl<C: CongestionControl> Mptcp<C> {
             flow,
             dst: outgoing.flow.dst,
             size: outgoing.flow.size,
-            fct: nic.now() - outgoing.began,
+            fct: nic.now() - outgoing.start,
             retransmits: of(|sender| sender.retransmits),
             timeouts: of(|sender| sender.timeouts),
         };
@@ -546,7 +548,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));
         let ports = ports_to(nic, flow.dst);
-        let began = nic.now();
+        let start = nic.now();
         let mut lane = |subflow: u32| {
             let port = ports.get(subflow as usize % ports.len().max(1));
             let port = port.copied().unwrap_or(0);
@@ -575,7 +577,7 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
         };
         let mut outgoing = Outgoing {
             flow,
-            began,
+            start,
             next: 0,
             una: 0,
             again: VecDeque::new(),

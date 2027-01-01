@@ -4,6 +4,7 @@ use super::{Source, ns3_datacenter_4dd55d8 as ns3};
 use crate::kernel::Duration;
 use crate::model::Rate;
 use crate::model::buffer::Alpha;
+use crate::model::classes::Classes;
 use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, Queue, RoundRobin, Speed};
 use crate::model::program::mmu::{Config, Sharing};
@@ -51,12 +52,12 @@ pub const QUEUES: [Queue; 4] = {
 pub fn reverie<H>() -> Config<H> {
     Config {
         size: 2_560_000,
-        lossless: 1 << RDMA_CLASS | 1 << 2,
-        lossy: 1 << TCP_CLASS,
+        lossless: Classes::of(&[2, RDMA_CLASS]),
+        lossy: Classes::of(&[TCP_CLASS]),
         headroom: 18_456,
-        alpha: Alpha(1, 1),
+        alpha: Alpha::new(1, 1),
         is_unscheduled: |_| false,
-        unscheduled_alpha: Alpha(1_024, 1),
+        unscheduled_alpha: Alpha::new(1_024, 1),
         sharing: Sharing::Reverie {
             gamma: 0.999,
             congested: 20_480,
@@ -69,7 +70,9 @@ pub fn reverie<H>() -> Config<H> {
 /// what the paper compares with
 pub fn sonic<H>() -> Config<H> {
     Config {
-        sharing: Sharing::Sonic { lossy: Alpha(4, 5) },
+        sharing: Sharing::Sonic {
+            lossy: Alpha::new(4, 5),
+        },
         ..reverie()
     }
 }

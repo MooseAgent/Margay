@@ -2,10 +2,12 @@
 //! its arrival rate times what it holds, so it reacts to a queue and to its growth. from
 //! telemetry, or from the RTT alone (theta-PowerTCP)
 
-use super::congestion::{CongestionControl, Feedback, window};
+use super::congestion::{CongestionControl, Feedback, Start, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::{NOT_NEGATIVE, POSITIVE, SHARE, check_range, check_rates};
+use crate::model::checks::{
+    NOT_NEGATIVE, SHARE, check_positive, check_range, check_rates, check_wait,
+};
 use crate::model::program::telemetry::PathMetadata;
 
 #[derive(Clone, Copy, Debug)]
@@ -50,10 +52,12 @@ pub struct PowerTcp {
 }
 
 impl PowerTcp {
+    #[track_caller]
     pub fn new(config: Config) -> PowerTcp {
         check_rates(config.min_rate, config.line_rate);
+        check_wait("base_rtt", config.base_rtt);
         check_range("gain", config.gain, SHARE);
-        check_range("target_utilization", config.target_utilization, POSITIVE);
+        check_positive("target_utilization", config.target_utilization);
         check_range("min_current", config.min_current, NOT_NEGATIVE);
         PowerTcp {
             config,
@@ -107,6 +111,8 @@ impl PowerTcp {
 
 impl CongestionControl for PowerTcp {
     type Telemetry = PathMetadata;
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, ack: &Feedback<PathMetadata>) {
         let ends_round = ack.acknowledged > self.round;

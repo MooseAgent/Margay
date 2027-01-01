@@ -6,6 +6,7 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::Time;
+use crate::model::checks::{check_class, check_control};
 use crate::model::packet::Packet;
 use crate::model::roce::{self, bolt};
 use std::convert::Infallible;
@@ -16,8 +17,8 @@ pub struct Config {
     pub congestion_threshold: u64,
     /// bytes of a full packet
     pub mtu: u32,
-    /// bytes and class of a notification
-    pub notification: (u32, u8),
+    pub notification_size: u32,
+    pub notification_class: u8,
     pub proactive_ramp_up: bool,
     pub supply_matching: bool,
 }
@@ -39,7 +40,11 @@ struct Tokens {
 }
 
 impl Bolt {
+    #[track_caller]
     pub fn new(config: Config) -> Bolt {
+        check_control("mtu", config.mtu);
+        check_control("notification_size", config.notification_size);
+        check_class("notification_class", config.notification_class);
         Bolt {
             config,
             ports: Vec::new(),
@@ -104,10 +109,9 @@ impl Program<Header> for Bolt {
             }
         }
         if let Some(header) = notification {
-            let (bytes, class) = config.notification;
             asic.originate(Packet {
-                class,
-                ..Packet::new(sender, receiver, bytes, header)
+                class: config.notification_class,
+                ..Packet::new(sender, receiver, config.notification_size, header)
             });
         }
         asic.send(port, packet);

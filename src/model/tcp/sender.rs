@@ -177,7 +177,7 @@ struct Heard {
     sample: Option<RateSample>,
 }
 
-const ONE: u64 = 1 << 20;
+pub(super) const ONE: u64 = 1 << 20;
 
 impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
     pub fn new(
@@ -714,11 +714,12 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         let mss = u64::from(config.mss);
         let mut ssthresh = self.reduced(Cause::Ecn, acked, mss);
         if let EcnMode::Dctcp(dctcp) = config.ecn {
-            let mut less = (self.path.cwnd * self.path.dctcp.value / ONE) / 2;
+            let marked = u128::from(self.path.cwnd) * u128::from(self.path.dctcp.value);
+            let mut less = (marked / u128::from(ONE)) as u64 / 2;
             if dctcp.whole_segments {
                 less -= less % mss;
             }
-            ssthresh = (self.path.cwnd - less).max(u64::from(dctcp.min_cwnd.max(1)) * mss);
+            ssthresh = (self.path.cwnd - less).max(u64::from(dctcp.min_cwnd) * mss);
         }
         self.path.cwr_end = self.snd_max;
         self.cwr = matches!(config.ecn, EcnMode::Classic(_));
@@ -875,7 +876,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             };
             let window = self.path.cwnd.min(config.room());
             self.pacing_rate = Some(Rate::per(
-                window * u64::from(percent) / 100,
+                window.saturating_mul(percent.into()) / 100,
                 Duration::from_ps(srtt),
             ));
         }
@@ -1290,7 +1291,7 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
 impl<C> Path<C> {
     fn new(config: &Config, tdn: Tdn, congestion: C) -> Path<C> {
         let alpha = match config.ecn {
-            EcnMode::Dctcp(dctcp) => u64::from(dctcp.initial_alpha.min(1_024)) * ONE / 1_024,
+            EcnMode::Dctcp(dctcp) => u64::from(dctcp.initial_alpha) * ONE / 1_024,
             _ => 0,
         };
         Path {

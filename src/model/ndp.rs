@@ -5,7 +5,7 @@
 //! as there: no RTO, so a packet whose trimmed header is lost too is lost for good
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_class, check_control, check_range, check_sizes, check_span};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet, Trim};
@@ -102,7 +102,7 @@ struct Sender {
     pullno: u32,
     pulled: u32,
     paths: Permutation,
-    began: Time,
+    start: Time,
 }
 
 #[derive(Clone)]
@@ -162,10 +162,13 @@ impl Permutation {
 
 impl Ndp {
     /// `random`: the stream this host shuffles its paths with
+    #[track_caller]
     pub fn new(config: Config, random: Random) -> Ndp {
         check_sizes(config.mss, config.header_size);
-        check_control(config.header_size);
-        assert!(config.initial_window > 0, "a flow must send at once");
+        check_control("header_size", config.header_size);
+        check_range("initial_window", config.initial_window, 1..);
+        check_span("pull_interval", config.pull_interval);
+        check_class("class", config.class);
         let pacer = Pacer {
             last: Time::ZERO,
             armed: false,
@@ -295,7 +298,7 @@ impl Transport for Ndp {
             pullno: 0,
             pulled: 0,
             paths: Permutation::new(paths, &mut self.random),
-            began: nic.now(),
+            start: nic.now(),
         };
         for _ in 0..self.config.initial_window.min(packets) {
             sender.send(flow.id, &self.config, &mut self.random, nic);
@@ -384,7 +387,7 @@ impl Transport for Ndp {
                         flow,
                         dst: sender.flow.dst,
                         size: sender.flow.size,
-                        fct: nic.now() - sender.began,
+                        fct: nic.now() - sender.start,
                         retransmits: sender.retransmits,
                     };
                     nic.record(|| done);

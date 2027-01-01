@@ -3,6 +3,7 @@
 use super::{Source, hpcc_2019, irn_2018};
 use crate::kernel::Duration;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+use crate::model::classes::Classes;
 use crate::model::leaf_spine::LeafSpine;
 use crate::model::port::{Link, Marking, Queue, Speed};
 use crate::model::program::{conga, conweave};
@@ -53,7 +54,7 @@ pub const IRN: Config = Config {
 /// what the queues of a leaf share of `size` bytes, without PFC
 pub const fn lossy(size: u64) -> Buffer {
     Buffer {
-        alpha: Some(Alpha(1, 1)),
+        alpha: Some(Alpha::new(1, 1)),
         ..Buffer::new(size - 24 * 8 * 1_048)
     }
 }
@@ -62,8 +63,8 @@ pub const fn lossy(size: u64) -> Buffer {
 pub const fn lossless(size: u64) -> Buffer {
     Buffer {
         pfc: Some(Pfc {
-            classes: 1 << 1,
-            xoff: Xoff::Free(Alpha(1, 16)),
+            classes: Classes::of(&[1]),
+            xoff: Xoff::Free(Alpha::new(1, 16)),
             xon_offset: 0,
         }),
         ..Buffer::new(size - 24 * (8 * 1_048 + 27_096))
@@ -84,7 +85,7 @@ pub const MARKING: Marking = Marking {
 
 /// for `FABRIC`
 pub const CONWEAVE: conweave::Config = conweave::Config {
-    classes: 1 << 1,
+    classes: Classes::of(&[1]),
     paths: FABRIC.spines,
     reply: Duration::from_us(8),
     inactive: Duration::from_us(300),

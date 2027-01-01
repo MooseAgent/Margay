@@ -2,6 +2,7 @@
 
 use super::app::{Application, Host, ReceivedFlow};
 use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
+use super::classes::{CLASSES, Classes};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
 use super::loss::{Loss, LossReason};
@@ -48,6 +49,12 @@ impl Flow {
 
     /// `T` can give it what it asks for
     pub(super) fn check<T: Transport>(&self) {
+        let class = self.class.unwrap_or(0);
+        assert!(
+            usize::from(class) < CLASSES,
+            "flow {} asks for class {class}, and the classes of a port are 0 to 31",
+            self.id
+        );
         assert!(
             self.class.is_none() || T::USES_FLOW_CLASS,
             "flow {} asks for a traffic class, and its transport picks them itself",
@@ -152,10 +159,9 @@ pub trait Nic<T: Transport> {
     /// it has already
     fn notify_idle(&mut self, port: u32);
     /// asks for `Transport::port_idle` once a packet has left `port` and it has none queued of one
-    /// of `classes`, a bit each. the port picks the next packet after that call. a transport that
-    /// has one packet of each class there leaves the choice of the class to the port, and no class
-    /// holds up another
-    fn notify_empty(&mut self, port: u32, classes: u32);
+    /// of `classes`. the port picks the next packet after that call. a transport that has one packet
+    /// of each class there leaves the choice of the class to the port, and no class holds up another
+    fn notify_empty(&mut self, port: u32, classes: Classes);
     fn timer(&mut self, delay: Duration, timer: T::Timer);
     fn record(&mut self, record: impl Fn() -> T::Record);
     /// tells the application that the transport is done with `flow`, which it started
@@ -969,8 +975,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Nic<T>
         self.notify(port, Notify::Idle);
     }
 
-    fn notify_empty(&mut self, port: u32, classes: u32) {
-        let queues = self.link.ports[port].port.queues_of(classes);
+    fn notify_empty(&mut self, port: u32, classes: Classes) {
+        let queues = self.link.ports[port].port.queues_of(classes.bits());
         self.notify(port, Notify::Empty(queues));
     }
 

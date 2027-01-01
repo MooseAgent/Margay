@@ -3,10 +3,10 @@
 //! the paper's sender cuts as a CNP comes. the one in the HPCC authors' simulator, which
 //! they took from a NIC, looks every few microseconds whether one has come
 
-use super::congestion::{CongestionControl, Feedback, window};
+use super::congestion::{CongestionControl, Feedback, Start, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::{SHARE, check_range, check_rates};
+use crate::model::checks::{SHARE, check_range, check_rates, check_wait};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -67,9 +67,18 @@ struct Timers {
 }
 
 impl Dcqcn {
+    #[track_caller]
     pub fn new(config: Config) -> Dcqcn {
         check_rates(config.min_rate, config.line_rate);
         check_range("gain", config.gain, SHARE);
+        check_wait("alpha_interval", config.alpha_interval);
+        if let Cut::Every(interval) = config.cut {
+            check_wait("cut", interval);
+        }
+        check_wait("increase_timer", config.increase_timer);
+        if let Some(bytes) = config.byte_counter {
+            check_range("byte_counter", bytes, 1..);
+        }
         Dcqcn {
             config,
             rate: config.line_rate,
@@ -114,7 +123,7 @@ impl Dcqcn {
         // with a timer alone hyper increase follows one step of additive increase
         let hyper = match byte_counter {
             Some(_) => least > fast_recovery_steps,
-            None => most > fast_recovery_steps + 1,
+            None => most - 1 > fast_recovery_steps,
         };
         if hyper {
             let steps = if byte_counter.is_some() {
@@ -122,7 +131,7 @@ impl Dcqcn {
             } else {
                 1
             };
-            let more = Rate(hyper_increase.0 * u64::from(steps));
+            let more = Rate(hyper_increase.0.saturating_mul(steps.into()));
             self.target = self.target.plus(more).min(line_rate);
         } else if most > fast_recovery_steps {
             self.target = self.target.plus(additive_increase).min(line_rate);
@@ -179,7 +188,7 @@ impl Dcqcn {
                 }
             }
             Cut::OnCnp(least) => {
-                if self.sent.is_some_and(|sent| now < sent + least) {
+                if self.sent.is_some_and(|sent| now - sent < least) {
                     return;
                 }
                 self.sent = Some(now);
@@ -207,6 +216,8 @@ impl Cut {
 
 impl CongestionControl for Dcqcn {
     type Telemetry = ();
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, ack: &Feedback<()>) {
         self.advance(ack.now);

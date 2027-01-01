@@ -909,8 +909,6 @@ fn a_cut_leaves_the_least_window() {
     assert!((1_460..2 * 1_460).contains(&least), "{least}");
     let least = dctcp(60, Reduction::Immediate, 1).least;
     assert!((1_460..2 * 1_460).contains(&least), "{least}");
-    // none is one
-    assert_eq!(dctcp(60, Reduction::Immediate, 0).least, least);
 }
 
 #[test]
@@ -1821,12 +1819,13 @@ fn bbr_finds_the_path() {
 /// the end
 fn bbr3(queue: u64) -> (Vec<(Mode, u64, u64)>, Bbr3) {
     let config = bbr3::Config {
-        margin: 990,
+        pacing_margin: 10,
         loss_threshold: 20,
         beta: 700,
         headroom: 150,
         full_loss_count: 6,
-        probe_wait: (Duration::from_ms(2), Duration::from_ms(1)),
+        min_probe_wait: Duration::from_ms(2),
+        max_probe_wait: Duration::from_ms(3),
         probe_rounds: 63,
         min_rtt_window: Duration::from_ms(10),
         probe_rtt: Duration::from_us(200),

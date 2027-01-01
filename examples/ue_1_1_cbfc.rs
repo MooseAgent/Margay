@@ -11,8 +11,8 @@ use margay::kernel::{Duration, Parallel, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::{tomahawk_ultra_bcm78920, ue_1_1};
 use margay::model::{
-    Buffer, CreditLimit, Device, Flow, HostId, Loss, LossReason, Network, OpenLoop, Pfc, Queue,
-    Record, Xoff, cable, open_loop,
+    Buffer, Classes, CreditLimit, Device, Flow, HostId, Loss, LossReason, Network, OpenLoop, Pfc,
+    Queue, Record, Xoff, cable, open_loop,
 };
 use options::numbers;
 use std::error::Error;
@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [each, headroom] = numbers(&words, [256, 144])?.map(|kilobytes| kilobytes * 1_000);
     let pfc = Buffer {
         pfc: Some(Pfc {
-            classes: 1 << CLASS,
+            classes: Classes::of(&[CLASS]),
             xoff: Xoff::Bytes(
                 each.checked_sub(headroom)
                     .ok_or("no room but the headroom")?,
@@ -83,7 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }),
         ..Buffer::new(8 * each)
     };
-    let mut credits = ue_1_1::cbfc(1 << CLASS, 256, CreditLimit::PerClass(0));
+    let mut credits = ue_1_1::cbfc(Classes::of(&[CLASS]), 256, CreditLimit::PerClass(0));
     credits.limit = CreditLimit::PerClass((each / u64::from(credits.credit_size)) as u32);
     let cbfc = Buffer {
         cbfc: Some(credits),

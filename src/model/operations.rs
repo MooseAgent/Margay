@@ -4,6 +4,7 @@
 mod goal;
 
 use super::app::{Application, Host, ReceivedFlow};
+use super::checks::{check_range, check_span};
 use super::directory::HostId;
 use super::host::Flow;
 use crate::kernel::{Duration, Time};
@@ -119,7 +120,9 @@ impl OperationGraph {
     }
 
     /// the time that a send or a receive takes its CPU, `o` in LogP. none by default
+    #[track_caller]
     pub fn overhead(mut self, overhead: Duration) -> OperationGraph {
+        check_span("overhead", overhead);
         self.plan().overhead = overhead;
         self
     }
@@ -132,13 +135,16 @@ impl OperationGraph {
     }
 
     /// takes a CPU for `duration`
+    #[track_caller]
     pub fn compute(&mut self, duration: Duration) -> OperationId {
+        check_span("duration", duration);
         self.add(What::Compute(duration))
     }
 
     /// a flow
+    #[track_caller]
     pub fn send(&mut self, to: HostId, bytes: u64, tag: u32) -> OperationId {
-        assert!(bytes > 0, "a send of no bytes");
+        check_range("bytes", bytes, 1..);
         let message = self.message((Way::To, to, tag));
         self.add(What::Send { to, bytes, message })
     }
@@ -161,9 +167,10 @@ impl OperationGraph {
     }
 
     /// any `count` of those that `operation` requires so far are enough
+    #[track_caller]
     pub fn requires_any(&mut self, operation: OperationId, count: u32) {
         let operation = self.operation(operation);
-        assert!(count <= operation.requires, "it does not require so many");
+        check_range("count", count, ..=operation.requires);
         operation.requires = count;
     }
 

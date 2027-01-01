@@ -19,8 +19,12 @@ pub struct Drill {
 }
 
 impl Drill {
+    #[track_caller]
     pub fn new(samples: u32, memory: u32) -> Drill {
-        assert!(samples + memory > 0, "a packet needs a queue");
+        assert!(
+            samples > 0 || memory > 0,
+            "samples and memory are 0, and a packet needs a queue to choose"
+        );
         Drill {
             samples,
             memory: memory as usize,

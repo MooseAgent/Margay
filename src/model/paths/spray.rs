@@ -4,6 +4,7 @@
 
 use super::{Endpoint, Fate, Feedback, Outgoing, Path, PathSelection, Probed, Route};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_range, check_wait};
 use crate::model::{HostId, Multipath, Random};
 use std::collections::{BTreeSet, VecDeque};
 use std::convert::Infallible;
@@ -118,12 +119,19 @@ struct Bad {
 
 impl Spray {
     /// each connection uses `evs` EVs at a time on each plane, and draws them from `random`
+    #[track_caller]
     pub fn new(spraying: Spraying, evs: u16, random: Random) -> Spray {
-        assert!(evs > 0, "a sender uses one EV at least");
-        assert!(
-            !matches!(spraying, Spraying::Reps { kept: 0, .. }),
-            "REPS keeps one EV at least"
-        );
+        check_range("evs", evs, 1..);
+        match spraying {
+            Spraying::Reps { kept, .. } => check_range("kept", kept, 1..),
+            Spraying::Retire { probes, interval } => {
+                // as many again are spares
+                check_range("evs", evs, 1..=u16::MAX / 2);
+                check_range("probes", probes, 1..);
+                check_wait("interval", interval);
+            }
+            _ => {}
+        }
         Spray {
             spraying,
             evs,
@@ -201,7 +209,7 @@ impl EvSet {
             Spraying::Retire { .. } => evs,
             _ => 0,
         };
-        let count = evs.saturating_add(spares);
+        let count = evs + spares;
         let (known, count) = match multipath {
             Multipath::SourceRouting => {
                 let routed = sample(count.into(), paths.max(1), random);
@@ -435,7 +443,7 @@ impl Ring {
 
     fn feedback(&mut self, now: Time, (ev, fate): (u16, Fate), kept: u16, freeze: Duration) {
         if fate == Fate::Lost && self.frozen.is_none() && self.explore == 0 {
-            self.frozen = Some((now + freeze, 0));
+            self.frozen = Some((now.saturating_add(freeze), 0));
         }
         if self.frozen.is_some_and(|(until, _)| now > until) {
             *self = Ring {

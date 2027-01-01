@@ -322,6 +322,17 @@ impl Directory {
         ports.map(|(port, _)| port)
     }
 
+    /// a switch has the port that `address` names
+    pub fn has_port(&self, address: Address) -> bool {
+        !self.is_fiber(address) && self.at(address).is_some()
+    }
+
+    /// the switch at the far end of a port of `switch`, over a circuit too
+    pub fn neighbor(&self, switch: SwitchId, port: u32) -> Option<SwitchId> {
+        let ports = self.wiring.neighbors.get(switch.0 as usize)?;
+        (*ports.get(port as usize)?).map(SwitchId)
+    }
+
     /// the host that attaches at `address`
     pub fn host(&self, address: Address) -> Option<HostId> {
         let host = self.hosts[self.at(address)?];

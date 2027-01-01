@@ -8,7 +8,9 @@
 //! messages to that receiver
 
 use super::app::ReceivedFlow;
-use super::checks::{SHARE, check_control, check_range, check_sizes};
+use super::checks::{
+    SHARE, check_class, check_control, check_order, check_range, check_sizes, check_wait,
+};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
@@ -41,12 +43,16 @@ pub struct Config {
     pub sender_threshold: u64,
     /// DCTCP's g
     pub gain: f64,
-    /// the limit of a sender goes no lower than this by its own bit, and by the marks of switches
-    pub min_limits: [u64; 2],
+    /// the limit of a sender goes no lower than this by its own bit
+    pub min_sender_limit: u64,
+    /// and by the marks of switches
+    pub min_network_limit: u64,
     /// the limits change with each packet of a sender. the paper has DATA alone
     pub every_packet: bool,
-    /// traffic classes: of control packets and what goes without credit, and of all other data
-    pub classes: [u8; 2],
+    /// traffic class of data without credit, and of control packets
+    pub unscheduled_class: u8,
+    /// of data with credit
+    pub scheduled_class: u8,
     /// a receiver asks again for what it misses of a message after this long without a packet of
     /// it. `None` where nothing is lost
     pub resend_timeout: Option<Duration>,
@@ -228,8 +234,8 @@ impl Sender {
         let limit = self.limit();
         self.seen += 1;
         let ends = self.seen >= self.window;
-        for ((limit_of, marked), least) in self.limits.iter_mut().zip(marks).zip(config.min_limits)
-        {
+        let least = [config.min_sender_limit, config.min_network_limit];
+        for ((limit_of, marked), least) in self.limits.iter_mut().zip(marks).zip(least) {
             limit_of.marked += u64::from(marked);
             limit_of.since += 1;
             if ends {
@@ -237,11 +243,11 @@ impl Sender {
                 limit_of.alpha += config.gain * (share - limit_of.alpha);
                 limit_of.marked = 0;
             }
-            let mut bytes = limit_of.bytes + packet * packet / limit;
+            let mut bytes = limit_of.bytes.saturating_add(packet * packet / limit);
             if marked && limit_of.since >= limit_of.pause {
                 bytes -= (limit_of.bytes as f64 * limit_of.alpha / 2.0) as u64;
                 limit_of.since = 0;
-                limit_of.pause = limit * 3 / 2 / packet;
+                limit_of.pause = limit.saturating_mul(3) / 2 / packet;
             }
             limit_of.bytes = bytes.clamp(least, config.bdp);
         }
@@ -275,15 +281,28 @@ struct Receiving {
 }
 
 impl Sird {
+    #[track_caller]
     pub fn new(config: Config) -> Sird {
         check_sizes(config.mss, config.header_size);
-        check_control(config.control_size);
-        check_range("gain", config.gain, SHARE);
+        check_control("control_size", config.control_size);
+        check_range("wire_overhead", config.wire_overhead, ..=65_535);
         let packet = config.cost(config.mss.into());
-        assert!(
-            packet <= config.bdp.min(config.max_credit),
-            "credit must be enough for a packet"
+        check_range("bdp", config.bdp, packet..);
+        check_range("max_credit", config.max_credit, packet..);
+        check_range("gain", config.gain, SHARE);
+        check_order(
+            ("min_sender_limit", config.min_sender_limit),
+            ("bdp", config.bdp),
         );
+        check_order(
+            ("min_network_limit", config.min_network_limit),
+            ("bdp", config.bdp),
+        );
+        check_class("unscheduled_class", config.unscheduled_class);
+        check_class("scheduled_class", config.scheduled_class);
+        if let Some(timeout) = config.resend_timeout {
+            check_wait("resend_timeout", timeout);
+        }
         Sird {
             config,
             sending: BTreeMap::new(),
@@ -324,18 +343,16 @@ impl Sird {
     }
 
     fn control<N: Nic<Sird>>(&mut self, dst: Address, header: Header, nic: &mut N) {
-        self.packet(
-            dst,
-            self.config.control_size,
-            self.config.classes[0],
-            header,
-            nic,
-        );
+        let (bytes, class) = (self.config.control_size, self.config.unscheduled_class);
+        self.packet(dst, bytes, class, header, nic);
     }
 
     fn data<N: Nic<Sird>>(&mut self, dst: Address, data: Data, nic: &mut N) {
         let bytes = (data.payload + self.config.header_size).max(self.config.control_size);
-        let class = self.config.classes[usize::from(data.offset >= data.message.unscheduled_bytes)];
+        let class = match data.offset < data.message.unscheduled_bytes {
+            true => self.config.unscheduled_class,
+            false => self.config.scheduled_class,
+        };
         self.packet(dst, bytes, class, Header::Data(data), nic);
     }
 

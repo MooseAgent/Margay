@@ -12,10 +12,10 @@ use margay::model::presets::{csg_htsim_841d9e7, dctcp_2010, ns2_xpass_f4e38bc, u
 use margay::model::tcp::{self, Algorithm};
 use margay::model::uet::Nscc;
 use margay::model::{
-    Admission, Alpha, Asic, Buffer, Cbfc, CreditLimit, Descriptor, DeviceId, Events, ExpressPass,
-    FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, Managed, MarkAt, Marking,
-    Match, MessageHandler, Multipath, Ndp, Network, OpenLoop, Packet, PacketLoss, Pfc,
-    PortCounters, PortId, Program, Queue, QueueDiscipline, Queues, Random, Rate, Record,
+    Admission, Alpha, Asic, Buffer, Cbfc, Classes, CreditLimit, Descriptor, DeviceId, Events,
+    ExpressPass, FatTree, Flow, Hop, HostId, LeafSpine, Link, LinkState, LossModel, Managed,
+    MarkAt, Marking, Match, MessageHandler, Multipath, Ndp, Network, OpenLoop, Packet, PacketLoss,
+    Pfc, PortCounters, PortId, Program, Queue, QueueDiscipline, Queues, Random, Rate, Record,
     RoundRobin, Shaper, Source, Speed, SwitchId, Tcp, TrafficManager, Transport, Trimming, Uet,
     WhileDown, Xoff, open_loop,
 };
@@ -777,9 +777,8 @@ impl Dice {
         LossModel::Every(NonZeroU64::new(self.between(least, most)).unwrap())
     }
 
-    /// those of a port, for `classes`. bit `c` of `lossless`: class `c` is under PFC.
-    /// `ranks`: packets may be served by rank
-    fn queues(&mut self, classes: u64, lossless: u32, ranks: bool) -> Vec<Queue> {
+    /// those of a port, for `classes`. `ranks`: packets may be served by rank
+    fn queues(&mut self, classes: u64, lossless: Classes, ranks: bool) -> Vec<Queue> {
         // the last classes take turns
         let turns = self.between(0, 3 * classes);
         let queue = |class: u64| {
@@ -798,12 +797,12 @@ impl Dice {
                 let by = [RoundRobin::Packet, RoundRobin::Deficit(1_500)];
                 queue.round_robin = Some(self.one(&by));
             }
-            if lossless >> class & 1 != 0 {
+            if lossless.has(class as u8) {
                 queue.size = 1 << 40;
                 return queue;
             }
             match self.between(0, 5) {
-                0 if class > 0 && lossless & 1 == 0 => {
+                0 if class > 0 && !lossless.has(0) => {
                     queue.trimming = Some(Trimming {
                         size: 64,
                         class: 0,
@@ -825,7 +824,7 @@ impl Dice {
         (0..classes).map(queue).collect()
     }
 
-    fn credits(&mut self, classes: u32) -> Cbfc {
+    fn credits(&mut self, classes: Classes) -> Cbfc {
         let credit_size = self.one(&[1, 64, 256]);
         // of the longest packet at least
         let credits = self.between(5_000, 40_000) as u32 / credit_size;
@@ -843,9 +842,11 @@ impl Dice {
         }
     }
 
-    fn buffer(&mut self, lossless: u32) -> Buffer {
-        let alpha = |dice: &mut Dice| dice.one(&[Alpha(1, 8), Alpha(1, 1), Alpha(8, 1)]);
-        let by_credits = lossless != 0 && self.is(50);
+    fn buffer(&mut self, lossless: Classes) -> Buffer {
+        let alpha =
+            |dice: &mut Dice| dice.one(&[Alpha::new(1, 8), Alpha::new(1, 1), Alpha::new(8, 1)]);
+        let has_any = lossless != Classes::default();
+        let by_credits = has_any && self.is(50);
         let cbfc = by_credits.then(|| self.credits(lossless));
         // 12 ports at most
         let reserved = cbfc.map_or(0, |cbfc| match cbfc.limit {
@@ -856,7 +857,7 @@ impl Dice {
         Buffer {
             alpha: self.some(50, alpha),
             cbfc,
-            pfc: (lossless != 0 && !by_credits).then(|| Pfc {
+            pfc: (has_any && !by_credits).then(|| Pfc {
                 classes: lossless,
                 xoff: match self.is(50) {
                     true => Xoff::Bytes(self.between(5_000, 40_000)),
@@ -893,7 +894,7 @@ impl Dice {
             (network.program_input(Time::ZERO, *switch, input.clone())).unwrap();
         }
         let queues = |dice: &mut Dice| {
-            let mut queues = dice.queues(classes, 0, false);
+            let mut queues = dice.queues(classes, Classes::default(), false);
             for queue in &mut queues {
                 queue.size = dice.between(4_000, 20_000);
             }
@@ -964,10 +965,12 @@ impl Dice {
         let (classes, ranks) = (self.between(1, 3), by != Multipath::SourceRouting);
         let has_circuits = self.is(30);
         let lossless = match !has_circuits && self.is(30) {
-            true => self.between(1, (1 << classes) - 1) as u32,
+            true => self.between(1, (1 << classes) - 1),
             false => 0,
         };
         let shares = lossless != 0 || self.is(50);
+        let lossless: Vec<u8> = (0..32).filter(|class| lossless >> class & 1 != 0).collect();
+        let lossless = Classes::of(&lossless);
         let (count, latency) = (self.between(2, 4), self.between(0, 600));
         let latency = match is_aligned {
             true => Duration::from_ps(latency / 200 * SLOT),

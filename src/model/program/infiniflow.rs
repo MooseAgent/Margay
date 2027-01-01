@@ -9,6 +9,7 @@
 //! simplified: the credits of a packet that a link loses do not come back
 
 use super::{Asic, Descriptor, Events, Program};
+use crate::model::checks::{check_class, check_control, check_order, check_range};
 use crate::model::directory::Source;
 use crate::model::host::{MessageHandler, Transport};
 use std::collections::{BTreeMap, VecDeque};
@@ -19,7 +20,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 pub struct Config {
     /// virtual channels of a port. a packet is in that of its entropy value modulo this
     pub channels: u32,
-    /// bytes for what comes in at a port, and the highest limit of a channel
+    /// bytes for what comes in at a port, up to 2^30, and the highest limit of a channel
     pub buffer_size: u32,
     /// in bytes. with more than `qmax` queued at the far end the limit of a channel falls, and with
     /// `qmin` or less it rises
@@ -102,7 +103,15 @@ struct Receiving {
 }
 
 impl InfiniFlow {
+    #[track_caller]
     pub fn new(config: Config) -> InfiniFlow {
+        check_range("channels", config.channels, 1..);
+        // counts wrap, and two are compared by a difference below 2^31
+        check_range("buffer_size", config.buffer_size, 1..=1 << 30);
+        check_range("qmax", config.qmax, ..=1 << 30);
+        check_order(("qmin", config.qmin), ("qmax", config.qmax));
+        check_class("priority_class", config.priority_class);
+        check_control("update_size", config.update_size);
         InfiniFlow {
             config,
             ports: Vec::new(),

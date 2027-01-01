@@ -7,19 +7,21 @@
 //! class, and a packet for which it has no room is dropped
 
 use super::{Descriptor, Events, Queues, TrafficManager};
-use crate::model::buffer::Alpha;
-use crate::model::port::{Admission, CLASSES};
+use crate::model::buffer::{Alpha, MOST};
+use crate::model::checks::{SHARE, check_range};
+use crate::model::classes::{CLASSES, Classes};
+use crate::model::port::Admission;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 
 /// it takes the place of `Network::buffer`: the queues of a port may hold any size
 #[derive(Clone, Debug)]
 pub struct Config<H> {
-    /// bytes, with all headroom
+    /// bytes, with all headroom, up to 2^40
     pub size: u64,
-    /// bit `c`: of class `c`. what is in neither, such as CNPs, does not count
-    pub lossless: u32,
-    pub lossy: u32,
+    /// what is in neither, such as CNPs, does not count
+    pub lossless: Classes,
+    pub lossy: Classes,
     /// of each lossless queue
     pub headroom: u64,
     /// a queue may hold this many times the bytes that are free
@@ -91,16 +93,27 @@ fn class_of(at: usize) -> u8 {
     (at % CLASSES) as u8
 }
 
-fn has(classes: u32, class: u8) -> bool {
-    classes >> class & 1 != 0
-}
-
 impl<H: Clone> Mmu<H> {
+    #[track_caller]
     pub fn new(config: Config<H>) -> Mmu<H> {
+        check_range("size", config.size, 1..=MOST);
+        check_range("headroom", config.headroom, ..=MOST);
+        check_range("xon_offset", config.xon_offset, ..=MOST);
+        let both = config.lossless & config.lossy;
         assert!(
-            config.lossless & config.lossy == 0,
-            "a class is lossless or lossy"
+            both == Classes::default(),
+            "lossless and lossy both have {both:?}, and a class is one of them"
         );
+        match config.sharing {
+            Sharing::Sonic { lossy } => assert!(
+                lossy.is_share(),
+                "sharing.lossy is {lossy:?}, and has to be a part of the buffer"
+            ),
+            Sharing::Reverie { gamma, congested } => {
+                check_range("sharing.gamma", gamma, SHARE);
+                check_range("sharing.congested", congested, 1..);
+            }
+        }
         Mmu {
             config,
             used: 0,
@@ -114,15 +127,21 @@ impl<H: Clone> Mmu<H> {
         }
     }
 
+    /// lossless or lossy
+    fn counted(&self) -> Classes {
+        self.config.lossless | self.config.lossy
+    }
+
     fn start(&mut self, ports: u32) {
         let slots = ports as usize * CLASSES;
         self.queues = vec![Queue::default(); slots];
         self.packets = vec![VecDeque::new(); slots];
-        let lossless = u64::from(self.config.lossless.count_ones() * ports);
+        let lossless = self.config.lossless.iter().count() as u64 * u64::from(ports);
         self.reserved = lossless * self.config.headroom;
+        let Config { headroom, size, .. } = self.config;
         assert!(
-            self.reserved < self.config.size,
-            "headroom takes the whole buffer"
+            self.reserved < size,
+            "headroom is {headroom} for each of {lossless} queues, and size is {size}"
         );
     }
 
@@ -152,7 +171,7 @@ impl<H: Clone> Mmu<H> {
         let used = self.used - self.headroom;
         let free = self.pool().saturating_sub(used);
         match self.config.sharing {
-            Sharing::Sonic { lossy } if has(self.config.lossy, class) => {
+            Sharing::Sonic { lossy } if self.config.lossy.has(class) => {
                 let pool = lossy.of(self.pool());
                 alpha.of(pool.saturating_sub(self.lossy))
             }
@@ -175,15 +194,15 @@ impl<H: Clone> Mmu<H> {
     /// lossy. another, such as a lossless one of the switch's own, counts in the pool alone
     fn queue(&self, from: Option<(u32, u8)>, (port, class): (u32, u8)) -> Option<usize> {
         match from {
-            Some((port, class)) if has(self.config.lossless, class) => Some(slot(port, class)),
-            _ => has(self.config.lossy, class).then(|| slot(port, class)),
+            Some((port, class)) if self.config.lossless.has(class) => Some(slot(port, class)),
+            _ => (self.config.lossy.has(class)).then(|| slot(port, class)),
         }
     }
 
     /// whether a packet of `bytes` may come into the buffer, in the queue at `at`
     fn admits(&self, at: usize, bytes: u64, header: Option<&mut H>) -> bool {
         let fits = self.used + bytes <= self.config.size;
-        if has(self.config.lossless, class_of(at)) {
+        if self.config.lossless.has(class_of(at)) {
             let headroom = self.queues[at].headroom;
             return fits && (headroom == 0 || headroom + bytes <= self.config.headroom);
         }
@@ -199,7 +218,7 @@ impl<H: Clone> Mmu<H> {
     /// a packet of `bytes` has come into the queue at `at`. whether that pauses it
     fn stored(&mut self, at: usize, bytes: u64) -> bool {
         self.queues[at].bytes += bytes;
-        if has(self.config.lossy, class_of(at)) {
+        if self.config.lossy.has(class_of(at)) {
             self.lossy += bytes;
             return false;
         }
@@ -224,7 +243,7 @@ impl<H: Clone> Mmu<H> {
             self.congested[usize::from(class)] += now - queue.congested;
             queue.congested = now;
         }
-        if has(self.config.lossy, class) {
+        if self.config.lossy.has(class) {
             self.lossy -= bytes;
             return false;
         }
@@ -255,15 +274,15 @@ impl<H: Clone> TrafficManager<H> for Mmu<H> {
         queues: &mut Q,
     ) -> Admission {
         let (class, bytes) = (packet.class(), u64::from(packet.bytes()));
-        let shared = self.config.lossless | self.config.lossy;
-        if !has(shared, class) {
+        let counted = self.counted();
+        if !counted.has(class) {
             return queues.enqueue(port, packet, u64::MAX);
         }
         if self.queues.is_empty() {
             self.start(queues.ports());
             // it is told which packet left by its place in the queue
             assert!(
-                (0..queues.ports()).all(|port| queues.port(port).is_fifo(shared)),
+                (0..queues.ports()).all(|port| queues.port(port).is_fifo(counted)),
                 "a queue in the pools of the buffer is first in, first out, and does not trim"
             );
         }
@@ -296,7 +315,7 @@ impl<H: Clone> TrafficManager<H> for Mmu<H> {
     }
 
     fn dequeued<Q: Queues<H, Self>>(&mut self, port: u32, class: u8, queues: &mut Q) {
-        if !has(self.config.lossless | self.config.lossy, class) {
+        if !self.counted().has(class) {
             return;
         }
         let queue = &mut self.packets[slot(port, class)];

@@ -2,6 +2,8 @@
 //! clock of its own
 
 use super::app::{Application, Host, ReceivedFlow};
+use super::checks::{DAY, check_span};
+use super::classes::Classes;
 use super::directory::{Destination, Directory, HostId, OcsId, Source};
 use super::host::{Flow, Nic, Transport};
 use super::packet::{Address, Connections, Descriptor, Fields, Packet, SwitchId};
@@ -23,10 +25,11 @@ pub struct Clock {
 }
 
 impl Clock {
+    #[track_caller]
     pub const fn ahead(offset: Duration) -> Clock {
         assert!(
-            offset.as_ps() <= i64::MAX as u64,
-            "a clock ahead by 2^63 ps"
+            offset.as_ps() <= DAY.as_ps(),
+            "offset has to be from 0 to 1 day"
         );
         Clock {
             ahead: offset.as_ps() as i64,
@@ -34,6 +37,7 @@ impl Clock {
         }
     }
 
+    #[track_caller]
     pub const fn behind(offset: Duration) -> Clock {
         let clock = Clock::ahead(offset);
         Clock {
@@ -43,7 +47,9 @@ impl Clock {
     }
 
     /// ahead or behind by up to `error`, by chance: one of many that are kept in step
+    #[track_caller]
     pub fn within(error: Duration, random: &mut Random) -> Clock {
+        check_span("error", error);
         let from_behind = random.below(error.as_ps() * 2 + 1);
         match from_behind.checked_sub(error.as_ps()) {
             Some(ahead) => Clock::ahead(Duration::from_ps(ahead)),
@@ -53,8 +59,12 @@ impl Clock {
 
     /// it gains `ppb` ns in each second, or loses them if negative. a quartz oscillator is off by up
     /// to 100,000
+    #[track_caller]
     pub const fn drift(self, ppb: i32) -> Clock {
-        assert!(ppb > -1_000_000_000, "a clock that stands still");
+        assert!(
+            ppb > -1_000_000_000,
+            "ppb has to be above -1,000,000,000, at which a clock stands still"
+        );
         Clock { drift: ppb, ..self }
     }
 
@@ -227,7 +237,7 @@ impl<T: Transport, N: Nic<Clocked<T>>> Nic<T> for ByClock<'_, N> {
         self.node.notify_idle(port);
     }
 
-    fn notify_empty(&mut self, port: u32, classes: u32) {
+    fn notify_empty(&mut self, port: u32, classes: Classes) {
         self.node.notify_empty(port, classes);
     }
 
@@ -374,6 +384,10 @@ impl<H, P: Program<H>> Program<H> for Clocked<P> {
 
     fn registers(&self, switch: SwitchId, port: u32) -> Self::Registers {
         (self.clock, self.runs.registers(switch, port))
+    }
+
+    fn check(&self, directory: &Directory) -> Result<(), String> {
+        self.runs.check(directory)
     }
 
     fn signal(shim: &P::Shim) -> Option<Signal> {

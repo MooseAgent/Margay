@@ -4,10 +4,10 @@
 //! the paper does not say whether senders pace. these do, their window over the base RTT:
 //! switches take the flag back from most packets of a train
 
-use super::congestion::{CongestionControl, Feedback, Progress};
+use super::congestion::{CongestionControl, Feedback, Progress, Start};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::check_rates;
+use crate::model::checks::{check_range, check_rate, check_wait};
 use crate::model::port::Speed;
 use crate::model::program::telemetry::TelemetryHeader;
 
@@ -16,9 +16,6 @@ pub struct Config {
     /// of the NIC
     pub line_rate: Rate,
     pub base_rtt: Duration,
-    /// bytes of a full packet, and those of its payload, the unit of the window
-    pub mtu: u32,
-    pub mss: u32,
     /// in packets
     pub initial_window: u32,
 }
@@ -43,6 +40,8 @@ impl TelemetryHeader for Header {}
 #[derive(Clone, Debug)]
 pub struct Bolt {
     config: Config,
+    mss: u32,
+    mtu: u32,
     /// cwnd in packets, 1 at least
     window: u32,
     rtt: Duration,
@@ -53,15 +52,15 @@ pub struct Bolt {
 }
 
 impl Bolt {
+    #[track_caller]
     pub fn new(config: Config) -> Bolt {
-        check_rates(Rate(0), config.line_rate);
-        assert!(
-            config.mss > 0 && config.mtu > 0,
-            "a full packet has payload"
-        );
-        assert!(config.initial_window > 0, "a flow must send at once");
+        check_rate("line_rate", config.line_rate);
+        check_wait("base_rtt", config.base_rtt);
+        check_range("initial_window", config.initial_window, 1..);
         Bolt {
             config,
+            mss: 1,
+            mtu: 1,
             window: config.initial_window,
             rtt: config.base_rtt,
             decreased: Time::ZERO,
@@ -71,12 +70,16 @@ impl Bolt {
 
     /// of payload
     fn bytes(&self) -> u64 {
-        u64::from(self.window) * u64::from(self.config.mss)
+        u64::from(self.window) * u64::from(self.mss)
     }
 }
 
 impl CongestionControl for Bolt {
     type Telemetry = Header;
+
+    fn start(&mut self, start: &Start) {
+        (self.mss, self.mtu) = (start.mss, start.mtu);
+    }
 
     fn stamp(&mut self, Progress { offset, size }: Progress) -> Header {
         Header {
@@ -90,11 +93,12 @@ impl CongestionControl for Bolt {
 
     fn on_ack(&mut self, ack: &Feedback<Header>) {
         self.rtt = ack.rtt;
-        self.window += u32::from(ack.telemetry.inc);
+        let mut more = u32::from(ack.telemetry.inc);
         if ack.acknowledged >= self.round {
-            self.window += 1;
+            more += 1;
             self.round = ack.next;
         }
+        self.window = self.window.saturating_add(more);
     }
 
     /// the flow drains its share of the queue, a packet at a time, within the RTT to the switch
@@ -104,7 +108,7 @@ impl CongestionControl for Bolt {
         };
         let rate = Rate::per(self.bytes(), self.rtt).0 as f64;
         let share = (rate / Rate::of(speed).0 as f64).min(1.0);
-        let packets = f64::from(queue) / f64::from(self.config.mss) * share;
+        let packets = f64::from(queue) / f64::from(self.mss) * share;
         let pause = (now - left).as_ps() as f64 / packets;
         if (now - self.decreased).as_ps() as f64 >= pause {
             self.window = (self.window - 1).max(1);
@@ -113,7 +117,7 @@ impl CongestionControl for Bolt {
     }
 
     fn rate(&mut self, _: Time) -> Rate {
-        let bytes = u64::from(self.window) * u64::from(self.config.mtu);
+        let bytes = u64::from(self.window) * u64::from(self.mtu);
         Rate::per(bytes, self.config.base_rtt).min(self.config.line_rate)
     }
 

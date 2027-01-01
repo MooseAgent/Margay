@@ -7,9 +7,9 @@ use margay::kernel::{Duration, Time};
 use margay::model::presets::{hpcc_2019, ieee_802_3dj_2026::ethernet};
 use margay::model::roce::FixedRate;
 use margay::model::{
-    Buffer, Cbfc, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel, LossReason,
-    Network, NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Rate, Record, Roce,
-    RoundRobin, Speed, SwitchId, Xoff, open_loop,
+    Buffer, Cbfc, Classes, CreditLimit, Device, Flow, HostId, LeafSpine, Link, Loss, LossModel,
+    LossReason, Network, NetworkError, NodeMap, OpenLoop, Pfc, PortId, Queue, Random, Rate, Record,
+    Roce, RoundRobin, Speed, SwitchId, Xoff, open_loop,
 };
 use std::num::NonZeroU64;
 
@@ -40,9 +40,9 @@ const CABLE: u64 = 10_000_000;
 const CROSSING: u64 = 250_000_000;
 
 /// a packet takes 16 credits
-fn cbfc(classes: u32, limit: CreditLimit) -> Cbfc {
+fn cbfc(classes: &[u8], limit: CreditLimit) -> Cbfc {
     Cbfc {
-        classes,
+        classes: Classes::of(classes),
         credit_size: 64,
         overhead: 0,
         limit,
@@ -117,7 +117,7 @@ fn start(network: &mut Network<OpenLoop>, from: u32, to: u32, id: u32, size: u64
 
 fn with(cbfc: Cbfc, ports: u64) -> Buffer {
     let credits = match cbfc.limit {
-        CreditLimit::PerClass(credits) => u64::from(credits * cbfc.classes.count_ones()),
+        CreditLimit::PerClass(credits) => u64::from(credits) * cbfc.classes.iter().count() as u64,
         CreditLimit::PerPort(credits) => credits.into(),
         other => panic!("{other:?}"),
     };
@@ -134,7 +134,7 @@ fn a_port_sends_what_its_credits_last_for() {
     let credit_loop = TO_SWITCH + UPDATE;
     for (w, spare) in [(1, 0), (2, 15), (5, 0), (27, 3), (28, 0), (60, 0)] {
         let limit = CreditLimit::PerClass(16 * w + spare);
-        let mut network = hosts(with(cbfc(1 << 1, limit), 2), &[1, 1]);
+        let mut network = hosts(with(cbfc(&[1], limit), 2), &[1, 1]);
         start(&mut network, 0, 1, 0, 1_000 * PAYLOAD);
         let ran = finish(network);
         let last = match u64::from(w) * SLOT < credit_loop {
@@ -220,7 +220,7 @@ fn random_packets_leave_as_a_model_of_one_link_says() {
             overhead: random.below(29) as i32 - 16,
             cf_min_timer: 400 + random.below(3_000) as u32,
             latency: Duration::from_ps([0, random.below(300_000)][random.below(2) as usize]),
-            ..cbfc(1 << 1, CreditLimit::PerClass(0))
+            ..cbfc(&[1], CreditLimit::PerClass(0))
         };
         let most = cbfc.credits(PACKET);
         let limit = most + random.below(40 * u64::from(most)) as u32;
@@ -269,7 +269,7 @@ fn random_packets_leave_as_a_model_of_one_link_says() {
 fn a_class_without_credits_blocks_no_other() {
     let slot = |limit| {
         let mut network = Network::new(1);
-        network.buffer(with(cbfc(0b110, limit), 4));
+        network.buffer(with(cbfc(&[1, 2], limit), 4));
         let [near, far] = [LATENCY; 2].map(|latency| network.switch(latency));
         let queues = (&QUEUES[..], &QUEUES[..]);
         for class in [1, 2] {
@@ -310,7 +310,7 @@ fn no_class_waits_for_the_updates_of_others() {
     for timer in [800, 5_000, 20_000] {
         let cbfc = Cbfc {
             cf_min_timer: timer,
-            ..cbfc(0b1_1110, CreditLimit::PerClass(16 * 30))
+            ..cbfc(&[1, 2, 3, 4], CreditLimit::PerClass(16 * 30))
         };
         let mut network = hosts_with(&[shared; 5], with(cbfc, 5), &[0, 1, 2, 3, 4]);
         for from in 1..5 {
@@ -331,7 +331,7 @@ fn a_flow_without_credits_holds_up_no_other_of_its_host() {
     let slow = Link::new(Speed::gbps(80), Duration::from_ns(10));
     let config = hpcc_2019::roce(48, 60, false, false);
     let mut network = Network::<Roce<FixedRate>>::new(1);
-    network.buffer(with(cbfc(0b110, CreditLimit::PerClass(2_000)), 3));
+    network.buffer(with(cbfc(&[1, 2], CreditLimit::PerClass(2_000)), 3));
     let switch = network.switch(LATENCY);
     let hosts = [LINK, slow, LINK].map(|link| {
         let transport = Roce::new(config, FixedRate(Rate::of(LINK.speed)));
@@ -362,7 +362,7 @@ fn a_flow_without_credits_holds_up_no_other_of_its_host() {
 /// credits until the next CC_Update, at a multiple of 10 us
 #[test]
 fn a_cc_update_brings_back_the_credits_of_corrupted_packets() {
-    let mut network = hosts(with(cbfc(1 << 1, CreditLimit::PerClass(16)), 2), &[1, 1]);
+    let mut network = hosts(with(cbfc(&[1], CreditLimit::PerClass(16)), 2), &[1, 1]);
     network.link_from((HostId(0), 0)).unwrap().loss = LossModel::Every(NonZeroU64::new(2).unwrap());
     for id in 0..5 {
         start(&mut network, 0, 1, id, PAYLOAD);
@@ -396,7 +396,7 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
             0 => CreditLimit::PerClass(16 * packets),
             _ => CreditLimit::PerPort(32 * packets),
         };
-        let buffer = with(cbfc(0b110, limit), 6);
+        let buffer = with(cbfc(&[1, 2], limit), 6);
         let mut network = Network::new(seed);
         network.buffer(Buffer {
             size: buffer.size + 100_000_000,
@@ -472,7 +472,7 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
 fn an_update_goes_into_a_packet_after_its_first_256_bytes() {
     let (mut waited, mut went) = (0, 0);
     for after in (100..SLOT).step_by(500) {
-        let buffer = with(cbfc(1 << 1, CreditLimit::PerClass(16)), 3);
+        let buffer = with(cbfc(&[1], CreditLimit::PerClass(16)), 3);
         let size = buffer.size + 1_000_000;
         let mut network = hosts(Buffer { size, ..buffer }, &[1, 0, 1]);
         // host 0 has credits for one packet at a time. host 1 sends in a class without credits
@@ -504,7 +504,7 @@ fn an_update_goes_behind_a_short_packet_and_ahead_of_the_next() {
     let to_switch = 10 * u64::from(PACKET) + 10_000 + 250_000;
     let short = 200;
     for after in (0..10 * short).step_by(250) {
-        let buffer = with(cbfc(1 << 1, CreditLimit::PerClass(16)), 3);
+        let buffer = with(cbfc(&[1], CreditLimit::PerClass(16)), 3);
         let size = buffer.size + 1_000_000;
         let mut network = Network::new(1);
         network.buffer(Buffer { size, ..buffer });
@@ -540,14 +540,17 @@ fn an_update_goes_behind_a_short_packet_and_ahead_of_the_next() {
 /// a circuit switch
 #[test]
 fn a_network_that_cannot_be_lossless_is_refused() {
-    let credits = cbfc(1 << 1, CreditLimit::PerClass(160));
+    let credits = cbfc(&[1], CreditLimit::PerClass(160));
     let mut buffer = with(credits, 2);
     assert!(hosts(buffer, &[1, 1]).build().is_ok());
     buffer.size -= 1;
     let refused = hosts(buffer, &[1, 1]).build();
-    assert!(matches!(refused, Err(NetworkError::Lossless(SwitchId(0)))));
+    assert!(matches!(
+        refused,
+        Err(NetworkError::Lossless(SwitchId(0), _))
+    ));
     let pfc = Pfc {
-        classes: 1 << 1,
+        classes: Classes::of(&[1]),
         xoff: Xoff::Bytes(0),
         xon_offset: 0,
     };
@@ -564,7 +567,7 @@ fn a_network_that_cannot_be_lossless_is_refused() {
         let ocs = network.ocs(Duration::ZERO);
         let fiber = network.fiber(SwitchId(0), ocs, LINK, &QUEUES, Duration::ZERO);
         assert_eq!(fiber, Ok(0));
-        let refused = matches!(network.build(), Err(NetworkError::Lossless(SwitchId(0))));
+        let refused = matches!(network.build(), Err(NetworkError::Lossless(SwitchId(0), _)));
         assert_eq!(refused, lossless);
     }
     let _: PortId = (SwitchId(0), 1).into();
@@ -578,7 +581,7 @@ fn updates_on_an_idle_wire_cost_no_packet_anything() {
         // the last update leaves by then, and a packet goes back up to 2 us after it
         let last = TO_SWITCH + packets * SLOT;
         for after in [1_000, 50_000, 300_000, 2_000_000] {
-            let buffer = with(cbfc(1 << 1, CreditLimit::PerClass(1_600)), 2);
+            let buffer = with(cbfc(&[1], CreditLimit::PerClass(1_600)), 2);
             let mut network = hosts(buffer, &[1, 1]);
             if packets > 0 {
                 start(&mut network, 0, 1, 0, packets * PAYLOAD);

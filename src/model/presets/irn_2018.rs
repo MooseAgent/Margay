@@ -3,6 +3,7 @@
 use super::{Source, hpcc_2019};
 use crate::kernel::Duration;
 use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+use crate::model::classes::Classes;
 use crate::model::fat_tree::FatTree;
 use crate::model::port::{Link, Queue, Speed};
 use crate::model::roce::{Config, Irn};
@@ -44,7 +45,7 @@ pub const IRN: Config = Config {
 
 /// two BDPs for each of a switch's ports, as one buffer
 pub const LOSSY: Buffer = Buffer {
-    alpha: Some(Alpha(1, 1)),
+    alpha: Some(Alpha::new(1, 1)),
     ..Buffer::new(2 * BDP * FABRIC.k as u64)
 };
 
@@ -52,7 +53,7 @@ pub const LOSSY: Buffer = Buffer {
 /// room for what comes after
 pub const LOSSLESS: Buffer = Buffer {
     pfc: Some(Pfc {
-        classes: 1 << 1,
+        classes: Classes::of(&[1]),
         xoff: Xoff::Bytes(2 * BDP - BDP / 6),
         xon_offset: 0,
     }),

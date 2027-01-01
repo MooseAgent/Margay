@@ -23,7 +23,7 @@ impl Dre {
         let passed = now.as_ps() / decay.period.as_ps() - self.periods;
         let (mut bytes, mut left) = (self.bytes, passed);
         while left > 0 && bytes > 0 {
-            bytes = bytes * kept / 1_000_000;
+            bytes = bytes.saturating_mul(kept) / 1_000_000;
             left -= 1;
         }
         bytes

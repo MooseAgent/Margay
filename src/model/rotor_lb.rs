@@ -10,7 +10,7 @@
 //! sent again, as the switches of a rack hold every packet of a slot
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_class, check_control, check_sizes, check_span, check_wait};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::ocs::CircuitSchedule;
@@ -130,15 +130,15 @@ struct Backlog {
 }
 
 impl Backlog {
-    fn add(&mut self, flow: Flow, began: Time, packets: u32) {
-        self.flows.push_back((flow, began, 0));
+    fn add(&mut self, flow: Flow, start: Time, packets: u32) {
+        self.flows.push_back((flow, start, 0));
         self.packets += packets;
     }
 
     /// the next packet, and the flow if it is the last of it
     fn take(&mut self, mss: u32, from: HostId) -> Option<(Data, Option<Flow>)> {
-        let (flow, began, sent) = self.flows.front_mut()?;
-        let (flow, start) = (*flow, *began);
+        let (flow, start, sent) = self.flows.front_mut()?;
+        let (flow, start) = (*flow, *start);
         let left = flow.size - u64::from(*sent) * u64::from(mss);
         *sent += 1;
         self.packets -= 1;
@@ -252,15 +252,21 @@ impl Config {
         let left = until
             .as_ps()
             .saturating_sub(self.guard.as_ps() + now.as_ps());
-        (left / (self.time() * u64::from(hosts)).as_ps()) as u32
+        let quota = left / (self.time() * u64::from(hosts)).as_ps();
+        quota.try_into().unwrap_or(u32::MAX)
     }
 }
 
 impl RotorLb {
     /// `circuits`: of the network it runs in, whose switches run `Direct`
+    #[track_caller]
     pub fn new(config: Config, circuits: Arc<CircuitSchedule>, random: Random) -> RotorLb {
         check_sizes(config.mss, config.header_size);
-        check_control(config.header_size);
+        check_control("header_size", config.header_size);
+        check_span("guard", config.guard);
+        check_wait("answer_delay", config.answer_delay);
+        check_class("class", config.class);
+        check_class("control_class", config.control_class);
         RotorLb {
             config,
             circuits,

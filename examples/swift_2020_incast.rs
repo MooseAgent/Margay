@@ -16,7 +16,7 @@ use margay::model::presets::csg_htsim_841d9e7::{SWIFT, swift};
 use margay::model::program::telemetry::Telemetry;
 use margay::model::roce::Config;
 use margay::model::roce::swift::{Hops, Swift};
-use margay::model::roce::{CongestionControl, Feedback};
+use margay::model::roce::{CongestionControl, Feedback, Start};
 use margay::model::{Flow, HostId, Link, Network, Queue, Rate, Roce, Speed};
 use options::Options;
 use std::error::Error;
@@ -34,6 +34,10 @@ struct Measured {
 
 impl CongestionControl for Measured {
     type Telemetry = Hops;
+
+    fn start(&mut self, start: &Start) {
+        self.swift.start(start);
+    }
 
     fn on_ack(&mut self, ack: &Feedback<Hops>) {
         self.rtts = (self.rtts.0 + ack.rtt.as_ps(), self.rtts.1 + 1);

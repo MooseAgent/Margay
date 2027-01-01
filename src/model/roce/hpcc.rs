@@ -3,10 +3,10 @@
 //! one rate for the path. what a link did is the difference between two ACKs, so the first
 //! one on another path only begins again
 
-use super::congestion::{CongestionControl, Feedback, window};
+use super::congestion::{CongestionControl, Feedback, Start, window};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::{POSITIVE, check_range, check_rates};
+use crate::model::checks::{check_positive, check_rates, check_wait};
 use crate::model::program::telemetry::PathMetadata;
 
 #[derive(Clone, Copy, Debug)]
@@ -39,9 +39,11 @@ pub struct Hpcc {
 }
 
 impl Hpcc {
+    #[track_caller]
     pub fn new(config: Config) -> Hpcc {
         check_rates(config.min_rate, config.line_rate);
-        check_range("target_utilization", config.target_utilization, POSITIVE);
+        check_wait("base_rtt", config.base_rtt);
+        check_positive("target_utilization", config.target_utilization);
         Hpcc {
             config,
             rate: config.line_rate,
@@ -80,6 +82,8 @@ impl Hpcc {
 
 impl CongestionControl for Hpcc {
     type Telemetry = PathMetadata;
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, ack: &Feedback<PathMetadata>) {
         let ends_round = ack.acknowledged > self.round;

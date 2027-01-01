@@ -11,6 +11,8 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{NOT_NEGATIVE, check_range, check_span};
+use crate::model::directory::Directory;
 use crate::model::ocs::{CircuitSchedule, Uplink};
 use crate::model::packet::{Fields, SwitchId, Trim};
 use crate::model::port::Queue;
@@ -385,7 +387,10 @@ pub enum Timer {
 }
 
 impl<F> Ucmp<F> {
+    #[track_caller]
     pub fn new(config: Config<F>) -> Ucmp<F> {
+        check_range("alpha", config.alpha, NOT_NEGATIVE);
+        check_span("guard", config.guard);
         Ucmp {
             config,
             calendars: Vec::new(),
@@ -613,6 +618,15 @@ impl<H, F: Fn(&H) -> u64 + Clone + Send> Program<H> for Ucmp<F> {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+
+    fn check(&self, _: &Directory) -> Result<(), String> {
+        match self.config.paths.slots {
+            0 => {
+                Err("has no paths, which Paths::new makes from the circuits of the network".into())
+            }
+            _ => Ok(()),
+        }
+    }
 
     fn ingress<X: Asic<H, Self>>(
         &mut self,

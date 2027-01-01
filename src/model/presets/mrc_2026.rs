@@ -101,6 +101,7 @@ pub mod roce {
     use super::super::{dcqcn_2015, hpcc_2019};
     use crate::kernel::Duration;
     use crate::model::buffer::{Alpha, Buffer, Pfc, Xoff};
+    use crate::model::classes::Classes;
     use crate::model::port::Marking;
     use crate::model::rate::Rate;
     use crate::model::roce::{Config, dcqcn};
@@ -128,8 +129,8 @@ pub mod roce {
     /// a port pauses when it holds an eighth of what is free
     pub const BUFFER: Buffer = Buffer {
         pfc: Some(Pfc {
-            classes: 1 << 1,
-            xoff: Xoff::Free(Alpha(1, 8)),
+            classes: Classes::of(&[1]),
+            xoff: Xoff::Free(Alpha::new(1, 8)),
             xon_offset: 2 * 4_194,
         }),
         ..Buffer::new(165_200_000)

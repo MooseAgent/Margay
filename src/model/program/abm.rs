@@ -7,6 +7,8 @@
 use super::{Descriptor, Events, Hop, Queues, TrafficManager};
 use crate::kernel::Duration;
 use crate::model::buffer::Alpha;
+use crate::model::checks::{check_range, check_wait};
+use crate::model::classes::CLASSES;
 use crate::model::port::Admission;
 use std::sync::Arc;
 
@@ -53,7 +55,10 @@ struct Drained {
 const LINK: u64 = 1 << 20;
 
 impl<H: Clone> Abm<H> {
+    #[track_caller]
     pub fn new(config: Config<H>) -> Abm<H> {
+        check_range("alphas.len()", config.alphas.len(), 1..=CLASSES);
+        check_wait("interval", config.interval);
         Abm {
             congested: vec![1_024; config.alphas.len()],
             config,
@@ -69,7 +74,7 @@ impl<H: Clone> Abm<H> {
         let queue = port as usize * self.congested.len() + class;
         let drained = self.drained.get(queue);
         let share = drained.map_or(LINK, |drained| drained.share);
-        alpha.of(free) * share / self.congested[class] / (LINK / 1_024)
+        alpha.of(free).saturating_mul(share) / self.congested[class] / (LINK / 1_024)
     }
 
     fn measure<Q: Queues<H, Self>>(&mut self, queues: &mut Q) {
@@ -79,7 +84,7 @@ impl<H: Clone> Abm<H> {
         for port in 0..queues.ports() {
             let sent = queues.registers(port).clone();
             let at = queues.port(port);
-            let most = at.speed().bytes(self.config.interval);
+            let most = at.speed().bytes(self.config.interval).max(1);
             for (class, alpha) in (0..).zip(self.config.alphas.iter()) {
                 let queued = at.class_queue_length(class);
                 let waits = queued > 0;
@@ -89,14 +94,13 @@ impl<H: Clone> Abm<H> {
                 }
                 let sent = sent.get(usize::from(class)).copied().unwrap_or(0);
                 let share = match self.drained.get(drained.len()) {
-                    Some(before) if before.waits && waits => (sent - before.sent) * LINK / most,
+                    Some(before) if before.waits && waits => {
+                        let parts = u128::from(sent - before.sent) * u128::from(LINK);
+                        (parts / u128::from(most)).min(LINK.into()) as u64
+                    }
                     _ => LINK,
                 };
-                drained.push(Drained {
-                    share: share.min(LINK),
-                    sent,
-                    waits,
-                });
+                drained.push(Drained { share, sent, waits });
             }
         }
         self.congested = congested.iter().map(|count| 1_024.max(*count)).collect();
@@ -127,10 +131,13 @@ impl<H: Clone> TrafficManager<H> for Abm<H> {
             queues.timer(self.config.interval, self.packets);
         }
         self.packets += 1;
-        let header = queues.header(&packet);
+        let (header, class) = (queues.header(&packet), packet.class());
+        let Some(own) = self.config.alphas.get(usize::from(class)) else {
+            panic!("a packet of class {class}, and alphas has none for it");
+        };
         let alpha = match header.is_some_and(|header| (self.config.is_unscheduled)(header)) {
             true => self.config.unscheduled_alpha,
-            false => self.config.alphas[usize::from(packet.class())],
+            false => *own,
         };
         let threshold = self.threshold((port, packet.class()), alpha, free_buffer(queues));
         queues.enqueue(port, packet, threshold)

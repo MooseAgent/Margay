@@ -5,6 +5,23 @@ use crate::model::Rate;
 use crate::model::program::telemetry::TelemetryHeader;
 use std::hash::Hash;
 
+/// of a flow, before its first packet
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Start {
+    pub now: Time,
+    /// bytes of a full packet: of its payload, and of all of it
+    pub mss: u32,
+    pub mtu: u32,
+}
+
+impl Start {
+    /// for a test of an algorithm
+    pub fn new(now: Time, mss: u32, mtu: u32) -> Start {
+        Start { now, mss, mtu }
+    }
+}
+
 /// what an ACK tells the sender
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -49,6 +66,8 @@ pub trait CongestionControl: Clone + Send {
     /// what a data packet collects on its way and its ACK brings back
     type Telemetry: Clone + Hash + Default + Send + TelemetryHeader;
 
+    /// before all others. an algorithm that holds another one passes it on
+    fn start(&mut self, start: &Start);
     /// what a data packet leaves with
     #[inline(always)]
     fn stamp(&mut self, _: Progress) -> Self::Telemetry {
@@ -70,6 +89,8 @@ pub struct FixedRate(pub Rate);
 
 impl CongestionControl for FixedRate {
     type Telemetry = ();
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, _: &Feedback<()>) {}
 

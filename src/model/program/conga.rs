@@ -6,6 +6,7 @@
 use super::flowlet::FlowletTable;
 use super::{Asic, Descriptor, Events, Hop, Program};
 use crate::kernel::{Duration, Time};
+use crate::model::checks::{check_range, check_wait};
 use crate::model::dre::{self, Decay};
 use crate::model::packet::SwitchId;
 use crate::model::port::Speed;
@@ -19,7 +20,7 @@ pub struct Config {
     pub period: Duration,
     /// alpha: that share, in parts per million
     pub share: u32,
-    /// Q: bits of a load on the wire
+    /// Q: bits of a load on the wire, 1 to 8
     pub bits: u32,
     /// a load of which nothing was heard for this long counts as 0
     pub aging_time: Duration,
@@ -115,7 +116,11 @@ pub struct Conga {
 }
 
 impl Conga {
+    #[track_caller]
     pub fn new(config: Config, flowlets: FlowletTable) -> Conga {
+        check_wait("period", config.period);
+        check_range("share", config.share, 1..=1_000_000);
+        check_range("bits", config.bits, 1..=8);
         Conga {
             config,
             flowlets,

@@ -11,13 +11,14 @@ use super::congestion::{
 };
 use super::filter::Highest;
 use crate::kernel::{Duration, Time};
+use crate::model::checks::check_const_wait;
 use crate::model::{Random, Rate};
 
 /// fractions are in thousandths
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Config {
-    /// of the pace over the bandwidth
-    pub margin: u32,
+    /// how far below the bandwidth the pace is
+    pub pacing_margin: u32,
     /// `LossThresh`: a probe that loses more of what was in flight went too high
     pub loss_threshold: u32,
     /// `Beta`: what a round with a loss leaves of the short-term bounds
@@ -26,8 +27,9 @@ pub struct Config {
     pub headroom: u32,
     /// `StartupFullLossCnt`: losses in one round that end Startup
     pub full_loss_count: u32,
-    /// time from one probe to the next: at least, and more by up to this at random
-    pub probe_wait: (Duration, Duration),
+    /// time from one probe to the next, which is drawn from this range
+    pub min_probe_wait: Duration,
+    pub max_probe_wait: Duration,
     /// the same in round trips, for a path that holds more segments than this. on a shorter
     /// path as many round trips as it holds segments, which is what Reno would need
     pub probe_rounds: u64,
@@ -128,11 +130,35 @@ pub struct Bbr3 {
 
 /// `thousandths` of `bytes`
 fn part(bytes: u64, thousandths: u32) -> u64 {
-    (u128::from(bytes) * u128::from(thousandths) / u128::from(UNIT)) as u64
+    let part = u128::from(bytes) * u128::from(thousandths) / u128::from(UNIT);
+    u64::try_from(part).unwrap_or(u64::MAX)
 }
 
 impl Bbr3 {
+    #[track_caller]
     pub const fn new(config: Config) -> Bbr3 {
+        assert!(
+            config.pacing_margin < UNIT,
+            "pacing_margin has to be less than 1,000"
+        );
+        assert!(
+            config.loss_threshold < UNIT,
+            "loss_threshold has to be less than 1,000"
+        );
+        assert!(config.beta <= UNIT, "beta has to be 1,000 at most");
+        assert!(config.headroom <= UNIT, "headroom has to be 1,000 at most");
+        let (least, most) = (config.min_probe_wait, config.max_probe_wait);
+        check_const_wait(least, "min_probe_wait has to be from 1 ps to 1 day");
+        check_const_wait(most, "max_probe_wait has to be from 1 ps to 1 day");
+        assert!(
+            least.as_ps() <= most.as_ps(),
+            "min_probe_wait has to be max_probe_wait at most"
+        );
+        check_const_wait(
+            config.min_rtt_window,
+            "min_rtt_window has to be from 1 ps to 1 day",
+        );
+        check_const_wait(config.probe_rtt, "probe_rtt has to be from 1 ps to 1 day");
         Bbr3 {
             config,
             flow: 0,
@@ -355,8 +381,8 @@ impl Bbr3 {
         let mut random = Random::new(self.config.seed, self.flow, self.draws);
         self.draws += 1;
         self.rounds_since_probe = random.below(2);
-        let (least, more) = self.config.probe_wait;
-        self.probe_wait = least + Duration::from_ps(random.below(more.as_ps() + 1));
+        let (least, most) = (self.config.min_probe_wait, self.config.max_probe_wait);
+        self.probe_wait = least + Duration::from_ps(random.below((most - least).as_ps() + 1));
         self.cycle_at = now;
         self.probe_stopping = true;
         self.start_round(delivered);
@@ -528,7 +554,7 @@ impl Bbr3 {
     }
 
     fn paced(&self, rate: Rate, gain: u32) -> Rate {
-        Rate(part(part(rate.0, gain), self.config.margin))
+        Rate(part(part(rate.0, gain), UNIT - self.config.pacing_margin))
     }
 
     fn update_pace(&mut self, delivery: &Delivery, cwnd: u64) {

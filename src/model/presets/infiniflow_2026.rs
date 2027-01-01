@@ -4,6 +4,7 @@ use super::{Source, hpcc_2019};
 use crate::kernel::Duration;
 use crate::model::buffer::{Buffer, Pfc, Xoff};
 use crate::model::cbfc::{Cbfc, CreditLimit};
+use crate::model::classes::Classes;
 use crate::model::port::{Queue, RoundRobin};
 use crate::model::program::infiniflow;
 use crate::model::roce;
@@ -30,8 +31,8 @@ pub fn queues(lanes: u8) -> Vec<Queue> {
 }
 
 /// lane 0 is for flow control
-const fn lossless(lanes: u8) -> u32 {
-    u32::MAX >> (32 - lanes) & !1
+const fn lossless(lanes: u8) -> Classes {
+    Classes::range(1..=lanes - 1)
 }
 
 /// `each`: bytes for a lane of a port. an update for every packet that leaves

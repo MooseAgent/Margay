@@ -9,10 +9,11 @@
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::kernel::{Duration, Time};
-use crate::model::directory::Source;
+use crate::model::checks::{check_class, check_control, check_order, check_range, check_wait};
+use crate::model::directory::{Directory, Source};
 use crate::model::host::{MessageHandler, Transport};
-use crate::model::packet::SwitchId;
-use crate::model::port::{Admission, Link};
+use crate::model::packet::{Address, SwitchId};
+use crate::model::port::{Admission, Link, check_link};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::ops::Range;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 /// `presets::linkguardian_2023` has those of the paper
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// N: how many times a packet that was lost is sent again
+    /// N: how many times a packet that was lost is sent again, up to 1,000. so are `dummies`
     pub copies: u32,
     /// the port that leads back into the switch, one for each class and buffer. its loss model
     /// does nothing
@@ -206,13 +207,29 @@ fn round(port: &Link, bytes: u32) -> Duration {
 
 impl LinkGuardian {
     /// `links`: the switch and the port that send over each link to protect
+    #[track_caller]
     pub fn new(config: Config, links: &[(SwitchId, u32)]) -> LinkGuardian {
+        check_range("copies", config.copies, 1..=1_000);
+        if let Err(why) = check_link(&config.loopback) {
+            panic!("loopback: {why}");
+        }
         if let Some(reordering) = config.reordering {
-            assert!(
-                reordering.resume_threshold <= reordering.pause_threshold,
-                "a link would go on before it is paused"
+            check_wait("reordering.timeout", reordering.timeout);
+            check_order(
+                ("reordering.resume_threshold", reordering.resume_threshold),
+                ("reordering.pause_threshold", reordering.pause_threshold),
             );
         }
+        check_range("dummies", config.dummies, ..=1_000);
+        check_range("header_size", config.header_size, ..=65_535);
+        check_control("control_size", config.control_size);
+        check_class("last_class", config.last_class);
+        assert!(
+            config.first_class < config.last_class.saturating_sub(1),
+            "first_class is {} and last_class {}, and what is protected has a class between them",
+            config.first_class,
+            config.last_class
+        );
         LinkGuardian {
             config,
             links: Arc::new(links.iter().copied().collect()),
@@ -454,6 +471,21 @@ impl<H: Clone> Program<H> for LinkGuardian {
     const EVENTS: Events = Events::NONE.ingress().dequeued();
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+
+    fn check(&self, directory: &Directory) -> Result<(), String> {
+        let is_there = |(switch, port): &&(SwitchId, u32)| {
+            let most = u32::from(u16::MAX);
+            let fits = switch.0 < most && *port < most;
+            fits && directory.has_port(Address::new(*switch, *port))
+        };
+        match self.links.iter().find(|link| !is_there(link)) {
+            Some((switch, port)) => Err(format!(
+                "protects the link at port {port} of switch {}, which is not there",
+                switch.0
+            )),
+            None => Ok(()),
+        }
+    }
 
     fn registers(&self, switch: SwitchId, port: u32) -> bool {
         self.links.contains(&(switch, port))

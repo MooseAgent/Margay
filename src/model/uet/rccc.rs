@@ -6,6 +6,7 @@
 
 use super::since;
 use crate::kernel::Duration;
+use crate::model::checks::{check_range, check_wait};
 use crate::model::directory::HostId;
 use crate::model::packet::Address;
 use std::collections::{BTreeMap, VecDeque};
@@ -16,8 +17,6 @@ const UNIT: u32 = 256;
 /// `presets::ue_1_1::rccc` gives the standard's defaults for a network
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Config {
-    /// nominal size of a full packet, in bytes
-    pub mtu: u32,
     /// MaxWnd, in bytes: what a sender starts with before any was given, the most it asks
     /// for ahead, and the most it is given while it asks for none
     pub max_wnd: u32,
@@ -38,9 +37,31 @@ pub struct Config {
     pub eqds: bool,
 }
 
+impl Config {
+    #[track_caller]
+    pub(super) fn check(&self) {
+        check_range("rccc.max_wnd", self.max_wnd, 1..);
+        let (size, interval) = (self.grant_size, self.grant_interval);
+        assert!(
+            size > 0 && size.is_multiple_of(UNIT),
+            "rccc.grant_size is {size}, and has to be a multiple of {UNIT}"
+        );
+        check_wait("rccc.grant_interval", interval);
+        assert!(
+            (interval.as_ps())
+                .checked_mul(u64::from(size / UNIT))
+                .is_some(),
+            "rccc.grant_interval is {interval} with a grant_size of {size}, and the time of a part \
+             of it has to fit in 64 bits"
+        );
+    }
+}
+
 /// Table 3-100: the credit of a PDC at its sender
 #[derive(Clone, Debug)]
 pub(super) struct Credit {
+    /// bytes of a full packet
+    mtu: u32,
     /// bytes left. below zero by less than the last packet
     left: i64,
     /// cumulative_credit
@@ -54,8 +75,9 @@ pub(super) struct Credit {
 }
 
 impl Credit {
-    pub fn new(config: &Config) -> Credit {
+    pub fn new(config: &Config, mtu: u32) -> Credit {
         Credit {
+            mtu,
             left: config.max_wnd.into(),
             given: 0,
             target: 0,
@@ -96,7 +118,7 @@ impl Credit {
             more -= self.unspent;
         }
         if self.speculating || more > 0 {
-            more = more.max(config.mtu.into());
+            more = more.max(self.mtu.into());
         }
         if config.splits_demand {
             more /= busy as i64;
@@ -108,7 +130,7 @@ impl Credit {
 
     /// what to ask for in a packet of its own: more than the receiver was told
     pub fn ask(&mut self, config: &Config, backlog: u64, busy: usize) -> Option<u32> {
-        self.unspent = (self.unspent - i64::from(config.mtu)).max(0);
+        self.unspent = (self.unspent - i64::from(self.mtu)).max(0);
         let told = self.target;
         let target = self.tell(config, backlog, busy);
         since(target, told)
@@ -183,14 +205,14 @@ impl Pacer {
         None
     }
 
-    /// a packet of `src` was trimmed, after `want`
-    pub fn trimmed(&mut self, src: HostId, config: &Config) {
+    /// a packet of `src` was trimmed, after `want`. `mtu`: bytes of a full one
+    pub fn trimmed(&mut self, src: HostId, mtu: u32, config: &Config) {
         if config.eqds {
             let account = self.accounts.get_mut(&src).expect("made by `want`");
             if account.repairs == 0 {
                 self.repairs.push_back(src);
             }
-            account.repairs += config.mtu.div_ceil(UNIT);
+            account.repairs += mtu.div_ceil(UNIT);
         }
     }
 
@@ -238,13 +260,12 @@ impl Pacer {
                 self.idle.push_back(to);
             }
         }
+        let pause = config.grant_interval.as_ps() * u64::from(more) / u64::from(full);
         Some(Grant {
             to,
             back: account.back,
             given: account.given,
-            pause: Duration::from_ps(
-                config.grant_interval.as_ps() * u64::from(more) / u64::from(full),
-            ),
+            pause: Duration::from_ps(pause.max(1)),
         })
     }
 }
@@ -254,8 +275,8 @@ mod tests {
     use super::*;
     use crate::model::SwitchId;
 
+    const MTU: u32 = 4_096;
     const CONFIG: Config = Config {
-        mtu: 4_096,
         max_wnd: 32_768,
         grant_size: 16_384,
         grant_interval: Duration::from_us(1),
@@ -324,7 +345,7 @@ mod tests {
             pacer.want(HostId(sender), 32, BACK, &EQDS);
         }
         for _ in 0..2 {
-            pacer.trimmed(HostId(2), &EQDS);
+            pacer.trimmed(HostId(2), MTU, &EQDS);
         }
         let to = std::iter::from_fn(|| pacer.grant(&EQDS)).take(5);
         let to: Vec<_> = to.map(|grant| (grant.to.0, grant.given)).collect();
@@ -352,7 +373,7 @@ mod tests {
     /// with EQDS the rest of the first window counts, and goes packet by packet
     #[test]
     fn the_first_window_counts() {
-        let mut credit = Credit::new(&EQDS);
+        let mut credit = Credit::new(&EQDS, MTU);
         let backlog = 1 << 20;
         credit.spend(4_096);
         assert_eq!(credit.tell(&EQDS, backlog, 1), 16);
@@ -368,7 +389,7 @@ mod tests {
     /// a sender spends its first window, and what is left of it goes with the first answer
     #[test]
     fn a_sender_asks_for_what_it_spends() {
-        let mut credit = Credit::new(&CONFIG);
+        let mut credit = Credit::new(&CONFIG, MTU);
         let backlog = 1 << 20;
         for sent in 1..=3 {
             credit.spend(4_096);
@@ -391,7 +412,7 @@ mod tests {
 
     #[test]
     fn counts_wrap() {
-        let mut credit = Credit::new(&CONFIG);
+        let mut credit = Credit::new(&CONFIG, MTU);
         credit.answered();
         credit.given = u32::MAX - 7;
         assert_eq!(credit.tell(&CONFIG, 1 << 20, 1), 120);

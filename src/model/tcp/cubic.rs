@@ -13,7 +13,7 @@ use crate::kernel::Time;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Config {
-    /// C, in thousandths of a segment per second cubed
+    /// C, in thousandths of a segment per second cubed. a million at most
     pub c: u32,
     /// beta_cubic, in thousandths
     pub beta: u32,
@@ -46,16 +46,26 @@ struct Epoch {
     rest: u128,
 }
 
-/// a stage this long has its window where the function has it at the end of them
-const LONGEST: u64 = 10_000_000_000;
+/// a stage this long has its window where the function has it at the end of them. their cube times
+/// `Config::c` and an MSS fits in 127 bits
+const LONGEST: u64 = 1_000_000_000;
 const FRACTION: u32 = 20;
 
-impl Cubic {
-    pub const fn new(config: Config) -> Cubic {
+impl Config {
+    #[track_caller]
+    const fn check(&self) {
         assert!(
-            config.c > 0 && config.beta < 1_000,
-            "C above 0, and beta below 1"
+            self.c > 0 && self.c <= 1_000_000,
+            "c has to be from 1 to 1,000,000"
         );
+        assert!(self.beta < 1_000, "beta has to be less than 1,000");
+    }
+}
+
+impl Cubic {
+    #[track_caller]
+    pub const fn new(config: Config) -> Cubic {
+        config.check();
         Cubic {
             config,
             w_max: 0,

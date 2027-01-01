@@ -9,7 +9,7 @@ use margay::model::paths::{EvSet, Spray, Spraying};
 use margay::model::presets::{csg_htsim_841d9e7, ue_1_1, uet_htsim_65ea315};
 use margay::model::program::telemetry::{PathMetadata, Telemetry};
 use margay::model::uet::{
-    self, Completion, CongestionControl, EarlyLoss, Feedback, NackCause, Nscc, nscc, rccc,
+    self, Completion, CongestionControl, EarlyLoss, Feedback, NackCause, Nscc, Start, nscc, rccc,
 };
 use margay::model::{
     Device, Flow, HostId, LeafSpine, Link, LossModel, Multipath, Network, Queue, Random, Record,
@@ -109,11 +109,11 @@ fn star(
 ) -> (Both<Device<Uet>>, Vec<NodeId>, Trace) {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
-    let receiver = network.host(switch, LINK, (down, &ROOMY), uet(setup, 0), ());
+    let receiver = (network.host(switch, LINK, (down, &ROOMY), uet(setup, 0), ())).unwrap();
     for sender in 1..=senders {
         let transport = uet(setup, sender);
         let host = (network.host(switch, [LINK, up], (&ROOMY, &ROOMY), transport, ())).unwrap();
-        let flow = Flow::new(receiver.unwrap(), sender, packets * MSS);
+        let flow = Flow::new(receiver, sender, packets * MSS);
         network.start(Time::ZERO, host, flow).unwrap();
     }
     run(network)
@@ -208,12 +208,14 @@ fn the_last_packet_is_as_long_as_what_is_left() {
     let mut network = Network::new(1);
     let switch = network.switch(Duration::ZERO);
     let setup = setup(true);
-    let receiver = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(setup, 0), ());
-    let sender = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(setup, 1), ());
+    let [receiver, sender] = [0, 1].map(|number| {
+        let host = network.host(switch, LINK, (&ROOMY, &ROOMY), uet(setup, number), ());
+        host.unwrap()
+    });
     for (id, size) in [(0, MSS + 100), (1, 1)] {
-        let flow = Flow::new(receiver.unwrap(), id, size);
+        let flow = Flow::new(receiver, id, size);
         let at = Time::ZERO + Duration::from_ms(u64::from(id));
-        network.start(at, sender.unwrap(), flow).unwrap();
+        network.start(at, sender, flow).unwrap();
     }
     let (run, hosts, trace) = run(network);
     let done = done(&trace);
@@ -539,7 +541,6 @@ fn a_path_that_fails_is_left_until_probes_cross_it() {
 fn half_rate() -> Setup {
     let config = uet::Config {
         rccc: Some(rccc::Config {
-            mtu: 4_096,
             max_wnd: 8 * 4_096,
             grant_size: 4 * 4_096,
             grant_interval: Duration::from_ps(8 * PACED),
@@ -965,6 +966,8 @@ impl CongestionControl for Told {
         Some(100 * PACKET)
     }
 
+    fn start(&mut self, _: &Start) {}
+
     fn on_ack(&mut self, feedback: &Feedback<PathMetadata>) {
         self.acks += 1;
         self.queue[0] = queue_length(feedback.telemetry);
@@ -1039,6 +1042,8 @@ impl CongestionControl for Window {
     fn window(&self) -> Option<u64> {
         self.0
     }
+
+    fn start(&mut self, _: &Start) {}
 
     fn on_ack(&mut self, _: &Feedback<()>) {}
 

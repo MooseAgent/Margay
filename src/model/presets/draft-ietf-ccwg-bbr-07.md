@@ -4,12 +4,12 @@
 
 | Preset | Value | Name in the draft |
 | --- | --- | --- |
-| `bbr3.margin` | 0.99 | `PacingMarginPercent`, 1% |
+| `bbr3.pacing_margin` | 1% | `PacingMarginPercent` |
 | `bbr3.loss_threshold` | 2% | `LossThresh` |
 | `bbr3.beta` | 0.7 | `Beta` |
 | `bbr3.headroom` | 0.15 | `Headroom` |
 | `bbr3.full_loss_count` | 6 | `StartupFullLossCnt` |
-| `bbr3.probe_wait` | 2 s, and up to 1 s more at random | `T_bbr` |
+| `bbr3.min_probe_wait`, `max_probe_wait` | 2 s and 3 s | `T_bbr`, 2 s and up to 1 s more at random |
 | `bbr3.probe_rounds` | 63 | the bound in `IsRenoCoexistenceProbeTime` |
 | `bbr3.min_rtt_window` | 10 s | `MinRTTFilterLen` |
 | `bbr3.probe_rtt` | 200 ms | `ProbeRTTDuration` |

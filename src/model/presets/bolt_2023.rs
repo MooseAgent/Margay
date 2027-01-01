@@ -33,8 +33,6 @@ pub fn bolt(speed: Speed, base_rtt: Duration, mtu: u32) -> roce::bolt::Config {
     roce::bolt::Config {
         line_rate,
         base_rtt,
-        mtu,
-        mss: mtu - HEADER_SIZE,
         initial_window: line_rate.bytes(base_rtt).div_ceil(mtu.into()) as u32,
     }
 }
@@ -44,7 +42,8 @@ pub const fn switch(mtu: u32) -> program::bolt::Config {
     program::bolt::Config {
         congestion_threshold: mtu as u64,
         mtu,
-        notification: (ACK_SIZE, 0),
+        notification_size: ACK_SIZE,
+        notification_class: 0,
         proactive_ramp_up: true,
         supply_matching: true,
     }

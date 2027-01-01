@@ -1,7 +1,6 @@
 //! the credits at both ends of a link, as one of them has them
 
 use super::{Cbfc, CreditCounts, CreditLimit, CreditUpdate, SET};
-use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Outbox, Time};
 use crate::model::Wire;
 use crate::model::packet::{Control, Frame};
@@ -457,7 +456,7 @@ impl LinkCredits {
         if !port.is_up(now) {
             return self.resynchronize(now, cbfc);
         }
-        let classes = ones(cbfc.classes.into()).map(|class| class as u8);
+        let classes = cbfc.classes.iter();
         for two in classes.collect::<Vec<_>>().chunks(2) {
             let two = [two[0], two[two.len() - 1]];
             let counts = CreditCounts::new(two, |class| self.vcs[usize::from(class)].consumed);

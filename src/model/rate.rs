@@ -36,7 +36,8 @@ impl Rate {
 
     /// bytes in `time`
     pub fn bytes(self, time: Duration) -> u64 {
-        (u128::from(self.0) * u128::from(time.as_ps()) / PER_BYTE) as u64
+        let bytes = u128::from(self.0) * u128::from(time.as_ps()) / PER_BYTE;
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
     pub(super) fn times(self, factor: f64) -> Rate {

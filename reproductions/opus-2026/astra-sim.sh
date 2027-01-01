@@ -26,7 +26,7 @@ backend=$tree/simulation/reconfig_backend out=$tree/out
 mkdir -p "$out"
 {
     cmake -S "$backend/build/astra_analytical" -B "$backend/build/astra_analytical/build" \
-        -DCMAKE_BUILD_TYPE=Release -DBUILDTARGET=all
+        -DCMAKE_BUILD_TYPE=Release -DBUILDTARGET=all -DCMAKE_CXX_FLAGS='-include cstdint'
     cmake --build "$backend/build/astra_analytical/build" --parallel "$(nproc)" \
         --target AstraSim_Analytical_Reconfigurable
 } >"$out/make.log" 2>&1 || { echo "the build failed: $out/make.log" >&2; exit 1; }

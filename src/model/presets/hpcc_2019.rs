@@ -107,7 +107,6 @@ pub const fn dctcp(line_rate: Rate, base_rtt: Duration) -> dctcp::Config {
     dctcp::Config {
         line_rate,
         min_rate: fork::MIN_RATE,
-        mss: fork::MSS,
         gain: 0.0625,
         additive_increase: Rate::mbps(615),
         window_rtt: Some(base_rtt),

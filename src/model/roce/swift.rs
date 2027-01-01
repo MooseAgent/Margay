@@ -4,19 +4,19 @@
 //! simplified: a host takes no time, so there is no window for the endpoint delay. a series of
 //! timeouts does not reset the window
 
-use super::congestion::{CongestionControl, Feedback};
+use super::congestion::{CongestionControl, Feedback, Start};
 use crate::kernel::{Duration, Time};
 use crate::model::Rate;
-use crate::model::checks::{NOT_NEGATIVE, POSITIVE, SHARE, check_range, check_rates};
+use crate::model::checks::{
+    NOT_NEGATIVE, SHARE, check_less, check_order, check_positive, check_range, check_rate,
+    check_span,
+};
 use crate::model::program::telemetry::{HopMetadata, TelemetryHeader};
 
 /// windows are in packets. the paper gives no values
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub line_rate: Rate,
-    /// payload of a full packet, and all of its bytes
-    pub mss: u32,
-    pub mtu: u32,
     pub initial_window: f64,
     /// ai: packets an RTT
     pub additive_increase: f64,
@@ -65,6 +65,8 @@ impl TelemetryHeader for Hops {
 #[derive(Clone, Debug)]
 pub struct Swift {
     config: Config,
+    mss: u32,
+    mtu: u32,
     cwnd: f64,
     /// smoothed (RFC 6298). none before the first ACK
     srtt: Option<Duration>,
@@ -73,26 +75,29 @@ pub struct Swift {
 }
 
 impl Swift {
+    #[track_caller]
     pub fn new(config: Config) -> Swift {
-        check_rates(Rate(0), config.line_rate);
-        assert!(
-            config.mss > 0 && config.mtu > 0,
-            "a full packet has payload"
-        );
-        check_range("initial_window", config.initial_window, POSITIVE);
+        check_rate("line_rate", config.line_rate);
+        check_positive("initial_window", config.initial_window);
         check_range("additive_increase", config.additive_increase, NOT_NEGATIVE);
         check_range("decrease_factor", config.decrease_factor, NOT_NEGATIVE);
         check_range("max_decrease", config.max_decrease, SHARE);
-        let scaling = config.flow_scaling.map(|it| (it.min_cwnd, it.max_cwnd));
-        for (min, max) in [(config.min_cwnd, config.max_cwnd)]
-            .into_iter()
-            .chain(scaling)
-        {
-            check_range("min_cwnd", min, POSITIVE);
-            check_range("max_cwnd", max, min..=f64::MAX);
+        check_positive("min_cwnd", config.min_cwnd);
+        check_positive("max_cwnd", config.max_cwnd);
+        check_order(("min_cwnd", config.min_cwnd), ("max_cwnd", config.max_cwnd));
+        check_span("base_target", config.base_target);
+        check_span("hop_target", config.hop_target);
+        if let Some(scaling) = config.flow_scaling {
+            let (min, max) = ("flow_scaling.min_cwnd", "flow_scaling.max_cwnd");
+            check_span("flow_scaling.range", scaling.range);
+            check_positive(min, scaling.min_cwnd);
+            check_positive(max, scaling.max_cwnd);
+            check_less((min, scaling.min_cwnd), (max, scaling.max_cwnd));
         }
         Swift {
             config,
+            mss: 1,
+            mtu: 1,
             cwnd: config.initial_window,
             srtt: None,
             last_decrease: None,
@@ -133,6 +138,10 @@ impl Swift {
 impl CongestionControl for Swift {
     type Telemetry = Hops;
 
+    fn start(&mut self, start: &Start) {
+        (self.mss, self.mtu) = (start.mss, start.mtu);
+    }
+
     fn on_ack(&mut self, ack: &Feedback<Hops>) {
         let acked = ack.acknowledged.saturating_sub(self.acknowledged);
         self.acknowledged = ack.acknowledged;
@@ -143,7 +152,6 @@ impl CongestionControl for Swift {
         self.srtt = Some(srtt);
         let (delay, target) = (ack.rtt.as_ps() as f64, self.target(ack.telemetry.0));
         let Config {
-            mss,
             additive_increase,
             decrease_factor,
             max_decrease,
@@ -151,7 +159,7 @@ impl CongestionControl for Swift {
             ..
         } = self.config;
         if delay < target {
-            let step = additive_increase * acked as f64 / f64::from(mss);
+            let step = additive_increase * acked as f64 / f64::from(self.mss);
             self.cwnd = (self.cwnd + step / self.cwnd.max(1.0)).min(max_cwnd);
         } else if can_decrease {
             let cut = (decrease_factor * (delay - target) / delay).min(max_decrease);
@@ -169,13 +177,13 @@ impl CongestionControl for Swift {
         match self.srtt {
             Some(srtt) if self.cwnd < 1.0 => {
                 let gap = srtt.as_ps() as f64 / self.cwnd;
-                Rate::per(self.config.mtu.into(), Duration::from_ps(gap as u64))
+                Rate::per(self.mtu.into(), Duration::from_ps(gap as u64))
             }
             _ => self.config.line_rate,
         }
     }
 
     fn window(&self) -> Option<u64> {
-        Some(self.cwnd.max(1.0) as u64 * u64::from(self.config.mss))
+        Some((self.cwnd.max(1.0) as u64).saturating_mul(self.mss.into()))
     }
 }

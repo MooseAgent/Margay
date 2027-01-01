@@ -30,7 +30,10 @@ pub use reno::{Increase, Reno};
 pub use vegas::Vegas;
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{
+    check_class, check_control, check_order, check_range, check_sizes, check_span,
+    check_thresholds, check_wait,
+};
 use super::directory::{HostId, Source};
 use super::host::{Flow, MessageHandler, Nic, Transport, resolve};
 use super::packet::{Address, Ecn, Packet};
@@ -194,10 +197,10 @@ pub enum EcnMode {
 pub struct Dctcp {
     /// gain g of the estimate alpha is 2 to the power of minus this
     pub shift_g: u32,
-    /// in parts of 1,024. at 1,024 the first reduction halves cwnd, at 0 it changes nothing
+    /// in parts of 1,024: at 1,024 the first reduction halves cwnd, at 0 it changes nothing
     pub initial_alpha: u32,
     pub reduction: Reduction,
-    /// in segments, 1 at least
+    /// in segments
     pub min_cwnd: u32,
     /// cwnd shrinks by whole segments, rounded down: a cwnd of 10 stays at an alpha of 0.1, where
     /// it is 9.5 without this
@@ -482,6 +485,63 @@ impl Config {
         }
     }
 
+    #[track_caller]
+    fn check(&self) {
+        check_sizes(self.mss, self.header_size);
+        check_control("header_size", self.header_size);
+        check_range("initial_window", self.initial_window, 1..);
+        if let Some(handshake) = self.handshake {
+            check_wait("handshake.timeout", handshake.timeout);
+            check_range("handshake.max_syns", handshake.max_syns, 1..);
+        }
+        if let Some(rtt) = self.handshake_rtt {
+            check_wait("handshake_rtt", rtt);
+        }
+        if let Some(segments) = self.receive_window {
+            check_range("receive_window", segments, 1..);
+        }
+        check_wait("min_rto", self.min_rto);
+        check_wait("max_rto", self.max_rto);
+        check_order(("min_rto", self.min_rto), ("max_rto", self.max_rto));
+        check_span("timer_margin", self.timer_margin);
+        if let EcnMode::Dctcp(dctcp) = self.ecn {
+            check_range("ecn.shift_g", dctcp.shift_g, ..=sender::ONE.ilog2());
+            check_range("ecn.initial_alpha", dctcp.initial_alpha, ..=1_024);
+            check_range("ecn.min_cwnd", dctcp.min_cwnd, 1..);
+        }
+        if let Some(rtos) = self.probe_mode_after {
+            check_range("probe_mode_after", rtos, 1..);
+            assert!(
+                self.recovery == Recovery::Timeout,
+                "probe_mode_after needs Recovery::Timeout, and recovery is {:?}",
+                self.recovery
+            );
+        }
+        if let Some(pacing) = self.pacing {
+            check_range("pacing.slow_start", pacing.slow_start, 1..);
+            check_range("pacing.avoidance", pacing.avoidance, 1..);
+        }
+        if let Some(delay) = self.delayed_ack {
+            check_wait("delayed_ack", delay);
+        }
+        if let Some(segments) = self.max_burst {
+            check_range("max_burst", segments, 1..);
+        }
+        check_range("tdns", self.tdns, 1..);
+        assert!(
+            self.tdns == 1 || self.recovery == Recovery::Rack,
+            "tdns is {}, and more than 1 need Recovery::Rack",
+            self.tdns
+        );
+        check_class("class", self.class);
+        check_class("ack_class", self.ack_class);
+        check_thresholds("demotion_thresholds", self.demotion_thresholds, self.class);
+        assert!(
+            self.rank != Rank::Srpt || self.recovery != Recovery::NewReno,
+            "rank is Srpt, which goes by SACK, and recovery is NewReno"
+        );
+    }
+
     /// what `receive_window` is in bytes
     fn room(&self) -> u64 {
         let segments = self.receive_window.map_or(u64::MAX, u64::from);
@@ -491,6 +551,7 @@ impl Config {
 
 impl<C: CongestionControl> Tcp<C> {
     /// every flow it sends starts with a copy of `congestion`, and keeps its path
+    #[track_caller]
     pub fn new(config: Config, congestion: C) -> Tcp<C> {
         Tcp::with_paths(config, congestion, ())
     }
@@ -498,34 +559,9 @@ impl<C: CongestionControl> Tcp<C> {
 
 impl<C: CongestionControl, P: PathSelection> Tcp<C, P> {
     /// `paths` picks the path of each segment
+    #[track_caller]
     pub fn with_paths(config: Config, congestion: C, paths: P) -> Tcp<C, P> {
-        check_sizes(config.mss, config.header_size);
-        check_control(config.header_size);
-        assert!(config.initial_window > 0, "a flow must send at once");
-        assert!(
-            config.tdns == 1 || config.tdns > 1 && config.recovery == Recovery::Rack,
-            "a flow has one TDN, or with Recovery::Rack more"
-        );
-        assert!(
-            config.rank != Rank::Srpt || config.recovery != Recovery::NewReno,
-            "SACK tells how much of a flow is left"
-        );
-        assert!(
-            config
-                .probe_mode_after
-                .is_none_or(|rtos| rtos > 0 && config.recovery == Recovery::Timeout),
-            "probe mode begins with an RTO, and needs Recovery::Timeout"
-        );
-        assert!(
-            config
-                .handshake
-                .is_none_or(|handshake| handshake.max_syns > 0),
-            "a handshake begins with a SYN"
-        );
-        assert!(
-            config.demotion_thresholds.is_sorted(),
-            "a flow goes from class to class"
-        );
+        config.check();
         Tcp {
             config,
             tdn: Tdn(0),
@@ -906,6 +942,9 @@ impl<C: CongestionControl, P: PathSelection> Transport for Tcp<C, P> {
 
     fn start<N: Nic<Tcp<C, P>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
+        if let Some(class) = flow.class {
+            check_thresholds("demotion_thresholds", config.demotion_thresholds, class);
+        }
         let dst = resolve(nic, 0, flow.dst);
         let congestion = self.congestion.clone();
         let paths = &mut self.paths;

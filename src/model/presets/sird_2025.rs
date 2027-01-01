@@ -60,8 +60,10 @@ pub const SIRD: Config = Config {
     unscheduled_threshold: BDP,
     sender_threshold: 33 * 1_458,
     gain: 0.08,
-    min_limits: [BDP / 10, BDP * 3 / 100],
+    min_sender_limit: BDP / 10,
+    min_network_limit: BDP * 3 / 100,
     every_packet: true,
-    classes: [0, 1],
+    unscheduled_class: 0,
+    scheduled_class: 1,
     resend_timeout: Some(Duration::from_ms(2)),
 };

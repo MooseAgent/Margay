@@ -24,7 +24,8 @@ const CONFIG: Config = Config {
     max_credit: 80 * 1_060,
     unscheduled_threshold: 53 * 1_060,
     sender_threshold: 26 * 1_060,
-    min_limits: [5 * 1_060, 2 * 1_060],
+    min_sender_limit: 5 * 1_060,
+    min_network_limit: 2 * 1_060,
     resend_timeout: None,
     ..SIRD
 };
@@ -194,11 +195,4 @@ fn what_is_lost_is_asked_for_again() {
     assert_eq!(fcts.len(), 6);
     assert!(fcts[..5].iter().max() > Some(&alone(2_600)), "{fcts:?}");
     assert_eq!(fcts[5], alone(2_000));
-}
-
-#[test]
-#[should_panic(expected = "gain is NaN, and has to be from 0e0 to 1e0")]
-fn the_gain_is_a_share() {
-    let gain = f64::NAN;
-    Sird::new(Config { gain, ..CONFIG });
 }

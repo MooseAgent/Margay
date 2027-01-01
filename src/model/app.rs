@@ -1,5 +1,6 @@
 //! what runs above the transport at a host: it starts flows and hears of their end
 
+use super::checks::{check_range, check_span};
 use super::directory::{Destination, HostId, OcsId, Source};
 use super::host::Flow;
 use super::packet::Connections;
@@ -106,7 +107,7 @@ pub struct RingAllReduce {
     step: u32,
     acknowledged: PsnSet,
     arrived: PsnSet,
-    began: Option<Time>,
+    start: Option<Time>,
     computing: bool,
 }
 
@@ -121,12 +122,16 @@ pub struct Completion {
 
 impl RingAllReduce {
     /// `compute`: from the end of a step to the start of the next, to reduce a chunk
+    #[track_caller]
     pub fn new(
         [prev, next]: [HostId; 2],
         chunk: u64,
         steps: u32,
         compute: Duration,
     ) -> RingAllReduce {
+        check_range("chunk", chunk, 1..);
+        check_range("steps", steps, 1..);
+        check_span("compute", compute);
         RingAllReduce {
             prev,
             next,
@@ -137,7 +142,7 @@ impl RingAllReduce {
             step: 0,
             acknowledged: PsnSet::default(),
             arrived: PsnSet::default(),
-            began: None,
+            start: None,
             computing: false,
         }
     }
@@ -146,8 +151,9 @@ impl RingAllReduce {
     /// `next`: `Application::sent` has not come for them, or for one before them. a program that
     /// waits for its own send in every step has room for 1. NCCL has room for 2: a chunk of an
     /// all-reduce takes 4 of its 8 buffers (`NCCL_STEPS`)
+    #[track_caller]
     pub fn window(mut self, chunks: u32) -> RingAllReduce {
-        assert!(chunks > 0, "a window of no chunk");
+        check_range("chunks", chunks, 1..);
         self.window = chunks;
         self
     }
@@ -169,13 +175,13 @@ impl RingAllReduce {
 
     /// ends all steps that can end now
     fn advance<M, H: Host<RingAllReduce, M>>(&mut self, host: &mut H) {
-        let Some(began) = self.began else {
+        let Some(start) = self.start else {
             return;
         };
         while !self.computing && self.step < self.steps && self.can_end() {
             self.step += 1;
             if self.step == self.steps {
-                let (steps, cct) = (self.steps, host.now() - began);
+                let (steps, cct) = (self.steps, host.now() - start);
                 host.record(|| Completion { steps, cct });
             } else if self.compute > Duration::ZERO {
                 self.computing = true;
@@ -195,8 +201,8 @@ impl<M> Application<M> for RingAllReduce {
     const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
-        if self.began.is_none() && self.steps > 0 {
-            self.began = Some(host.now());
+        if self.start.is_none() && self.steps > 0 {
+            self.start = Some(host.now());
             self.send(host);
             self.advance(host);
         }

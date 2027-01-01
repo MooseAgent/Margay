@@ -8,7 +8,7 @@ use margay::kernel::{Duration, Time};
 use margay::model::program::bolt as switch;
 use margay::model::roce::Config;
 use margay::model::roce::bolt::{self, Bolt, Header};
-use margay::model::roce::{CongestionControl, Feedback, Progress};
+use margay::model::roce::{CongestionControl, Feedback, Progress, Start};
 use margay::model::{Device, Flow, HostId, Link, Network, Queue, Rate, Roce, Speed};
 
 /// no preamble and no gap
@@ -19,7 +19,8 @@ const MSS: u32 = 1_445;
 const SWITCH: switch::Config = switch::Config {
     congestion_threshold: 1_500,
     mtu: 1_500,
-    notification: (64, 0),
+    notification_size: 64,
+    notification_class: 0,
     proactive_ramp_up: true,
     supply_matching: true,
 };
@@ -51,6 +52,8 @@ struct Probe {
 
 impl CongestionControl for Probe {
     type Telemetry = Header;
+
+    fn start(&mut self, _: &Start) {}
 
     fn stamp(&mut self, progress: Progress) -> Header {
         (self.flags)(progress.offset / u64::from(MSS))
@@ -208,11 +211,10 @@ fn a_flow_drains_its_share_of_the_queue() {
     let mut bolt = Bolt::new(bolt::Config {
         line_rate: Rate::gbps(100),
         base_rtt,
-        mtu: 1_500,
-        mss: 1_250,
         // 50 Gb/s of payload
         initial_window: 40,
     });
+    bolt.start(&Start::new(Time::ZERO, 1_250, 1_500));
     let packets = |bolt: &Bolt| bolt.window().unwrap() / 1_250;
     let speed = Speed::gbps(100);
     let mut left = Time::ZERO + Duration::from_us(100);
@@ -252,10 +254,9 @@ fn a_flow_says_where_it_is() {
     let mut bolt = Bolt::new(bolt::Config {
         line_rate: Rate::gbps(100),
         base_rtt: Duration::from_us(5),
-        mtu: 1_500,
-        mss: 1_000,
         initial_window: 3,
     });
+    bolt.start(&Start::new(Time::ZERO, 1_000, 1_500));
     let mut flags = |packet: u64, size| {
         let offset = packet * 1_000;
         let Header { first, last, .. } = bolt.stamp(Progress { offset, size });

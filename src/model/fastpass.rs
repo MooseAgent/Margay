@@ -8,7 +8,7 @@
 //! packets. a request or an allocation that is lost is not sent again
 
 use super::app::ReceivedFlow;
-use super::checks::{check_control, check_sizes};
+use super::checks::{check_class, check_control, check_range, check_sizes, check_wait};
 use super::directory::HostId;
 use super::host::{Flow, Nic, Transport, resolve};
 use super::packet::{Address, Packet};
@@ -101,7 +101,7 @@ struct Sending {
     flow: Flow,
     dst: Address,
     packets: u32,
-    began: Time,
+    start: Time,
     acked: PsnSet,
     /// packets with an ACK
     count: u32,
@@ -167,6 +167,7 @@ impl Arbiter {
 
 impl Fastpass {
     /// at a host that sends and receives
+    #[track_caller]
     pub fn endpoint(config: Config, arbiter: HostId) -> Fastpass {
         let role = Role::Endpoint {
             arbiter,
@@ -177,15 +178,18 @@ impl Fastpass {
     }
 
     /// at the host that is the arbiter, which has no flows of its own
+    #[track_caller]
     pub fn arbiter(config: Config) -> Fastpass {
         Fastpass::new(config, Role::Arbiter(Arbiter::default()))
     }
 
+    #[track_caller]
     fn new(config: Config, role: Role) -> Fastpass {
         check_sizes(config.mss, config.header_size);
-        check_control(config.header_size);
-        let batch = config.batch as usize;
-        assert!((1..=TIMESLOTS).contains(&batch), "a batch of {batch}");
+        check_control("header_size", config.header_size);
+        check_wait("timeslot", config.timeslot);
+        check_range("batch", config.batch, 1..=TIMESLOTS as u32);
+        check_class("class", config.class);
         Fastpass {
             config,
             role,
@@ -290,7 +294,7 @@ impl Transport for Fastpass {
             flow,
             dst: resolve(nic, 0, flow.dst),
             packets,
-            began: nic.now(),
+            start: nic.now(),
             acked: PsnSet::default(),
             count: 0,
             left: packets,
@@ -374,7 +378,7 @@ impl Transport for Fastpass {
                     flow,
                     dst: state.flow.dst,
                     size: state.flow.size,
-                    fct: nic.now() - state.began,
+                    fct: nic.now() - state.start,
                 };
                 nic.record(|| done);
                 nic.sent(state.flow);

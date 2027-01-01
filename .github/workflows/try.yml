@@ -1,0 +1,31 @@
+# experiments, on this branch alone. runners of one kind differ, so each has several copies
+name: try
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  try:
+    name: ${{ matrix.machine }} ${{ matrix.copy }}
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        copy: [1, 2, 3, 4]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # the first version may be one of main
+      - run: git fetch -q origin main
+      - run: try/seeds.sh ${{ matrix.machine }} ${{ matrix.copy }}

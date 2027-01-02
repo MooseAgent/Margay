@@ -1380,9 +1380,9 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             return self.reply(back, request.entropy, Header::Nack(nack), nic);
         }
         let complete = !duplicate && receiver.accept(psn, packet.bytes, request, &self.config);
-        let gaps = receiver.arrived.has_gaps();
-        let owed = receiver.owed && !gaps;
-        receiver.owed = (receiver.owed || request.ack_request) && gaps;
+        let waited = receiver.owed;
+        receiver.owed = (waited || request.ack_request) && receiver.arrived.has_gaps();
+        let owed = waited && !receiver.owed;
         let due = receiver.ack_gen_count >= self.config.ack_gen_trigger;
         if first || duplicate || trigger.marked || request.ack_request || owed || due {
             receiver.ack_gen_count = 0;

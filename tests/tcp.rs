@@ -1497,27 +1497,20 @@ fn used(flows: u32, buffer: u64) -> f64 {
     network
         .link(near, far, Link::new(SPEED, short), &queue)
         .unwrap();
-    let receiver = network.host(
-        far,
-        link(fast, short),
-        (&ROOMY, &ROOMY),
-        Tcp::new(config, Algorithm::RENO),
-        (),
-    );
+    let mut host = |switch, delay| {
+        let (queues, transport) = ((&ROOMY[..], &ROOMY[..]), Tcp::new(config, Algorithm::RENO));
+        (network.host(switch, link(fast, delay), queues, transport, ())).unwrap()
+    };
+    let (receiver, mut starts) = (host(far, short), Vec::new());
     let mut random = Random::new(1, u32::MAX, 0);
     for id in 0..flows {
         let trip = Duration::from_ms(80) + Duration::from_us(random.below(40_001));
         let cable = Duration::from_ps(trip.as_ps() / 2) - short - short;
-        let sender = network.host(
-            near,
-            link(fast, cable),
-            (&ROOMY, &ROOMY),
-            Tcp::new(config, Algorithm::RENO),
-            (),
-        );
-        let flow = Flow::new(receiver.unwrap(), id, 1 << 50);
         let start = Time::ZERO + Duration::from_us(random.below(20_000_000));
-        network.start(start, sender.unwrap(), flow).unwrap();
+        starts.push((start, host(near, cable), Flow::new(receiver, id, 1 << 50)));
+    }
+    for (start, sender, flow) in starts {
+        network.start(start, sender, flow).unwrap();
     }
     let (inputs, nodes) = network.build().unwrap();
     let mut run = Sequential::new(inputs);

@@ -1429,7 +1429,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             let why = "tells flows apart by entropy values, which source routing uses up";
             return Err(NetworkError::Program(why.into()));
         }
-        let all = Some(&self.program).filter(|_| self.programs.len() < self.switches.len());
+        let all = (self.programs.len() < self.switches.len()).then_some(&self.program);
         for program in all.into_iter().chain(self.programs.values()) {
             program.check(&directory).map_err(NetworkError::Program)?;
         }

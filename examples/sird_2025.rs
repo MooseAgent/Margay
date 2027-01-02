@@ -14,8 +14,8 @@
 //! that of propagation and of the payload on the link of a host. then the goodput of a host, and
 //! what the leaves hold.
 //! `write` puts the messages into FILE as that simulator reads them, a line for each host, and
-//! `flows` takes them from such a file. `each=1` prints a line `from to bytes start ns` for each
-//! that arrives
+//! `flows` takes them from such a file, where those of 500 kB are of an incast. `each=1` prints a
+//! line `from to bytes start ns` for each that arrives
 
 mod options;
 
@@ -241,7 +241,8 @@ fn read(text: &str) -> Result<Messages, Fail> {
                 return Err(word.into());
             };
             at = at + Duration::from_ps((gap.parse::<f64>()? * 1e12).round() as u64);
-            of_host.push_back((at, HostId(to.parse()?), size.parse()?, false));
+            let size = size.parse()?;
+            of_host.push_back((at, HostId(to.parse()?), size, size == INCAST.0));
         }
     }
     Ok(messages)
@@ -286,7 +287,7 @@ fn run<T: Transport>(
     let (mut bytes, mut held) = (0, Vec::new());
     let (mut trace, mut now) = (Vec::new(), Time::ZERO);
     while now < window.end {
-        now = now + STEP;
+        now = (now + STEP).min(window.end);
         run.run(now, &mut trace)?;
         for (time, NodeId(node), record) in trace.drain(..) {
             let Record::App(arrived) = record else {
@@ -353,8 +354,11 @@ fn main() -> Result<(), Fail> {
         (WORKLOADS.iter().find(|(known, ..)| *known == letter)).ok_or("workload=a, b or c")?;
     let us = options.number("us", 10_000)?;
     let warm = options.number("warm", us / 2)?;
-    if warm >= us {
-        return Err(format!("warm={warm}: less than us={us}").into());
+    // a tag has the start of a message in 32 bits
+    if warm >= us || us > 4_000_000 {
+        return Err(
+            format!("warm={warm} us={us}: warm is less than us, and us 4 s at most").into(),
+        );
     }
     let window = Window {
         warm: Time::ZERO + Duration::from_us(warm),

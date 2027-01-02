@@ -106,6 +106,7 @@ impl PsnSet {
     /// over the words that are full
     #[inline(never)]
     fn advance(&mut self) {
+        let before = self.base / 64;
         while self.word(self.base / 64) == u64::MAX {
             let ring = match self.far.is_empty() {
                 true => &mut self.near[..],
@@ -113,6 +114,14 @@ impl PsnSet {
             };
             ring[(self.base / 64) as usize & (ring.len() - 1)] = 0;
             self.base += 64;
+        }
+        // once around a larger ring, 2 words may be enough again
+        let (first, words) = (self.base / 64, self.far.len() as u64);
+        if words > 0 && first / words > before / words && self.last_word() <= first + 1 {
+            for at in first..first + 2 {
+                self.near[(at % 2) as usize] = self.word(at);
+            }
+            self.far = Box::default();
         }
     }
 
@@ -182,6 +191,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// one packet far ahead, and then all in order
+    #[test]
+    fn a_gap_that_has_closed_takes_no_room() {
+        let mut set = PsnSet::default();
+        assert!(set.insert(5_000u64));
+        assert!((0..5_000u64).all(|psn| set.insert(psn)));
+        assert!((5_001..14_000u64).all(|psn| set.insert(psn) && set.next() == psn + 1));
+        assert!(set.far.is_empty());
+        assert_eq!((set.len(), set.end()), (14_000, 14_000));
     }
 
     #[test]

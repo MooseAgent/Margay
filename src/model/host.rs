@@ -90,12 +90,14 @@ pub trait Transport: Sized + Send {
     const USES_FLOW_CLASS: bool = false;
     /// a flow leaves at the port that `Flow::port` names. without it a flow that names one panics
     const USES_FLOW_PORT: bool = false;
-    /// it sends and receives at every port of its host. without it it knows port 0 alone, and
-    /// `PerPort` gives each port one
-    const USES_ALL_PORTS: bool = false;
     /// `false`: there is no `init`, and a host has an event less
     const HANDLES_INIT: bool = true;
 
+    /// most ports of a host that it can use. with 1 it knows port 0 alone, and `PerPort` gives each
+    /// port a transport
+    fn max_ports(&self) -> u32 {
+        1
+    }
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache
     fn share(&mut self, _other: &Self) {}

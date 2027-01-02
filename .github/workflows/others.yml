@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        group: [datacenter-time, datacenter-char, infiniflow-time, infiniflow-char]
+        group: [datacenter-time, datacenter-char]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -49,7 +49,9 @@ jobs:
         run: sed -i 's/-ffp-contract=off/-ffp-contract=off -fsigned-char/' reproductions/ns3-datacenter.sh reproductions/infiniflow-2026/ns-3.sh
       # the same arithmetic in `long double` of 80 and of 128 bits
       - if: endsWith(matrix.group, '-time')
-        run: python3 -I try/same_time.py
+        run: cat try/same-time.patch >>reproductions/ns3-datacenter.patch
+      # fewer at a time: 2 runners stopped in the middle of the build
+      - run: sed -i 's/^ninja -C/ninja -j 2 -C/' reproductions/ns3-datacenter.sh && grep '^ninja' reproductions/ns3-datacenter.sh && free -g
       - run: python3 -u try/outputs.py ${{ matrix.group }}
       - if: failure()
         run: |

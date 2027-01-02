@@ -171,8 +171,11 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     const NEEDS_SYMMETRIC_ROUTES: bool = A::NEEDS_SYMMETRIC_ROUTES || B::NEEDS_SYMMETRIC_ROUTES;
     const USES_FLOW_CLASS: bool = A::USES_FLOW_CLASS || B::USES_FLOW_CLASS;
     const USES_FLOW_PORT: bool = A::USES_FLOW_PORT || B::USES_FLOW_PORT;
-    const USES_ALL_PORTS: bool = A::USES_ALL_PORTS && B::USES_ALL_PORTS;
     const HANDLES_INIT: bool = A::HANDLES_INIT || B::HANDLES_INIT;
+
+    fn max_ports(&self) -> u32 {
+        (self.first.transport.max_ports()).min(self.second.transport.max_ports())
+    }
 
     fn share(&mut self, other: &Self) {
         self.first.transport.share(&other.first.transport);

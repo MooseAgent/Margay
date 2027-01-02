@@ -83,8 +83,11 @@ impl<T: Transport> Transport for PerPort<T> {
     const NEEDS_SYMMETRIC_ROUTES: bool = T::NEEDS_SYMMETRIC_ROUTES;
     const USES_FLOW_CLASS: bool = T::USES_FLOW_CLASS;
     const USES_FLOW_PORT: bool = true;
-    const USES_ALL_PORTS: bool = true;
     const HANDLES_INIT: bool = T::HANDLES_INIT;
+
+    fn max_ports(&self) -> u32 {
+        self.transports.len() as u32
+    }
 
     fn share(&mut self, other: &Self) {
         for (own, other) in self.transports.iter_mut().zip(&other.transports) {

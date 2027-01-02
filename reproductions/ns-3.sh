@@ -27,8 +27,7 @@ shift
 
 if [ ! -e "$ns3/cmake-cache/build.ninja" ]; then
     cmake -S "$ns3" -B "$ns3/cmake-cache" -G Ninja -DCMAKE_BUILD_TYPE=release \
-        -DCMAKE_CXX_FLAGS=-ffp-contract=off -DNS3_NATIVE_OPTIMIZATIONS=ON \
-        -DNS3_ENABLED_MODULES="$modules" >"$ns3/configure.log" 2>&1 ||
+        -DNS3_NATIVE_OPTIMIZATIONS=ON -DNS3_ENABLED_MODULES="$modules" >"$ns3/configure.log" 2>&1 ||
         { echo "cmake failed: $ns3/configure.log" >&2; exit 1; }
 fi
 ninja -C "$ns3/cmake-cache" >"$ns3/build.log" 2>&1 || { echo "ninja failed: $ns3/build.log" >&2; exit 1; }
@@ -47,8 +46,7 @@ if [ ! "$work/program" -nt "$file" ]; then
     *) source=$file ;;
     esac
     # shellcheck disable=SC2046 # one word a library
-    g++ -O3 -DNDEBUG -std=c++23 -march=native -ffp-contract=off -I "$ns3/build/include" \
-        "$source" -o "$work/program" \
+    g++ -O3 -DNDEBUG -std=c++23 -march=native -I "$ns3/build/include" "$source" -o "$work/program" \
         -L "$ns3/build/lib" -Wl,-rpath,"$ns3/build/lib" \
         $(ls "$ns3/build/lib" | sed -n 's/^lib\(ns3.*\)\.so$/-l\1/p')
 fi

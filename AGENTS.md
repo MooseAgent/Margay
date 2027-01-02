@@ -32,6 +32,7 @@ So every value says where it is from, every model has a comparison, every gap a 
 - Difference: trace to cause, or list as not traced. Never tune until numbers match.
 - Conclusion hinges on an assumption: find it, vary it until conclusion breaks, page says where.
 - Test against arithmetic, or against second model written another way. Checksum in a test pins repeatability, says nothing about right.
+- Transport that sends again ends every flow, once: `tests/liveness.rs` loses, cuts, reorders and copies its packets and sets clocks wrong.
 - Model changed = `reproductions/check.sh` names the cases that moved, and runs them with overflow checks and debug assertions. Run what their pages report again, change pages and `expected.txt` in same commit.
 - Script fails loudly: non-zero exit, no number from a failed run.
 - New mechanism = what does it leave out? Said in `docs/limits.md`, on page of protocol, and where code simplifies as `simplified:`.
@@ -44,6 +45,7 @@ So node sees its state and what comes in, nothing else.
 - Node that takes its messages in another order asks `Inbox::can_group` first: `Sequential` says no, so every test compares both orders on the same set-up. Parts of a node (`Inputs::divide`) share no state that changes.
 - Every test runs on `Sequential` and on `Parallel` with 1, 2, 3 threads: `tests/common`. New test = same helper. New kind of queue, buffer, loss or outage = random networks of `tests/port_by_port.rs` draw it too.
 - Random numbers from given streams only. Float: `+ - * /` and `sqrt` only, IEEE 754 fixes those on every machine. `clippy.toml` refuses clock, environment, `HashMap`, thread-local.
+- x86-64 and arm64 are equals: every script, check, CI job and published speed is there for both, held to same bar. Tried on 1 = half done: GitHub has runners of the other. Differs by nature (instruction counts, `char`, fused multiply and add, memory order) = said where a developer meets it.
 - Meaning of run = docs/design.md "What a run means". `run(until)` settles all up to and including `until`, whatever events there were, so stepping changes nothing. Nothing promised depends on number of events, passes, visits: faster executor must stay free to skip them.
 - Message on an edge never overtakes, never comes sooner than edge's minimum delay. Kernel checks each send, run stops.
 - `src/kernel/bounds.rs` is proved. Changed = `proofs/verify.sh`. Fewer items verified = stop, find out what is no longer checked.
@@ -74,7 +76,7 @@ So names and text are part of the result.
 So what margay accepts, and what it is called, is a promise from 0.1.0 on: docs/usage.md "Compatibility".
 
 - Before it: misleading name, missing check = changed at once, 4 and 1 come before 5. After it, in every 0.1: name can be added, never taken away, rule relaxed, never tightened.
-- No meaning (flow at a port that is not there) = refused as soon as it can be known, port or flow named. Has meaning, however bad (queue without room) = simulated. Value that a study sets has an effect or is refused.
+- No meaning (flow at a port that is not there) = refused as soon as it can be known, by name: port, flow, field (`src/model/checks.rs`). Has meaning, however bad (queue without room) = simulated. Value that a study sets has an effect or is refused. New field = `tests/configurations.rs` tries its edges.
 - Model says in constants of its trait what it does without, and compiler drops the cost. Says nothing = taken to need it.
 - Config, queue, buffer, link, packet may get a field: study starts from preset or constructor. Enum is `#[non_exhaustive]` unless a standard closes it. Trait a study implements gets a method only with a default.
 

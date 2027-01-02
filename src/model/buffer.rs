@@ -72,7 +72,7 @@ impl Buffer {
     /// and those with credits
     #[inline(always)]
     pub(super) fn credited(&self) -> Classes {
-        self.cbfc.map(|cbfc| cbfc.classes).unwrap_or_default()
+        self.cbfc.map_or(Classes::default(), |cbfc| cbfc.classes)
     }
 
     /// bytes set aside at a switch of this many ports

@@ -27,7 +27,7 @@ shift
 
 ns3=$tree/simulator/ns-3.39
 if [ ! -e "$tree/build/build.ninja" ]; then
-    CXXFLAGS="-w -ffp-contract=off" cmake -S "$ns3" -B "$tree/build" -G Ninja -DCMAKE_BUILD_TYPE=release \
+    CXXFLAGS=-w cmake -S "$ns3" -B "$tree/build" -G Ninja -DCMAKE_BUILD_TYPE=release \
         -DNS3_ASSERT=OFF -DNS3_LOG=OFF -DNS3_EXAMPLES=ON -DNS3_NATIVE_OPTIMIZATIONS=ON \
         -DNS3_WARNINGS_AS_ERRORS=OFF -DNS3_ENABLED_MODULES="$modules" >"$tree/configure.log" 2>&1 ||
         { echo "cmake failed: $tree/configure.log" >&2; exit 1; }

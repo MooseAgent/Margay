@@ -8,8 +8,9 @@
 # PROGRAM: what `cargo bench --features mimalloc --bench clos --no-run` names, or the same for ndp.
 # SIZE: what it takes to run once, `LEAVES EACH FRAMES` or `BYTES`. prints instructions and
 # simulated cache misses per packet-hop: the difference between two runs that differ only in the
-# length of their traffic, so the setup cancels. needs valgrind. the caches are those of one core
-# of the machine in docs/performance.md: 48 KiB at the first level, 2 MiB at the second.
+# length of their traffic, so the setup cancels. needs valgrind. the caches are the same on every
+# machine, 48 KiB at the first level and 2 MiB at the second, so misses can be compared between
+# x86-64 and arm64. instructions can not.
 # a run that fails, or prints no count or two of one, ends it with an error and no counts
 set -eu
 

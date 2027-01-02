@@ -2,7 +2,7 @@
 
 A deterministic packet-level network simulator in Rust, for research on datacenter transports and fabrics.
 
-margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.3x to 40x faster than htsim and 33x to 220x faster than ns-3.
+margay simulates today's AI fabrics, from Ultra Ethernet and MRC to optical circuit switches, and the RoCEv2, TCP and receiver-driven transports that new designs are compared with. On the same flows its mean flow completion times are within 3% of the authors' own simulators for HPCC, NDP, Homa and Opera. It is 1.4x to 44x faster than htsim and 24x to 216x faster than ns-3.
 
 ## Features
 
@@ -32,17 +32,17 @@ margay is early: interfaces can change until 0.1.0. [limits.md](https://github.c
 
 We have reproduced results of [52 papers and standards](https://github.com/BTreeMap/Margay/tree/main/reproductions). The tables show the core of them, one for each mechanism that a study of a modern fabric relies on.
 
-The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each.
+The first compares margay with the simulators that the papers used or their authors published, on the same flows and with 1 thread each. Speedups are those of the largest scenarios, as a range over 8 kinds of CPU.
 
 | Mechanism | Scenario | Simulator | Agreement | Speedup |
 | --- | --- | --- | --- | --- |
-| Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 4.4x to 36x |
-| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 40x to 63x |
-| Credit-based flow control | CBFC, PFC and InfiniFlow, 1,024 hosts | ns-3 of the InfiniFlow authors | mean FCT slowdown within 2% | 35x to 43x |
-| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 7.4x to 12x |
-| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 79x to 141x |
-| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 33x to 113x |
-| Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 2.5x to 11x |
+| Packet spraying, trimming | Ultra Ethernet with NSCC, up to 1,024 hosts | uet-htsim, of the Ultra Ethernet Consortium | FCT ranges over 4 seeds overlap in all 12 scenarios | 4.4x to 33x |
+| PFC, shared buffers, telemetry | HPCC, DCQCN, TIMELY and DCTCP, 320 hosts | ns-3 of the HPCC authors | mean FCT slowdown within 3% | 44x to 56x |
+| Credit-based flow control | CBFC, PFC and InfiniFlow, 1,024 hosts | ns-3 of the InfiniFlow authors | mean FCT slowdown within 2% | 35x to 39x |
+| Receiver-driven pacing | NDP, 432 hosts | htsim | FCT within 0.5% | 6.9x to 11x |
+| Switch priorities | Homa, 5 workloads, 144 hosts | the authors' own, on OMNeT++ | mean completion time within 1.2% | 75x to 118x |
+| State in switches | ConWeave beside ECMP, over IRN, 128 hosts | ns-3 of the ConWeave authors | mean FCT slowdown within 1.4% | 33x to 67x |
+| Optical circuits | Opera, 648 hosts, 6 rotor switches | the authors' own | mean FCT within 3% | 2.4x to 3.4x |
 
 Two simulators can share an error, so the second compares margay with hardware and with analysis.
 
@@ -58,7 +58,7 @@ Each reproduction has a page with the setup, the results, the differences and th
 
 ## Performance
 
-On 1 core of a 2.3 GHz Xeon a packet takes 24 ns per link on a leaf-spine fabric with 256 hosts at 800 Gb/s, and 48 ns with 100,000 hosts. On 2 cores it takes 14 and 34 ns. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.29 s on 1 core and 0.15 s on 2, and 9.5 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 12 s on 1 core and 7 s on 2. On 4 cores of an Arm Neoverse-N2, runs are 2.8x to 3.5x as fast as on 1. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
+On a leaf-spine fabric with 256 hosts at 800 Gb/s a packet takes 28 ns per link on 1 core of an Arm Neoverse N2 and 34 ns on an AMD EPYC 7763, and with 100,000 hosts 36 and 43 ns. 4 cores are 2.5x to 3.2x as fast as 1. A permutation of 1,024 hosts that send 2 MB each with Ultra Ethernet takes 0.29 s on 1 core of the N2, and 8.9 s in uet-htsim. With 101,306 hosts that send 500 kB each it takes 8.7 s, and 3.7 s on 4 cores. [performance.md](https://github.com/BTreeMap/Margay/blob/main/docs/performance.md) has the method and all measurements.
 
 ## Installation
 
@@ -73,7 +73,7 @@ lto = "fat"
 codegen-units = 1
 ```
 
-In our benchmarks runs take up to 27% longer without mimalloc and 3% to 15% longer without the profile. Leave mimalloc out if your program sets its own allocator.
+In our benchmarks runs take 8% to 40% longer without mimalloc and 4% to 8% longer without the profile. Leave mimalloc out if your program sets its own allocator.
 
 ## Example
 

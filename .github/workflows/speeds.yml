@@ -3,8 +3,7 @@
 name: speeds
 
 on:
-  push:
-    branches: [try]
+  workflow_dispatch:
 
 permissions:
   contents: read

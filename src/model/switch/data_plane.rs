@@ -4,7 +4,6 @@ use super::asic::{AsicContext, Execution};
 use super::hardware::Hardware;
 use super::{FrameOf, Timer, undeliverable};
 use crate::kernel::{Delivery, Time};
-use crate::model::cbfc::{CreditCounts, CreditUpdate};
 use crate::model::directory::Source;
 use crate::model::packet::{Control, Descriptor, Frame, Headers};
 use crate::model::port::{HeldBy, Outage};
@@ -92,7 +91,12 @@ impl<H, S: Program<H>> DataPlane<H, S> {
                 self.link_down(now, from, Outage::Disabled { until, packets }, out);
             }
             Frame::Control(Control::Credits(update, counts)) => {
-                self.credits(now, from, (update, counts), out);
+                let update = (update, counts);
+                if let Some(port) = self.hardware.credits(now, delivery.from, update)
+                    && self.hardware.ports[port as usize].due() == now
+                {
+                    out.due(now, port);
+                }
             }
             Frame::Control(Control::LinkSpeed { per_8_bytes }) => {
                 self.hardware.ports[from as usize].set_inbound_speed(per_8_bytes);
@@ -101,25 +105,6 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         }
         if let Some(headers) = delivery.body {
             out.free(headers);
-        }
-    }
-
-    fn credits(
-        &mut self,
-        now: Time,
-        from: u32,
-        (update, counts): (CreditUpdate, CreditCounts),
-        out: &mut impl Execution<H, S>,
-    ) {
-        match update {
-            CreditUpdate::Consumed => self.hardware.synchronized(now, from, counts),
-            CreditUpdate::Freed => {
-                // the edges for control ordered sets come after those for packets
-                let port = from - self.hardware.ports.len() as u32;
-                let freed = self.hardware.returned(now, port, counts, out);
-                self.report_idle(now, port, freed, out);
-                self.report_dequeued(now, out);
-            }
         }
     }
 
@@ -158,7 +143,7 @@ impl<H, S: Program<H>> DataPlane<H, S> {
         outage: Outage,
         out: &mut impl Execution<H, S>,
     ) {
-        out.catch_up(&mut self.hardware, port);
+        out.prepare(&mut self.hardware, port);
         let freed = self.hardware.link_down(now, port, outage, out);
         self.report_idle(now, port, freed || outage.drops(now), out);
         if S::EVENTS.has_link_changed() {

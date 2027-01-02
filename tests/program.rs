@@ -544,8 +544,8 @@ fn of_eight(program: Rewrite, queue: u64, buffer: Option<Buffer>) -> usize {
     trace.iter().filter(|(.., record)| arrived(record)).count()
 }
 
-/// a packet has the room in its queue that it came with, until its last bit has left. what a program
-/// makes of it takes its time on the wire alone
+/// a packet has the room in its queue that it came with, until its last bit has left. what a
+/// program makes of it takes its time on the wire alone
 #[test]
 fn a_queue_counts_a_packet_as_it_came() {
     for (more, class) in [(0, 1), (2_000, 1), (0, 2), (2_000, 2), (0, 0)] {

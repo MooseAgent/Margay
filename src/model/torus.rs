@@ -1,5 +1,5 @@
-//! a torus: a grid of switches whose rows close to rings, with hosts at every switch. so chips with a
-//! switch inside are wired to each other, as in a pod of Google's TPUs
+//! a torus: a grid of switches whose rows close to rings, with hosts at every switch. so chips with
+//! a switch inside are wired to each other, as in a pod of Google's TPUs
 
 use super::app::Application;
 use super::directory::HostId;
@@ -29,8 +29,8 @@ pub struct Torus<'a> {
     pub host_queues: &'a [Queue],
 }
 
-/// what `Torus::build` has added. ports of a switch: dimension by dimension to the switch before and
-/// to the switch after, the other way round for the first of a ring, then to its hosts
+/// what `Torus::build` has added. ports of a switch: dimension by dimension to the switch before
+/// and to the switch after, the other way round for the first of a ring, then to its hosts
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct TorusIds {

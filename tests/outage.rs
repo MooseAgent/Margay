@@ -268,7 +268,7 @@ fn a_lossless_class_goes_on_after_a_cut() {
             let device: &Device<OpenLoop> = run.node(nodes.switches[0]);
             assert_eq!(device.port(0).queue_length(), 0);
             let sender = run.node(nodes.hosts[1]).host().unwrap();
-            assert_eq!(sender.credits_used(0, 1).unwrap_or(0), 0);
+            assert_eq!(sender.port(0).credits_used(Time::MAX, 1).unwrap_or(0), 0);
             hit += sender.port(0).counters().lost;
             let gone = |record: &_| {
                 matches!(
@@ -286,9 +286,10 @@ fn a_lossless_class_goes_on_after_a_cut() {
     assert!((40..80).contains(&hit), "{hit}");
 }
 
-/// three cables from host to host at 800 Gb/s, which go on at a half, a quarter or an eighth of that
-/// at random, and at all of it again. a packet leaves at the speed that its cable has as it begins.
-/// a switch that cuts through hears of it after 64 bytes, but at a lower speed after all of it
+/// three cables from host to host at 800 Gb/s, which go on at a half, a quarter or an eighth of
+/// that at random, and at all of it again. a packet leaves at the speed that its cable has as it
+/// begins. a switch that cuts through hears of it after 64 bytes, but at a lower speed after all of
+/// it
 #[test]
 fn a_cable_goes_on_at_another_speed() {
     let mut arrivals = [0; 2];
@@ -415,8 +416,8 @@ fn a_packet_goes_on_as_it_began_when_its_cable_is_cut() {
     assert!(lost.iter().all(|count| *count > 100), "{lost:?}");
 }
 
-/// a run divides the leaves of a fabric whose hosts are further away than its spines. cables on both
-/// sides of a leaf get other speeds and are cut, and every executor does the same
+/// a run divides the leaves of a fabric whose hosts are further away than its spines. cables on
+/// both sides of a leaf get other speeds and are cut, and every executor does the same
 #[test]
 fn a_switch_in_two_parts_hears_of_a_new_speed() {
     let mut lost = 0;

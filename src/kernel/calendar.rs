@@ -2,6 +2,7 @@
 
 use super::bounds::{Bounds, NEAR, Visit};
 use super::wheel::Wheel;
+use std::ops::Range;
 
 #[derive(Clone)]
 pub(super) struct Calendar {
@@ -135,6 +136,12 @@ impl Calendar {
     /// whether `places` knows all visits of a pass
     pub(super) fn is_near(&self, pass: u64) -> bool {
         pass < self.front + NEAR - self.back
+    }
+
+    /// so many, from the first that the next run may go back to
+    pub(super) fn kept(&self, passes: u32) -> Range<u64> {
+        let first = self.front.saturating_sub(self.back);
+        first..first + u64::from(passes)
     }
 
     /// goes on to `pass`. there is nothing to visit in the passes before it

@@ -5,8 +5,8 @@
 //! NICs drop `permille` in a thousand of the packets that come in, data and ACKs. transport is
 //! mrc, on 4 planes of 100 Gb/s, or roce, on one of 400 Gb/s with ECMP, PFC, DCQCN, go-back-N
 //! and an RTO of 7 ms, or of rto=.. us. there two hosts have qps=1 queue pairs, which take
-//! messages of 1 MB in turn. prints the bytes that a host sends over the time until the last host has all it
-//! needs. seed=1, threads=1
+//! messages of 1 MB in turn. prints the bytes that a host sends over the time until the last host
+//! has all it needs. seed=1, threads=1
 
 mod options;
 

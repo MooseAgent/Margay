@@ -5,10 +5,10 @@
 //! 16 hosts of a rack send to 16 of another. `congestion` is cubic, dctcp, retcp, retcpdyn,
 //! where the switch of the rack makes room ahead of the circuit, or tdtcp: CUBIC with a
 //! window for each network, and a switch that says which is there. `networks` is both,
-//! bandwidth, delay-fast or delay-slow: what they differ in. prints the share of the circuit in use, the
-//! goodput of all flows, the median and the 99th percentile of the time packets take from
-//! switch to switch, and the median, the 90th percentile and the most of the segments sent
-//! again during a circuit
+//! bandwidth, delay-fast or delay-slow: what they differ in. prints the share of the circuit in
+//! use, the goodput of all flows, the median and the 99th percentile of the time packets take from
+//! switch to switch, and the median, the 90th percentile and the most of the segments sent again
+//! during a circuit
 
 mod etalon;
 mod options;

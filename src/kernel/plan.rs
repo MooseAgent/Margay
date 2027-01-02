@@ -24,9 +24,6 @@ pub(super) struct Plan {
     /// parts of a pass. threads meet at the beginning of each
     pub(super) phases: usize,
     pub(super) step: u64,
-    /// how many passes after the one that sends it a message is for, at most, if it takes no
-    /// longer than its edge says
-    pub(super) ahead: Vec<u64>,
     /// the thread, which is one for all of a node, and the place among the parts there. a
     /// thread visits those of a phase in the order of their places
     pub(super) placement: Vec<(u32, u32)>,
@@ -78,18 +75,10 @@ pub(super) fn plan<N: Node>(sealed: &Sealed<N>, threads: usize) -> Plan {
         graph.lag = lag;
         phase.fill(0);
     }
-    let mut ahead = vec![0; parts];
-    for from in 0..parts as u32 {
-        for edge in sealed.from(from) {
-            let to = edge.to as usize;
-            ahead[to] = (graph.spare(edge) / step + 1).max(ahead[to]);
-        }
-    }
     let visit = |(phase, lag)| Visit { phase, lag };
     Plan {
         phases: phase.iter().max().map_or(1, |last| *last as usize + 1),
         step,
-        ahead,
         visits: phase.into_iter().zip(graph.lag).map(visit).collect(),
         placement,
     }

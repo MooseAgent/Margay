@@ -8,9 +8,11 @@ use super::NO_PORT;
 use super::cbfc::Cbfc;
 use super::checks::check_range;
 use super::classes::Classes;
-use super::packet::Frame;
-use super::port::Port;
-use crate::kernel::{Group, Time};
+use super::packet::{Control, Frame};
+use super::port::{ClassFlowControl, FlowControl, Port, Serialization, Was};
+use super::port_set::PortSet;
+use crate::kernel::{Delivery, Duration, Group, Key, Time, sort};
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 
 /// bytes: 1 TiB, as good as no limit. times an `Alpha` they fit in 64 bits
@@ -135,6 +137,33 @@ pub enum Xoff {
 struct Ingress {
     bytes: u64,
     paused: bool,
+    /// it may reach a threshold in this visit: what changes it is noted
+    is_noted: bool,
+}
+
+/// what a port that is run by itself has done to the buffer
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Change {
+    /// `Shared::key` of when it did
+    key: u64,
+    /// in `Shared::ingress`
+    slot: u32,
+    /// how many more it holds
+    bytes: i32,
+}
+
+impl Ord for Change {
+    #[inline(always)]
+    fn cmp(&self, other: &Change) -> Ordering {
+        self.key.cmp(&other.key)
+    }
+}
+
+impl PartialOrd for Change {
+    #[inline(always)]
+    fn partial_cmp(&self, other: &Change) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// the buffer during a run
@@ -153,23 +182,50 @@ pub(super) struct Shared {
     paused: u32,
     /// bytes of the longest packet so far
     pub(super) longest: u32,
-    /// of a visit that serves ports one after the other: when what the buffer holds changed,
-    /// the place of that among all of its time, and the change
-    changes: Vec<(Time, u64, i64)>,
+    /// of a visit that runs ports by themselves: ports that may have an effect on another, or
+    /// another on them. they go in order, after the rest, and with what those have noted
+    pub(super) coupled: PortSet,
+    /// of these, what comes in: where, and the port it leaves at
+    pub(super) arrivals: Vec<(Key, u32)>,
+    /// all that changes the buffer is noted, as what it holds at a time matters
+    by_time: bool,
+    /// places in `ingress` with `Ingress::is_noted`
+    noted: Vec<u32>,
+    changes: Vec<Change>,
+    /// the first time of the visit
+    since: Time,
+    /// so many of them are applied
+    applied: usize,
     /// the sum of the most that each port has held in it, above what was there before
     above: u64,
+    /// for `couple`, by place in `ingress`: bytes that come in, and those that may leave
+    came: Vec<u64>,
+    left: Vec<u64>,
     /// per port and lossless class
     ingress: Vec<Ingress>,
     /// per port and lossless class, the packets queued: place in `ingress`, bytes
     queued: Vec<VecDeque<(u32, u32)>>,
 }
 
-/// the place in `Shared::changes` of what a port sends as its wire is free: after all that comes
-/// at that time
-pub(super) const SENT: u64 = u64::MAX;
+/// which ports have an effect on each other in a visit
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Coupling {
+    None,
+    /// those in `Shared::coupled`
+    Some,
+    /// no port can be told from the others
+    All,
+}
+
+/// place among all of its time of what port 0 sends as its wire is free: after all that comes at
+/// that time. that of a message is `Key::rank`
+pub(super) const SENT: u64 = 1 << u32::BITS;
+
+/// a visit has to be shorter for `Shared::key`
+const TOO_LONG: Duration = Duration::from_ps(1 << (u64::BITS - 33));
 
 /// no place in `Shared::ingress`, for a packet that came in at no port or without PFC
-const NOWHERE: u32 = u32::MAX;
+pub(super) const NOWHERE: u32 = u32::MAX;
 
 impl Shared {
     pub(super) fn new<G: Copy>(buffer: Buffer, ports: &[Port<G>]) -> Shared {
@@ -184,8 +240,16 @@ impl Shared {
             peak: 0,
             paused: 0,
             longest: 0,
+            coupled: PortSet::new(ports.len()),
+            arrivals: Vec::new(),
+            by_time: buffer.watermark,
+            noted: Vec::new(),
             changes: Vec::new(),
+            since: Time::ZERO,
+            applied: 0,
             above: 0,
+            came: vec![0; slots],
+            left: vec![0; slots],
             ingress: vec![Ingress::default(); slots],
             queued: vec![VecDeque::new(); slots],
         }
@@ -288,19 +352,221 @@ impl Shared {
             && self.buffer.pfc.is_none_or(xoff)
     }
 
-    /// `changed`, in such a visit
-    #[inline(always)]
-    pub(super) fn count(&mut self, (now, place): (Time, u64), before: u64, after: u64) {
-        self.used = self.used + after - before;
-        if self.buffer.watermark && after != before {
-            self.changes
-                .push((now, place, after as i64 - before as i64));
+    /// where that bound says nothing: finds the ports that are `coupled` in a visit up to `until`
+    #[inline(never)]
+    pub(super) fn couple<G: Copy>(
+        &mut self,
+        until: Time,
+        ports: &[Port<G>],
+        arrivals: impl Iterator<Item = Delivery<Frame<G>>>,
+    ) -> Coupling {
+        if until - self.since >= TOO_LONG {
+            return Coupling::All;
+        }
+        self.came.fill(0);
+        let (mut all, mut lossy) = (0, 0);
+        for delivery in arrivals {
+            let packet = match &delivery.message {
+                Frame::Packet(packet) => packet,
+                // a port that drops all it has queued gives that back in order alone
+                Frame::Control(Control::LossOfSignal { .. } | Control::Connect(_)) => {
+                    return Coupling::All;
+                }
+                Frame::Control(_) => continue,
+            };
+            let (class, bytes) = (packet.class(), u64::from(packet.bytes()));
+            all += bytes;
+            match self.lossless(class) {
+                Some(_) => {
+                    let slot = self.slot(delivery.from.0, class);
+                    self.came[slot] += bytes;
+                }
+                None => lossy += bytes,
+            }
+        }
+        // a queue counts the packet on its wire too
+        let longest = u64::from(self.longest);
+        let most = self.used + all + longest;
+        if most > self.size {
+            return Coupling::All;
+        }
+        if let Some(pfc) = self.buffer.pfc {
+            let left = match self.paused {
+                0 => 0,
+                _ => self.find_left(until, ports),
+            };
+            let least = self.used.saturating_sub(left);
+            let (lowest, highest) = (self.xoff_with(pfc, most), self.xoff_with(pfc, least));
+            let classes = pfc
+                .classes
+                .iter()
+                .take_while(|class| usize::from(*class) < self.classes);
+            for (class, port) in
+                classes.flat_map(|class| (0..ports.len() as u32).map(move |port| (class, port)))
+            {
+                let slot = self.slot(port, class);
+                let ingress = &mut self.ingress[slot];
+                let stays = match ingress.paused {
+                    true => {
+                        let bytes = ingress.bytes - self.left[slot];
+                        bytes > 0 && bytes + pfc.xon_offset > highest
+                    }
+                    false => ingress.bytes + self.came[slot] <= lowest,
+                };
+                if !stays {
+                    ingress.is_noted = true;
+                    self.noted.push(slot as u32);
+                    self.coupled.insert(port);
+                    self.by_time |= matches!(pfc.xoff, Xoff::Free(_));
+                }
+            }
+        }
+        if let Some(alpha) = self.buffer.alpha
+            && lossy > 0
+        {
+            let limit = alpha.of(self.size - most);
+            for (number, port) in (0..).zip(ports) {
+                if self.lossy_queue_length(port) + lossy + longest > limit {
+                    self.coupled.insert(number);
+                    self.by_time = true;
+                }
+            }
+        }
+        match self.coupled.is_empty() {
+            true => Coupling::None,
+            false => Coupling::Some,
         }
     }
 
-    /// `count`, `stored` and `released` for all that port `number` has done in such a visit. all of
+    /// of the longest queue of a port that is not lossless
+    fn lossy_queue_length<G: Copy>(&self, port: &Port<G>) -> u64 {
+        let lossy = (0..port.classes() as u8).filter(|class| self.lossless(*class).is_none());
+        let queues = lossy.map(|class| port.class_queue_length(class));
+        queues.max().unwrap_or(0)
+    }
+
+    /// `left`, for classes that are paused. returns how much may leave all queues. packets leave
+    /// no sooner than one after the other at link speed
+    fn find_left<G: Copy>(&mut self, until: Time, ports: &[Port<G>]) -> u64 {
+        let Some(pfc) = self.buffer.pfc else {
+            return 0;
+        };
+        self.left.fill(0);
+        let mut all = 0;
+        for (number, port) in (0..).zip(ports) {
+            if let Xoff::Free(_) = pfc.xoff {
+                let sent = port.speed().bytes(until - self.since) + u64::from(self.longest);
+                all += sent.min(port.queue_length());
+            }
+            let classes = pfc.classes.iter();
+            for class in classes.take_while(|class| usize::from(*class) < port.classes()) {
+                let mut at = self.since.max(port.free_at()).as_ps();
+                for &(from, bytes) in &self.queued[self.slot(number, class)] {
+                    if at > until.as_ps() {
+                        break;
+                    }
+                    if let Some(left) = self.left.get_mut(from as usize) {
+                        *left += u64::from(bytes);
+                    }
+                    at += port.takes(bytes);
+                }
+            }
+        }
+        all
+    }
+
+    /// whether ports that are run by themselves note what they change
+    #[inline(always)]
+    pub(super) fn takes_notes(&self) -> bool {
+        self.by_time || !self.noted.is_empty()
+    }
+
+    /// it does of what counts for this place in `ingress`
+    #[inline(always)]
+    fn is_noted(&self, slot: u32) -> bool {
+        let ingress = self.ingress.get(slot as usize);
+        self.by_time || ingress.is_some_and(|ingress| ingress.is_noted)
+    }
+
+    /// `changed`, by a port that is run by itself: it holds so many bytes more. `slot`: what
+    /// `holds` and `lets_go` say
+    #[inline(always)]
+    pub(super) fn count(&mut self, when: (Time, u64), slot: u32, more: i64) {
+        if !self.by_time {
+            self.used = self.used.wrapping_add_signed(more);
+        }
+        match self.is_noted(slot) {
+            true => self.note(when, slot, more),
+            false => self.shifts(slot, more),
+        }
+    }
+
+    #[inline(always)]
+    fn note(&mut self, when: (Time, u64), slot: u32, more: i64) {
+        self.changes.push(Change {
+            key: self.key(when),
+            slot,
+            bytes: more as i32,
+        });
+    }
+
+    /// orders the changes of a visit by time, and then by their place among all of that time
+    #[inline(always)]
+    fn key(&self, (time, place): (Time, u64)) -> u64 {
+        (time - self.since).as_ps() << 33 | place
+    }
+
+    /// a visit begins, and no port is `coupled`. false: it is too long to run ports by themselves
+    #[inline(always)]
+    pub(super) fn begin(&mut self, since: Time, until: Time) -> bool {
+        for slot in self.noted.drain(..) {
+            self.ingress[slot as usize].is_noted = false;
+        }
+        self.coupled.clear();
+        self.by_time = self.buffer.watermark;
+        self.since = since;
+        until - since < TOO_LONG
+    }
+
+    /// puts the changes in order, for `apply`
+    pub(super) fn sort_changes(&mut self) {
+        sort(&mut self.changes);
+        self.applied = 0;
+    }
+
+    /// makes those before `end`, up to the first with which PFC pauses a class or lets it go on.
+    /// returns when that is, its port and class, and whether it is paused
+    #[inline(always)]
+    pub(super) fn apply(&mut self, end: (Time, u64)) -> Option<(Time, (u32, u8), bool)> {
+        let end = match end.0 < self.since + TOO_LONG {
+            true => self.key(end),
+            false => u64::MAX,
+        };
+        while let Some(&change) = self.changes.get(self.applied)
+            && change.key < end
+        {
+            self.applied += 1;
+            if self.by_time {
+                self.used = self.used.wrapping_add_signed(change.bytes.into());
+                self.peak = self.peak.max(self.used + self.credited);
+            }
+            if let Some(paused) = self.moves(change.slot, change.bytes.into()) {
+                let now = self.since + Duration::from_ps(change.key >> 33);
+                return Some((now, self.place(change.slot), paused));
+            }
+        }
+        None
+    }
+
+    /// ends a visit with ports that are coupled
+    pub(super) fn end_changes(&mut self) {
+        self.changes.clear();
+        self.above = 0;
+    }
+
+    /// `count`, `holds` and `lets_go` for all that port `number` has done in such a visit. all of
     /// `arrivals` came, and what it held went from `before` to `after`, without classes that have
-    /// credits. not for a buffer with a watermark
+    /// credits. not if it takes notes
     #[inline(always)]
     pub(super) fn count_all<G: Copy>(
         &mut self,
@@ -331,13 +597,16 @@ impl Shared {
             // first in, first out
             let left = (there + came.len() - after).min(there);
             for _ in 0..left {
-                self.released(number, class);
+                if let Some((slot, bytes)) = self.lets_go(number, class) {
+                    self.shifts(slot, -i64::from(bytes));
+                }
             }
             let stay = after - (there - left);
             for key in &came[came.len() - stay..] {
                 let from = arrivals.from(key.place()).0;
                 let (frame, _) = arrivals.message(key.place());
-                self.stored((from, class), (number, class), frame.bytes());
+                let slot = self.holds((from, class), (number, class), frame.bytes());
+                self.shifts(slot, frame.bytes().into());
             }
         }
     }
@@ -348,64 +617,117 @@ impl Shared {
         self.above += bytes;
     }
 
-    /// ends such a visit
+    /// ends a visit in which no port was coupled
     pub(super) fn settle(&mut self) {
-        let more: i64 = self.changes.iter().map(|(.., change)| change).sum();
-        let mut held = self.used as i64 - more;
         // the order of all changes matters only if they can add up to a new peak
-        if held as u64 + std::mem::take(&mut self.above) > self.peak {
-            self.changes
-                .sort_unstable_by_key(|(now, place, _)| (*now, *place));
-            for (.., change) in &self.changes {
-                held += change;
-                self.peak = self.peak.max(held as u64);
+        let may_peak = self.used + std::mem::take(&mut self.above) > self.peak;
+        if may_peak {
+            self.sort_changes();
+        }
+        for at in 0..self.changes.len() {
+            let Change { slot, bytes, .. } = self.changes[at];
+            self.used = self.used.wrapping_add_signed(bytes.into());
+            if may_peak {
+                self.peak = self.peak.max(self.used);
             }
+            self.shifts(slot, bytes.into());
         }
         self.changes.clear();
     }
 
     /// a packet of `bytes` that came in at one port and class was queued at another. whether
     /// that pauses the class it came in with, at the far end of the port it came in at
-    pub(super) fn stored(
-        &mut self,
-        (from, came): (u32, u8),
-        (to, class): (u32, u8),
-        bytes: u32,
-    ) -> bool {
-        let Some(pfc) = self.lossless(class) else {
-            return false;
-        };
-        let to_slot = self.slot(to, class);
-        if from == NO_PORT || self.lossless(came).is_none() {
-            self.queued[to_slot].push_back((NOWHERE, bytes));
-            return false;
-        }
-        let from_slot = self.slot(from, came);
-        self.queued[to_slot].push_back((from_slot as u32, bytes));
-        let ingress = &mut self.ingress[from_slot];
-        ingress.bytes += u64::from(bytes);
-        let (held, paused) = (ingress.bytes, ingress.paused);
-        let pause = !paused && held > self.xoff(pfc);
-        self.ingress[from_slot].paused |= pause;
-        self.paused += u32::from(pause);
-        pause
+    pub(super) fn stored(&mut self, from: (u32, u8), to: (u32, u8), bytes: u32) -> bool {
+        let slot = self.holds(from, to, bytes);
+        self.moves(slot, bytes.into()) == Some(true)
     }
 
     /// the oldest packet of `class` at `port` left. the port and class it came in with, if that
     /// lifts the pause there
     pub(super) fn released(&mut self, port: u32, class: u8) -> Option<(u32, u8)> {
-        let pfc = self.lossless(class)?;
+        let (slot, bytes) = self.lets_go(port, class)?;
+        let resumes = self.moves(slot, -i64::from(bytes)) == Some(false);
+        resumes.then(|| self.place(slot))
+    }
+
+    /// a packet that came in at one port and class is queued at another. the place in `ingress`
+    /// that it counts for
+    #[inline(always)]
+    pub(super) fn holds(
+        &mut self,
+        (from, came): (u32, u8),
+        (to, class): (u32, u8),
+        bytes: u32,
+    ) -> u32 {
+        if self.lossless(class).is_none() {
+            return NOWHERE;
+        }
+        let slot = self.counts_for(from, came);
+        let to = self.slot(to, class);
+        self.queued[to].push_back((slot, bytes));
+        slot
+    }
+
+    /// the place in `ingress` of what comes in there, if PFC counts it
+    #[inline(always)]
+    fn counts_for(&self, from: u32, came: u8) -> u32 {
+        match from != NO_PORT && self.lossless(came).is_some() {
+            true => self.slot(from, came) as u32,
+            false => NOWHERE,
+        }
+    }
+
+    /// the oldest packet of `class` at `port` leaves. the place in `ingress` that it counted for,
+    /// and its bytes
+    #[inline(always)]
+    pub(super) fn lets_go(&mut self, port: u32, class: u8) -> Option<(u32, u32)> {
+        self.lossless(class)?;
         let slot = self.slot(port, class);
-        let (from, bytes) = self.queued[slot].pop_front()?;
-        let xoff = self.xoff(pfc);
-        let ingress = self.ingress.get_mut(from as usize)?;
-        ingress.bytes -= u64::from(bytes);
-        let resume =
-            ingress.paused && (ingress.bytes == 0 || ingress.bytes + pfc.xon_offset <= xoff);
-        ingress.paused &= !resume;
-        self.paused -= u32::from(resume);
+        self.queued[slot].pop_front()
+    }
+
+    /// port and class of a place in `ingress`
+    fn place(&self, slot: u32) -> (u32, u8) {
         let classes = self.classes as u32;
-        resume.then_some((from / classes, (from % classes) as u8))
+        (slot / classes, (slot % classes) as u8)
+    }
+
+    /// a place in `ingress` has so many bytes more. whether PFC pauses the class there from now on,
+    /// or lets it go on
+    #[inline(always)]
+    fn moves(&mut self, slot: u32, more: i64) -> Option<bool> {
+        let pfc = self.buffer.pfc?;
+        let xoff = self.xoff(pfc);
+        let ingress = self.ingress.get_mut(slot as usize)?;
+        ingress.bytes = ingress.bytes.wrapping_add_signed(more);
+        let changes = match (ingress.paused, more > 0) {
+            (false, true) => ingress.bytes > xoff,
+            (true, false) => ingress.bytes == 0 || ingress.bytes + pfc.xon_offset <= xoff,
+            _ => false,
+        };
+        if !changes {
+            return None;
+        }
+        ingress.paused ^= true;
+        match ingress.paused {
+            true => self.paused += 1,
+            false => self.paused -= 1,
+        }
+        Some(ingress.paused)
+    }
+
+    /// the same where no threshold is reached
+    #[inline(always)]
+    fn shifts(&mut self, slot: u32, more: i64) {
+        if cfg!(debug_assertions) {
+            assert_eq!(
+                self.moves(slot, more),
+                None,
+                "a port has an effect on another"
+            );
+        } else if let Some(ingress) = self.ingress.get_mut(slot as usize) {
+            ingress.bytes = ingress.bytes.wrapping_add_signed(more);
+        }
     }
 
     /// PFC has paused `class` at the far end of `port`
@@ -433,9 +755,146 @@ impl Shared {
     }
 
     fn xoff(&self, pfc: Pfc) -> u64 {
+        self.xoff_with(pfc, self.used)
+    }
+
+    /// with so many bytes used
+    #[inline(always)]
+    fn xoff_with(&self, pfc: Pfc, used: u64) -> u64 {
         match pfc.xoff {
             Xoff::Bytes(bytes) => bytes,
-            Xoff::Free(alpha) => alpha.of(self.free()),
+            Xoff::Free(alpha) => alpha.of(self.size - used),
         }
     }
+}
+
+/// what a port changes in the buffer while it is run by itself, for a loop that says when each
+/// packet leaves
+pub(super) struct Changes<'a, 'g, G> {
+    pub shared: &'a mut Shared,
+    pub port: u32,
+    pub arrivals: &'a Group<'g, Frame<G>>,
+}
+
+impl<G: Copy> Changes<'_, '_, G> {
+    /// a packet begins at `now`, in ps
+    #[inline(always)]
+    fn leaves(&mut self, now: u64, class: u8, was: Was) {
+        let Changes {
+            shared,
+            port,
+            arrivals,
+        } = self;
+        let now = (Time::from_ps(now), SENT | u64::from(*port));
+        let bytes = i64::from(was.bytes);
+        let Some(came) = was.came else {
+            let slot = shared
+                .lets_go(*port, class)
+                .map_or(NOWHERE, |(slot, _)| slot);
+            return shared.count(now, slot, -bytes);
+        };
+        if was.waited {
+            let slot = shared.counts_for(arrivals.from(came.place()).0, class);
+            if shared.is_noted(slot) {
+                shared.note((arrivals.time(came), came.rank().into()), slot, bytes);
+                shared.note(now, slot, -bytes);
+            }
+        }
+    }
+}
+
+impl<'g, G: Copy> FlowControl for Changes<'_, 'g, G> {
+    const IS_EMPTY: bool = false;
+    const HAS_CREDITS: bool = false;
+
+    type OneClass<'a>
+        = ClassChanges<'a, 'g, G>
+    where
+        Self: 'a;
+
+    #[inline(always)]
+    fn one_class<'a>(&'a mut self, class: usize, _: &'a Serialization) -> ClassChanges<'a, 'g, G> {
+        let Changes {
+            shared,
+            port,
+            arrivals,
+        } = self;
+        ClassChanges {
+            class: class as u8,
+            base: arrivals.base().as_ps(),
+            changes: Changes {
+                shared,
+                port: *port,
+                arrivals,
+            },
+        }
+    }
+
+    #[inline(always)]
+    fn goes_by_event(&mut self) {}
+
+    #[inline(always)]
+    fn knows(&mut self, _: Key) {}
+
+    #[inline(always)]
+    fn next(&self) -> Key {
+        Key::NEVER
+    }
+
+    #[inline(always)]
+    fn suffices(&mut self, _: (usize, u32)) -> bool {
+        true
+    }
+
+    #[inline(always)]
+    fn sends(
+        &mut self,
+        (now, _): (u64, u64),
+        (class, _): (usize, u32),
+        was: Was,
+        _: &Serialization,
+    ) -> u64 {
+        self.leaves(now, class as u8, was);
+        0
+    }
+
+    #[inline(always)]
+    fn queues(&mut self, (class, bytes): (usize, u32), came: Key) {
+        let (from, class) = (self.arrivals.from(came.place()).0, class as u8);
+        let slot = self.shared.holds((from, class), (self.port, class), bytes);
+        let when = (self.arrivals.time(came), came.rank().into());
+        self.shared.count(when, slot, bytes.into());
+    }
+}
+
+/// the same for a loop that sends one class
+pub(super) struct ClassChanges<'a, 'g, G> {
+    changes: Changes<'a, 'g, G>,
+    class: u8,
+    base: u64,
+}
+
+impl<G: Copy> ClassFlowControl for ClassChanges<'_, '_, G> {
+    #[inline(always)]
+    fn begins(
+        &mut self,
+        bytes: u32,
+        came: Option<Key>,
+        (_, ready): (u64, u64),
+        until: u64,
+    ) -> Option<(u64, u64)> {
+        if ready > until {
+            return None;
+        }
+        let was = Was {
+            came,
+            waited: came.is_none_or(|came| self.base + came.after() < ready),
+            bytes,
+        };
+        self.changes.leaves(ready, self.class, was);
+        Some((ready, 0))
+    }
+
+    #[inline(always)]
+    fn end(self) {}
 }

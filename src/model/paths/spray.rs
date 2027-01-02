@@ -1,6 +1,7 @@
 //! a path for each packet: the entropy values (EVs) that a sender uses on one plane, and which of
 //! them its next packet takes (UE 1.1, 3.6.16). the standard leaves the scheme to the
-//! implementation: `Oblivious`, `Bitmap`, `Recycle` and `Reps` are uet-htsim's, and `Retire` is MRC's
+//! implementation: `Oblivious`, `Bitmap`, `Recycle` and `Reps` are uet-htsim's, and `Retire` is
+//! MRC's
 
 use super::{Endpoint, Fate, Feedback, Outgoing, Path, PathSelection, Probed, Route};
 use crate::kernel::{Duration, Time};
@@ -196,9 +197,9 @@ impl PathSelection for Spray {
 }
 
 impl EvSet {
-    /// `evs`: how many to use at a time. `multipath` and `paths`: what an entropy value means to the
-    /// switches, and the shortest paths to the receiver. with source routing an EV is a path, and
-    /// each path has as many EVs as any other
+    /// `evs`: how many to use at a time. `multipath` and `paths`: what an entropy value means to
+    /// the switches, and the shortest paths to the receiver. with source routing an EV is a path,
+    /// and each path has as many EVs as any other
     fn new(
         (spraying, evs): (Spraying, u16),
         (multipath, paths): (Multipath, u32),
@@ -501,7 +502,8 @@ mod tests {
         (0..packets).map(|_| paths.next(random).index).collect()
     }
 
-    /// a host at some time, with the probes that left since it was asked, and a timer that is pending
+    /// a host at some time, with the probes that left since it was asked, and a timer that is
+    /// pending
     #[derive(Default)]
     struct Desk {
         now: Time,

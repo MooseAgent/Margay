@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 impl OperationGraph {
     /// the graph of each rank, for the host that it is at. a `nic` is a port of the host, if the
-    /// text has more than one. a send of no bytes gets 1, as in LogGOPSim. a receive from any source
-    /// or of any tag is an error
+    /// text has more than one. a send of no bytes gets 1, as in LogGOPSim. a receive from any
+    /// source or of any tag is an error
     pub fn read_goal(text: &str, hosts: &[HostId]) -> Result<Vec<OperationGraph>, FormatError> {
         let mut words = Words {
             text,

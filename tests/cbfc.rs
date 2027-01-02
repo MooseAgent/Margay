@@ -323,6 +323,43 @@ fn no_class_waits_for_the_updates_of_others() {
     }
 }
 
+/// an update says all that is free by then of two classes. packets of classes 1 to 3 come 11 ns
+/// apart, with credits for 3 in each, and updates go 50 ns apart. the second is about classes 1 and
+/// 2, and the third about class 3. class 1 frees more before the second leaves, and that says so.
+/// so the last two packets go one behind the other. over the link of a host, and then over one to a
+/// host
+#[test]
+fn an_update_says_all_that_is_free_of_its_classes() {
+    let classes = [1, 1, 2, 3, 1, 1, 1, 1];
+    let cbfc = Cbfc {
+        cf_min_timer: 5_000,
+        ..cbfc(&[1, 2, 3], CreditLimit::PerClass(16 * 3))
+    };
+    // from when a packet begins on the link to when its credits are free
+    for (is_from_host, frees) in [(true, TO_SWITCH), (false, TO_HOST)] {
+        let queues = [Queue::new(1 << 40); 4];
+        let mut network = hosts_with(&queues, with(cbfc, 9), &[1; 9]);
+        for (id, class) in (0..).zip(classes) {
+            let [from, to] = match is_from_host {
+                true => [0, class.into()],
+                false => [1 + id, 0],
+            };
+            let flow = Flow {
+                class: Some(class),
+                ..Flow::new(HostId(to), id, PAYLOAD)
+            };
+            let start = Time::from_ps(u64::from(id) * 11_000);
+            network.start(start, HostId(from), flow).unwrap();
+        }
+        let ran = finish(network);
+        let last = frees + 50_000 + UPDATE + SLOT;
+        let begins = [TO_SWITCH, 0][usize::from(is_from_host)] + last;
+        let rest = [TO_HOST, TO_SWITCH + TO_HOST][usize::from(is_from_host)];
+        let end = ran.done.iter().map(|(.., time)| time.as_ps()).max();
+        assert_eq!(end, Some(begins + rest), "{is_from_host}");
+    }
+}
+
 /// host 0 sends to a host with a tenth of its link in one class, and to one with all of it in
 /// another. the second flow takes what the first leaves: once that is out of credits, the host
 /// hands over none of its packets
@@ -384,6 +421,154 @@ fn a_cc_update_brings_back_the_credits_of_corrupted_packets() {
     assert_eq!(ran.lost, (2, 0));
 }
 
+/// with credits for 2 packets, a link of a switch loses a small one, and a full one is on it at 10
+/// us. the CC_Update goes behind that, and then a cut hits it. so the next packet waits for the
+/// credits of the small one. 3 come at 20 us: the first has credits for it, the second waits for
+/// those to come back, and the third has those that the cut has lost
+#[test]
+fn a_cut_loses_the_credits_of_the_packet_that_it_hits() {
+    let cbfc = Cbfc {
+        cf_min_timer: 8,
+        ..cbfc(&[1], CreditLimit::PerClass(32))
+    };
+    let mut network = hosts(with(cbfc, 5), &[1; 5]);
+    network.detection_time(Duration::from_us(1));
+    let link = (SwitchId(0), 1);
+    let [begins, cut] = [9_995_000, 10_001_000];
+    let moment = |time| [time, time + 1].map(Time::from_ps);
+    let ([from, until], all) = (moment(begins), LossModel::Every(NonZeroU64::MIN));
+    network.tx_loss(from, link, until, all).unwrap();
+    let [from, until] = moment(cut);
+    network.link_down(from, link, until).unwrap();
+    let wire = |bytes: u64| 10 * (bytes + 8);
+    let first = begins - (wire(65) + 260_000);
+    let second = begins - TO_SWITCH + 1;
+    let later = 20_000_000 - TO_SWITCH;
+    for (id, (from, start, size)) in (0..).zip([
+        (0, first, 1),
+        (2, second, PAYLOAD),
+        (3, second + 1, PAYLOAD),
+        (0, later, PAYLOAD),
+        (2, later, PAYLOAD),
+        (3, later, PAYLOAD),
+    ]) {
+        let flow = Flow::new(HostId(1), id, size);
+        (network.start(Time::from_ps(start), HostId(from), flow)).unwrap();
+    }
+    let ran = finish(network);
+    let behind = begins + 10 * (65 + 20) + SLOT;
+    let waits = TO_HOST + UPDATE;
+    let begins = [
+        behind + wire(64) + 10_000 + UPDATE,
+        20_000_000,
+        20_000_000 + waits,
+        20_000_000 + waits + SLOT,
+    ];
+    let done: Vec<_> = ran.done.iter().map(|(.., time)| time.as_ps()).collect();
+    assert_eq!(done, begins.map(|begins| begins + TO_HOST));
+    let port = ran.run.node(ran.nodes.switches[0]).port(1);
+    assert_eq!(port.credits_used(Time::MAX, 1), Some(0));
+    assert_eq!((port.counters().lost, ran.lost), (2, (0, 2)));
+}
+
+/// packets with credits, and 1 us later others without, which a cut hits. no CC_Update takes of
+/// their time. a run may hand a switch 270 ns at once, and the cut comes at any time of that, also
+/// before all else
+#[test]
+fn a_cut_loses_no_credits_of_a_class_that_has_none() {
+    let cbfc = Cbfc {
+        cc_msg_timer: Duration::from_ns(100),
+        ..cbfc(&[1], CreditLimit::PerClass(160))
+    };
+    for after in (0..280_000).step_by(2_000) {
+        let buffer = with(cbfc, 3);
+        let size = buffer.size + 1_000_000;
+        let mut network = hosts(Buffer { size, ..buffer }, &[1, 1, 2]);
+        network.detection_time(Duration::from_us(1));
+        start(&mut network, 0, 1, 0, 3 * PAYLOAD);
+        let start = 1_000_000;
+        let flow = Flow::new(HostId(1), 1, 200 * PAYLOAD);
+        (network.start(Time::from_ps(start), HostId(2), flow)).unwrap();
+        let begins = start + TO_SWITCH;
+        let cut = Time::from_ps(begins + 50 * SLOT + after + 1);
+        let link = (SwitchId(0), 1);
+        (network.link_down(cut, link, cut + Duration::from_ps(1))).unwrap();
+        let ran = finish(network);
+        let end = Time::from_ps(begins + 199 * SLOT + TO_HOST);
+        assert_eq!(ran.run.now(), end, "{after}");
+        assert_eq!(ran.lost, (0, 1));
+    }
+}
+
+/// a link that corrupts packets, loses some in silence and is cut again and again, in classes with
+/// credits and one without. once all is over, no credits are missing and none are left over
+#[test]
+fn every_credit_comes_back_whatever_is_lost() {
+    let mut lost = 0;
+    for seed in 0..60 {
+        let mut random = Random::new(seed, 0, 0);
+        let limit = match random.below(2) {
+            0 => CreditLimit::PerClass(16 * (1 + random.below(20) as u32)),
+            _ => CreditLimit::PerPort(16 * (1 + random.below(60) as u32)),
+        };
+        let cbfc = Cbfc {
+            cc_msg_timer: Duration::from_ns(20 + random.below(2_000)),
+            cf_min_timer: random.below(8_000) as u32,
+            ..cbfc(&[1, 2, 3, 4][..1 + random.below(4) as usize], limit)
+        };
+        let buffer = with(cbfc, 6);
+        let size = buffer.size + 100_000_000;
+        let queues = [Queue::new(1 << 40); 5];
+        let classes = [0, 1, 2, 3, 4, 0];
+        let mut network = hosts_with(&queues, Buffer { size, ..buffer }, &classes);
+        network.detection_time(Duration::from_ns(random.below(300)));
+        let ports: [PortId; 3] = [
+            (HostId(1), 0).into(),
+            (SwitchId(0), 1).into(),
+            (SwitchId(0), 5).into(),
+        ];
+        for port in ports {
+            let every = NonZeroU64::new(2 + random.below(30)).unwrap();
+            network.link_from(port).unwrap().loss =
+                [LossModel::None, LossModel::Every(every)][random.below(2) as usize];
+            for _ in 0..20 {
+                let from = random.below(40_000_000);
+                let until = from + 1 + random.below(60_000);
+                let [from, until] = [from, until].map(Time::from_ps);
+                match random.below(2) {
+                    0 => network.link_down(from, port, until),
+                    _ => network.tx_loss(from, port, until, LossModel::Every(every)),
+                }
+                .unwrap();
+            }
+        }
+        let mut times: Vec<u64> = (0..300).map(|_| random.below(40_000_000)).collect();
+        times.sort_unstable();
+        for (id, time) in (0..).zip(times) {
+            let (from, to) = (random.below(5) as u32, [1, 5][random.below(2) as usize]);
+            let flow = Flow {
+                class: Some(random.below(5) as u8),
+                ..Flow::new(HostId(to), id, 1 + random.below(20 * PAYLOAD))
+            };
+            if from != to {
+                (network.start(Time::from_ps(time), HostId(from), flow)).unwrap();
+            }
+        }
+        let ran = finish(network);
+        lost += ran.lost.0 + ran.lost.1;
+        let devices = (ran.nodes.switches.iter()).chain(&ran.nodes.hosts);
+        for port in devices.flat_map(|node| ran.run.node(*node).ports()) {
+            let used = [1, 2, 3, 4].map(|class| port.credits_used(Time::MAX, class));
+            assert!(
+                used.iter().all(|used| used.unwrap_or(0) == 0),
+                "{seed}: {used:?}"
+            );
+            assert_eq!(port.queue_length(), 0);
+        }
+    }
+    assert!(lost > 1_000, "{lost}");
+}
+
 /// 200 random flows on eight hosts under two spines, with credits for two to nine packets a
 /// port: none is dropped, no port holds more than its credits, and in the end every port has
 /// all its credits back. in classes with credits and one without
@@ -434,105 +619,59 @@ fn no_packet_is_dropped_and_every_credit_comes_back() {
         }
         let ran = finish(network);
         assert_eq!((ran.done.len(), ran.lost), (200, (0, 0)), "seed {seed}");
-        for (hosts, node) in [(false, &ran.nodes.switches[0]), (true, &ran.nodes.hosts[0])] {
-            let used = |port, class| match hosts {
-                true => ran
-                    .run
-                    .node(*node)
-                    .host()
-                    .unwrap()
-                    .credits_used(port, class),
-                false => ran
-                    .run
-                    .node(*node)
-                    .switch()
-                    .unwrap()
-                    .credits_used(port, class),
-            };
-            assert_eq!(
-                [used(0, 0), used(0, 1), used(0, 2)],
-                [None, Some(0), Some(0)]
-            );
+        for node in [&ran.nodes.switches[0], &ran.nodes.hosts[0]] {
+            let port = ran.run.node(*node).port(0);
+            let used = [0, 1, 2].map(|class| port.credits_used(Time::MAX, class));
+            assert_eq!(used, [None, Some(0), Some(0)]);
         }
         for node in &ran.nodes.switches {
             let switch = ran.run.node(*node).switch().unwrap();
-            for port in 0..switch.ports().len() as u32 {
-                assert_eq!(
-                    (switch.credits_used(port, 1), switch.credits_used(port, 2)),
-                    (Some(0), Some(0))
-                );
+            for port in switch.ports() {
+                let used = [1, 2].map(|class| port.credits_used(Time::MAX, class));
+                assert_eq!(used, [Some(0), Some(0)]);
             }
         }
     }
 }
 
-/// packets come the other way, `after` later. a CF_Update waits until 256 bytes of the one on
-/// the wire have left. a packet soon after makes up for its 8 bytes
+/// packets come the other way, `after` later. a CF_Update does not wait for the one on the wire,
+/// and one soon after makes up for its 8 bytes
 #[test]
-fn an_update_goes_into_a_packet_after_its_first_256_bytes() {
-    let (mut waited, mut went) = (0, 0);
-    for after in (100..SLOT).step_by(500) {
-        let buffer = with(cbfc(&[1], CreditLimit::PerClass(16)), 3);
-        let size = buffer.size + 1_000_000;
-        let mut network = hosts(Buffer { size, ..buffer }, &[1, 0, 1]);
-        // host 0 has credits for one packet at a time. host 1 sends in a class without credits
-        start(&mut network, 0, 2, 0, 3 * PAYLOAD);
-        let (dst, size) = (HostId(0), 100 * PAYLOAD);
-        let flow = Flow::new(dst, 0, size);
-        let at = Time::from_ps(after);
-        network.start(at, HostId(1), flow).unwrap();
-        let ran = finish(network);
-        // the first update finds the port idle and takes nothing. the second is due this long after
-        // a packet has begun with its 8 bytes of preamble
-        let on_wire = (TO_SWITCH + UPDATE - after) % SLOT;
-        let wait = (10 * (8 + 256)).max(on_wire) - on_wire;
-        let third = 2 * (TO_SWITCH + UPDATE) + wait;
-        let of = |host| ran.done.iter().find(|(src, ..)| *src == HostId(host));
-        let end = |time| Time::from_ps(time + TO_SWITCH + TO_HOST);
-        assert_eq!(of(0).unwrap().2, end(third), "after {after} ps");
-        assert_eq!(of(1).unwrap().2, end(after + 99 * SLOT + 2 * 80));
-        (waited, went) = (waited + u32::from(wait > 0), went + u32::from(wait == 0));
-    }
-    assert!(waited > 3 && went > 3, "{waited} {went}");
-}
-
-/// as above, with packets of 200 bytes and nothing between them. an update goes behind the one on
-/// the wire, though the next is due at that moment
-#[test]
-fn an_update_goes_behind_a_short_packet_and_ahead_of_the_next() {
-    let link = Link::new(LINK.speed, LINK.delay);
-    let to_switch = 10 * u64::from(PACKET) + 10_000 + 250_000;
-    let short = 200;
-    for after in (0..10 * short).step_by(250) {
-        let buffer = with(cbfc(&[1], CreditLimit::PerClass(16)), 3);
-        let size = buffer.size + 1_000_000;
-        let mut network = Network::new(1);
-        network.buffer(Buffer { size, ..buffer });
-        let switch = network.switch(LATENCY);
-        for (class, bytes) in [(1, PACKET), (0, short as u32), (1, PACKET)] {
-            let host = OpenLoop::new(open_loop::Config {
-                mss: bytes - HEADER,
-                class,
-                ..OPEN_LOOP
-            });
-            let queues = (&QUEUES[..], &QUEUES[..]);
-            network.host(switch, link, queues, host, ()).unwrap();
+fn an_update_goes_at_once_and_a_later_packet_makes_up_for_it() {
+    for (bytes, step) in [(PACKET, 500), (200, 125)] {
+        let slot = 10 * u64::from(20 + bytes);
+        for after in (100..slot).step_by(step) {
+            let buffer = with(cbfc(&[1], CreditLimit::PerClass(16)), 3);
+            let size = buffer.size + 1_000_000;
+            let mut network = Network::new(1);
+            network.buffer(Buffer { size, ..buffer });
+            let switch = network.switch(LATENCY);
+            for (class, bytes) in [(1, PACKET), (0, bytes), (1, PACKET)] {
+                let mss = bytes - HEADER;
+                let config = open_loop::Config {
+                    mss,
+                    class,
+                    ..OPEN_LOOP
+                };
+                let host = OpenLoop::new(config);
+                let queues = (&QUEUES[..], &QUEUES[..]);
+                network.host(switch, LINK, queues, host, ()).unwrap();
+            }
+            // host 0 has credits for one packet at a time. host 1 sends in a class without credits
+            start(&mut network, 0, 2, 0, 3 * PAYLOAD);
+            let back = Flow::new(HostId(0), 0, 1_000 * u64::from(bytes - HEADER));
+            let at = Time::from_ps(after);
+            network.start(at, HostId(1), back).unwrap();
+            let ran = finish(network);
+            let of = |host| ran.done.iter().find(|(src, ..)| *src == HostId(host));
+            let end = |time| Time::from_ps(time + TO_SWITCH + TO_HOST);
+            assert_eq!(of(0).unwrap().2, end(2 * (TO_SWITCH + UPDATE)));
+            let alone = after + 999 * slot + 2 * 10 * u64::from(8 + bytes) + 2 * 10_000 + 250_000;
+            let late = of(1).unwrap().2.as_ps() - alone;
+            // the first of 3 may still find the wire idle
+            let first = u64::from(after <= 10 * u64::from(PACKET - bytes));
+            assert_eq!(late, (2 + first) * 80, "{bytes} bytes, after {after} ps");
         }
-        // host 0 has credits for one packet at a time
-        start(&mut network, 0, 2, 0, 3 * PAYLOAD);
-        let back = Flow::new(HostId(0), 0, 1_000 * (short - u64::from(HEADER)));
-        network
-            .start(Time::from_ps(after), HostId(1), back)
-            .unwrap();
-        let ran = finish(network);
-        let of = |host| ran.done.iter().find(|(src, ..)| *src == HostId(host));
-        let to_host = 10 * u64::from(PACKET) + 10_000;
-        let earliest = 2 * (to_switch + UPDATE) + to_switch + to_host;
-        let late = of(0).unwrap().2.as_ps() - earliest;
-        assert!(late <= 2 * 10 * short, "{late} ps for start {after}");
-        // 3 updates have gone between its packets, 8 bytes each
-        let end = after + 10 * short * 1_000 + 10_000 + 250_000 + 10 * short + 10_000;
-        assert_eq!(of(1).unwrap().2.as_ps() - end, 3 * 80, "start {after}");
     }
 }
 

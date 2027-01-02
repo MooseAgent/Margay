@@ -145,8 +145,8 @@ pub struct Fields<Shim = ()> {
     pub shim: Shim,
 }
 
-/// a packet at the program of a switch: its `Fields`, where its headers are, and where it came in. a
-/// program sends, drops or consumes each once. a clone is for the copy of a run, and
+/// a packet at the program of a switch: its `Fields`, where its headers are, and where it came in.
+/// a program sends, drops or consumes each once. a clone is for the copy of a run, and
 /// `Asic::replicate` makes another packet
 #[must_use]
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -240,8 +240,8 @@ impl State {
 /// `bytes` of a packet, as its fields have them
 #[inline(always)]
 fn on_the_wire(bytes: u32) -> u16 {
-    // in one comparison. a packet of no bytes would leave in no time, and a port counts on an end of
-    // each transmission
+    // in one comparison. a packet of no bytes would leave in no time, and a port counts on an end
+    // of each transmission
     assert!(
         bytes.wrapping_sub(1) < u16::MAX.into(),
         "a packet has 1 to 65,535 bytes, and not {bytes}"

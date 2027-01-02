@@ -135,6 +135,10 @@ impl<M: Copy, B, R> Outbox<M, B, R> {
         }
     }
 
+    pub(super) fn begin_pass(&mut self, pass: u64) {
+        self.mailboxes.begin_pass(pass, &mut self.edges);
+    }
+
     #[inline(always)]
     pub(super) fn begin(&mut self, from: u64, at: At) {
         (self.from, self.began, self.at) = (from, from, at);

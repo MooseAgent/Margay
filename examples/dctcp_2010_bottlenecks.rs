@@ -1,11 +1,11 @@
 //! DCTCP over two bottlenecks (Alizadeh et al., SIGCOMM 2010, Section 4.1, Figure 17):
 //!   cargo run --release --features mimalloc --example dctcp_2010_bottlenecks
-//! two switches with a 10 Gb/s link between them, every host on 1 Gb/s. 10 senders at the first switch
-//! (S1) and 10 at the second (S3) send to one receiver at the second (R1). 20 more at
-//! the first (S2) each send to a receiver of their own at the second (R2). the link
-//! between the switches and the link to R1 are both asked for more than they carry, and
-//! the flows of S1 cross both. the paper measured 46 Mb/s for a sender of S1, 54 for
-//! one of S3 and about 475 for one of S2, on a testbed.
+//! two switches with a 10 Gb/s link between them, every host on 1 Gb/s. 10 senders at the first
+//! switch (S1) and 10 at the second (S3) send to one receiver at the second (R1). 20 more at the
+//! first (S2) each send to a receiver of their own at the second (R2). the link between the
+//! switches and the link to R1 are both asked for more than they carry, and the flows of S1 cross
+//! both. the paper measured 46 Mb/s for a sender of S1, 54 for one of S3 and about 475 for one of
+//! S2, on a testbed.
 //! with two arguments receivers acknowledge every second segment, as the testbed's did:
 //!   cargo run --release --features mimalloc --example dctcp_2010_bottlenecks -- 1 10
 //! is a wait of 1 ms for a lone segment, and a RTO of 10 ms at least

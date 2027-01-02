@@ -11,14 +11,14 @@ use crate::kernel::{
     Bucket, Delivery, Duration, Effects, Group, InEdge, Key, OutEdge, Slot, SortedGroup, Store,
     Time,
 };
-use crate::model::buffer::{SENT, Shared};
-use crate::model::cbfc::CF_UPDATE;
+use crate::model::buffer::{Changes, NOWHERE, SENT, Shared};
+use crate::model::cbfc::CreditUpdate;
 use crate::model::packet::{Control, Descriptor, Fields, Frame};
 use crate::model::port::{Admission, EgressHandler, HeldBy, Outage, Port, Scratch};
 use crate::model::program::{EgressHop, EgressMetadata, HeadersOf, Program};
 use crate::model::{Loss, Record, Wire};
 
-/// `Bucket::kind` of what is neither a packet nor a CF_Update
+/// `Bucket::kind` of what is no packet
 const NO_PACKET: u32 = 63;
 
 /// for fewer packets `Port::run_batch` takes longer than one call for each
@@ -40,6 +40,7 @@ impl<H, S: Program<H>> Switch<H, S> {
         let hardware = &mut self.data_plane.hardware;
         let part = &mut self.parts[inbox.part() as usize];
         let next = part.run_all::<SHARED, H, S, I, R, A>(hardware, inbox, out);
+        hardware.settle::<SHARED>();
         next.min(self.timers.next())
     }
 
@@ -91,16 +92,18 @@ impl<H, S: Program<H>> Switch<H, S> {
         if is_joined {
             return self.run_in_order(inbox, out);
         }
-        let next = parts[0].run_all::<SHARED, H, S, I, R, A>(&mut data_plane.hardware, inbox, out);
+        let hardware = &mut data_plane.hardware;
+        let next = parts[0].run_all::<SHARED, H, S, I, R, A>(hardware, inbox, out);
+        hardware.settle::<SHARED>();
         next.min(timers.next())
     }
 }
 
 impl Part {
-    /// runs each port with what is in its group, to the end of the visit. returns when the first
-    /// is due after that
+    /// runs each port to the end of the visit, with what is in its group. returns when the first is
+    /// due after that
     #[inline(always)]
-    fn run_all<const SHARED: bool, H, S: Program<H>, I, R, A>(
+    pub(super) fn run_all<const SHARED: bool, H, S: Program<H>, I, R, A>(
         &mut self,
         hardware: &mut Hardware<H, S>,
         inbox: &mut InboxOf<H, S, I>,
@@ -110,11 +113,10 @@ impl Part {
             departures, others, ..
         } = self;
         let until = inbox.until();
-        departures.leave_all();
-        if inbox.count() >= hardware.ports.len() {
-            hardware.prefetch();
-        }
-        let mut next = Time::MAX;
+        hardware.prefetch(inbox.count());
+        let mut next = departures.run_without_messages(inbox, |port, none| {
+            hardware.run_port::<SHARED, R, A>(port, none, until, out)
+        });
         while let Some((port, mut arrivals)) = inbox.next_group() {
             if port as usize == hardware.ports.len() {
                 hardware.drop_undeliverable(&mut arrivals, out);
@@ -138,16 +140,9 @@ impl Part {
                 }
                 continue;
             }
-            departures.left.remove(port);
             let due = hardware.run_port::<SHARED, R, A>(port, &mut arrivals, until, out);
             departures.set(port, due);
             next = next.min(due);
-        }
-        next = next.min(departures.run_left(|port| {
-            hardware.run_port::<SHARED, R, A>(port, &mut inbox.empty_group(), until, out)
-        }));
-        if SHARED && let Some(shared) = &mut hardware.buffer {
-            shared.settle();
         }
         next
     }
@@ -160,24 +155,23 @@ impl<H, S: Program<H>> Hardware<H, S> {
     /// gives each packet to the group of the port that it leaves at
     #[inline(always)]
     pub fn group<I>(&mut self, inbox: &mut InboxOf<H, S, I>) {
-        let (routes, turns) = (&self.routes, &mut self.turns);
-        let ports = self.ports.len() as u32;
+        let count = self.ports.len() as u32;
         // a packet that goes no further is of no port, and what is no packet is about the port
         // it comes in at
         inbox.group_by(
-            ports as usize + 1,
+            count as usize + 1,
             #[inline(always)]
-            |from, frame| {
-                let nowhere = (ports, 0, 0);
+            |from, frame, notes| {
+                let nowhere = (count, 0, 0);
                 let (group, kind, size) = match frame {
                     Frame::Packet(packet) => match packet.goes_on() {
                         true => {
                             let ends = (packet.src(), packet.dst());
-                            let port = routes.after(ends, packet.entropy_mut(), || {
-                                &mut turns[from.edge().0 as usize]
+                            let port = self.routes.after(ends, packet.entropy_mut(), || {
+                                &mut self.turns[from.edge().0 as usize]
                             });
                             match port {
-                                Some(port) if port < ports => {
+                                Some(port) if port < count => {
                                     (port, packet.class().into(), packet.bytes())
                                 }
                                 _ => {
@@ -188,14 +182,20 @@ impl<H, S: Program<H>> Hardware<H, S> {
                         }
                         false => nowhere,
                     },
-                    // the edges for control ordered sets come after those for packets
-                    Frame::Control(Control::Credits(..)) => {
-                        let edge = from.edge().0;
-                        (edge.checked_sub(ports).unwrap_or(edge), CF_UPDATE, 0)
+                    Frame::Control(Control::Credits(update, counts)) => {
+                        match (*update, &self.credits) {
+                            (CreditUpdate::Freed, Some(credits)) => {
+                                credits.keep(from, *counts, notes);
+                            }
+                            (update, _) => {
+                                self.credits(from.time(), from.edge(), (update, *counts));
+                            }
+                        }
+                        return None;
                     }
                     Frame::Control(_) => (from.edge().0, NO_PACKET, 0),
                 };
-                Bucket { group, kind, size }
+                Some(Bucket { group, kind, size })
             },
         );
     }
@@ -211,21 +211,33 @@ impl<H, S: Program<H>> Hardware<H, S> {
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let at = &mut self.ports[port as usize];
-        if arrivals.is_empty() && at.due() > until {
-            return at.due();
-        }
-        let mut shared = self.buffer.as_deref_mut().filter(|_| SHARED);
-        let has_watermark = shared
-            .as_ref()
-            .is_some_and(|shared| shared.watermark().is_some());
         let is_simple = at.is_plain() || at.takes_turns();
-        if is_simple && arrivals.len() >= Self::LEAST && !has_watermark {
+        if is_simple && arrivals.len() >= Self::LEAST {
             let before = at.queue_length();
             let handler = &mut Egress::<H, S>(&mut self.registers[port as usize], 0);
-            if at.run_uncongested(arrivals, until, out, handler, &mut ()) {
-                if let Some(shared) = &mut shared {
-                    shared.count_all((port, at), (before, at.queue_length()), arrivals);
+            let is_done = match &mut self.buffer {
+                Some(shared) if SHARED && shared.takes_notes() => {
+                    let arrivals = &*arrivals;
+                    shared.rose(arrivals.size());
+                    let changes = &mut Changes {
+                        shared,
+                        port,
+                        arrivals,
+                    };
+                    at.run_uncongested(arrivals, until, out, handler, changes)
                 }
+                shared => {
+                    let is_done = at.run_uncongested(arrivals, until, out, handler, &mut ());
+                    if SHARED
+                        && is_done
+                        && let Some(shared) = shared
+                    {
+                        shared.count_all((port, at), (before, at.queue_length()), arrivals);
+                    }
+                    is_done
+                }
+            };
+            if is_done {
                 return at.due();
             }
         }
@@ -380,7 +392,7 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Execution<H
     #[inline(always)]
     fn catch_up(&mut self, hardware: &mut Hardware<H, S>, port: u32) {
         let has_arrivals = self.inbox.has_messages(port);
-        if has_arrivals || hardware.ports[port as usize].due().as_ps() <= self.until {
+        if has_arrivals || self.departures.due(port).as_ps() <= self.until {
             self.run_behind(hardware, port);
         }
     }
@@ -392,9 +404,7 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Execution<H
         for port in 0..hardware.ports.len() as u32 {
             self.catch_up(hardware, port);
         }
-        if SHARED && let Some(shared) = &mut hardware.buffer {
-            shared.settle();
-        }
+        hardware.settle::<SHARED>();
         self.is_joined = true;
     }
 
@@ -403,7 +413,11 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Execution<H
     fn prepare(&mut self, hardware: &mut Hardware<H, S>, port: u32) {
         match SHARED {
             true => self.join(hardware),
-            false => self.catch_up(hardware, port),
+            false => {
+                self.catch_up(hardware, port);
+                // a port does not say that it has less to send
+                self.departures.set(port, Time::ZERO);
+            }
         }
     }
 
@@ -460,8 +474,8 @@ impl<const SHARED: bool, const FEW: bool, H, S: Program<H>, I, R, A> Wire
     }
 
     #[inline(always)]
-    fn due(&mut self, _: Time, port: u32) {
-        self.departures.expect(port);
+    fn due(&mut self, at: Time, port: u32) {
+        self.departures.set(port, at);
     }
 
     fn lost(&mut self, now: Time, loss: impl Fn() -> Loss) {
@@ -533,7 +547,7 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
             }
             let before = self.at.queue_length();
             self.at.tx_done(due, &mut self.wire);
-            self.count_sent((due, SENT), before);
+            self.count_sent((due, SENT | u64::from(self.wire.port)), before);
         }
     }
 
@@ -552,13 +566,17 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
                 let (class, bytes) = (packet.class(), packet.bytes());
                 let packet = (&mut packet, headers);
                 let admission = at.admit(now, class, packet, |_, _| u64::MAX, wire);
-                if SHARED && let Some(shared) = &mut wire.shared {
-                    let after = at.queue_length();
-                    shared.count((now, rank), before, after);
+                let after = at.queue_length();
+                if SHARED
+                    && after != before
+                    && let Some(shared) = &mut wire.shared
+                {
+                    let slot = match admission == Admission::Accepted && after > before {
+                        true => shared.holds((from, class), (wire.port, class), bytes),
+                        false => NOWHERE,
+                    };
+                    shared.count((now, rank), slot, after as i64 - before as i64);
                     wire.most = wire.most.max(after);
-                    if admission == Admission::Accepted && after > before {
-                        shared.stored((from, class), (wire.port, class), bytes);
-                    }
                 }
             }
             (&Frame::Control(Control::Pause { class, paused }), _) => {
@@ -586,8 +604,9 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> PortRun<'_, SHARED, H, S, R, A>
             && let Some(shared) = &mut self.wire.shared
         {
             let class = self.at.last_class();
-            shared.count(when, before, after);
-            shared.released(self.wire.port, class);
+            let left = shared.lets_go(self.wire.port, class);
+            let slot = left.map_or(NOWHERE, |(slot, _)| slot);
+            shared.count(when, slot, after as i64 - before as i64);
         }
     }
 }
@@ -643,18 +662,20 @@ impl<const SHARED: bool, H, S: Program<H>, R, A> Wire for PortWire<'_, SHARED, H
         (before, after): (u64, u64),
     ) {
         if SHARED && let Some(shared) = &mut self.shared {
-            shared.count((now, rank.into()), before, after);
-            self.most = self.most.max(after);
             let bytes = (after - before) as u32;
-            shared.stored((from.0, class), (self.port, class), bytes);
+            let slot = shared.holds((from.0, class), (self.port, class), bytes);
+            shared.count((now, rank.into()), slot, bytes.into());
+            self.most = self.most.max(after);
         }
     }
 
     #[inline(always)]
     fn leaves(&mut self, now: Time, class: u8, (before, after): (u64, u64)) {
         if SHARED && let Some(shared) = &mut self.shared {
-            shared.count((now, SENT), before, after);
-            shared.released(self.port, class);
+            let left = shared.lets_go(self.port, class);
+            let slot = left.map_or(NOWHERE, |(slot, _)| slot);
+            let when = (now, SENT | u64::from(self.port));
+            shared.count(when, slot, after as i64 - before as i64);
         }
     }
 

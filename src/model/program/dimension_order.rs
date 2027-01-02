@@ -1,8 +1,8 @@
 //! dimension-order routing on a `Torus`: a packet goes the shorter way around a ring of the first
-//! dimension, then of the next. with credits or PFC the packets of a ring can fill every buffer on it
-//! and wait for each other. so the first switch of a ring is its dateline: a packet that passes it goes
-//! on in the class after its own, in which none enters the ring. these 2 classes are the virtual
-//! channels of Dally and Seitz (1987)
+//! dimension, then of the next. with credits or PFC the packets of a ring can fill every buffer on
+//! it and wait for each other. so the first switch of a ring is its dateline: a packet that passes
+//! it goes on in the class after its own, in which none enters the ring. these 2 classes are the
+//! virtual channels of Dally and Seitz (1987)
 
 use super::{Asic, Descriptor, Events, Program};
 use crate::model::directory::Directory;

@@ -4,9 +4,9 @@ A release is a version of the `margay` crate on crates.io and a GitHub release w
 
 ## Making a release
 
-Raise `version` in `Cargo.toml` and run `cargo check`, which updates `Cargo.lock`. CI fails if the two differ. A published version is final: crates.io takes each version once, and GitHub locks the tag of an immutable release. A mistake is fixed by the next version.
+Raise `version` in `Cargo.toml` and run `cargo check`, there and in `bindings/c`, which updates both `Cargo.lock`. CI fails if one of them differs. A published version is final: crates.io takes each version once, and GitHub locks the tag of an immutable release. A mistake is fixed by the next version.
 
-Two workflows say what the version costs. `performance` with 6 layouts compares it with the one before and with 0.0.18, the fastest so far at plain forwarding: steps too small to see add up. If the speed has changed, `speeds` measures all that [performance.md](performance.md) reports, which takes 2.5 hours, and `benches/page.py` puts it into the tables. The ranges that it prints are for the text there and in the README.
+Two workflows say what the version costs. `performance` with 6 layouts compares it with the one before and with the fastest so far, 0.0.31: steps too small to see add up. If the speed has changed, `speeds` measures all that [performance.md](performance.md) reports, which takes 2.5 hours, and `benches/page.py` puts it into the tables. The ranges that it prints are for the text there and in the README.
 
 ## CI jobs
 

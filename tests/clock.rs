@@ -30,8 +30,8 @@ const OPEN_LOOP: open_loop::Config = open_loop::Config {
 };
 
 /// a packet every 100 ns from rack 0 to rack 1, whose only way is a circuit of a rotor in one slot
-/// of three: 90 us of light in every 300, 4 times. how many arrive, and how many meet no circuit, if
-/// the racks have `clock` and the schedule allows for `error`
+/// of three: 90 us of light in every 300, 4 times. how many arrive, and how many meet no circuit,
+/// if the racks have `clock` and the schedule allows for `error`
 fn over_a_rotor(clock: Clock, error: Duration) -> (u64, u64) {
     let mut network = Network::with_program(1, Clocked::new(clock, ScheduledRouting::default()));
     let ocs = network.ocs(US(10));

@@ -30,7 +30,9 @@ pub struct Inbox<'a, M, I> {
     order: &'a mut Order,
     /// `items` are in order
     plain: bool,
-    /// messages taken, and the time of the next in order
+    /// messages that are in order or to be put in it, how many of them were taken, and the time of
+    /// the next
+    sorted: usize,
     taken: usize,
     next: u64,
 }
@@ -90,12 +92,15 @@ pub(super) struct Order {
     last: u64,
     /// for `Inbox::group_by`, by group
     groups: Vec<Kinds>,
-    /// a bit for each group that has a message and was not given yet, and the word to go on at
+    /// for `Inbox::empty_group`. elsewhere, as few visits need it
+    no_messages: Box<Kinds>,
+    /// a bit for each group that has a message or a note and was not given yet, and the word to go
+    /// on at
     nonempty: Vec<u64>,
     word: usize,
     /// the group given last, whose messages are still there. `usize::MAX`: none
     given: usize,
-    /// messages in groups that are still to be given
+    /// messages and notes in groups that are still to be given
     grouped: usize,
 }
 
@@ -105,6 +110,7 @@ const KINDS: usize = 64;
 struct Kinds {
     /// a bit for each kind that has a message
     kinds: u64,
+    notes: Vec<Note>,
     by_kind: [KeyList; KINDS],
 }
 
@@ -112,6 +118,7 @@ impl Default for Kinds {
     fn default() -> Kinds {
         Kinds {
             kinds: 0,
+            notes: Vec::new(),
             by_kind: std::array::from_fn(|_| KeyList::default()),
         }
     }
@@ -131,6 +138,7 @@ impl Kinds {
         for kind in ones(std::mem::take(&mut self.kinds)) {
             self.by_kind[kind].keys.clear();
         }
+        self.notes.clear();
     }
 }
 
@@ -145,7 +153,7 @@ impl Order {
 
     #[inline(always)]
     fn assign(&mut self, key: Key, Bucket { group, kind, size }: Bucket) {
-        let Kinds { kinds, by_kind } = &mut self.groups[group as usize];
+        let Kinds { kinds, by_kind, .. } = &mut self.groups[group as usize];
         let list = &mut by_kind[kind as usize];
         if list.keys.is_empty() {
             *kinds |= 1 << kind;
@@ -153,6 +161,46 @@ impl Order {
         }
         list.size += u64::from(size);
         list.keys.push(key);
+    }
+}
+
+/// a number that a node keeps in a group in place of a message, behind the time of that: in ps
+/// after `Group::base`
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Note(u64);
+
+impl Note {
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.0 as u32
+    }
+
+    /// ps after `Group::base`
+    #[inline(always)]
+    pub(crate) fn after(self) -> u64 {
+        self.0 >> 32
+    }
+}
+
+/// where a node puts what it keeps of the messages that it takes in `Inbox::group_by`
+pub struct Notes<'a>(&'a mut Order);
+
+impl Notes<'_> {
+    /// a number for `Group::notes` of a group, with the time of the message from `origin`
+    #[inline(always)]
+    pub fn add(&mut self, group: u32, origin: Origin, number: u32) {
+        let Order {
+            groups,
+            nonempty,
+            grouped,
+            ..
+        } = &mut *self.0;
+        let notes = &mut groups[group as usize].notes;
+        if notes.is_empty() {
+            nonempty[group as usize / 64] |= 1 << (group % 64);
+        }
+        notes.push(Note(origin.key.after() << 32 | u64::from(number)));
+        *grouped += 1;
     }
 }
 
@@ -166,17 +214,25 @@ pub struct Bucket {
     pub size: u32,
 }
 
-/// the edge that brings a message. says which when asked, as few need it
+/// where a message comes from, and when. says so when asked, as few need it
 #[derive(Clone, Copy)]
 pub struct Origin {
     code: u32,
     codes: Codes,
+    key: Key,
+    base: u64,
 }
 
 impl Origin {
+    /// the edge that brings it
     #[inline(always)]
     pub fn edge(self) -> InEdge {
         self.codes.edge(self.code)
+    }
+
+    #[inline(always)]
+    pub fn time(self) -> Time {
+        Time::from_ps(self.base + self.key.after())
     }
 }
 
@@ -208,9 +264,24 @@ impl Key {
         Key(self.0.saturating_add(1))
     }
 
+    /// later than the messages that come so many ps after `Group::base`, and than no others
+    #[inline(always)]
+    pub(crate) fn behind(after: u64) -> Key {
+        match after >> 32 {
+            0 => Key(after << 32 | u64::from(u32::MAX)),
+            _ => Key::NEVER,
+        }
+    }
+
     #[inline(always)]
     pub fn place(self) -> Place {
         Place(u32::from(self.0 as u16))
+    }
+
+    /// among all that the node gets at that time
+    #[inline(always)]
+    pub(crate) fn rank(self) -> u32 {
+        self.0 as u32
     }
 
     /// ps after `Group::base`
@@ -229,6 +300,7 @@ impl Place {
 
 /// the messages of one group that a node has made with `Inbox::group_by`
 pub struct Group<'a, M> {
+    notes: &'a [Note],
     by_kind: &'a mut [KeyList; KINDS],
     kinds: u64,
     count: usize,
@@ -265,6 +337,12 @@ impl<M: Copy> Group<'_, M> {
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.count == 0
+    }
+
+    /// what the node has kept of messages that it took, in order of time and then of the numbers
+    #[inline(always)]
+    pub fn notes(&self) -> &[Note] {
+        self.notes
     }
 
     /// no message comes before
@@ -354,10 +432,15 @@ impl<M: Copy> SortedGroup<'_, M> {
         Some((Time::from_ps(self.base + key.after()), key.place()))
     }
 
-    /// the place of message `nth` among all that the node gets at that time, in any group
+    /// `Key::rank` of message `nth`
     #[inline(always)]
     pub(crate) fn rank(&self, nth: usize) -> u32 {
-        self.keys[nth].0 as u32
+        self.keys[nth].rank()
+    }
+
+    #[inline(always)]
+    pub(crate) fn keys(&self) -> &[Key] {
+        self.keys
     }
 
     /// a place that no message has, and none after it
@@ -422,6 +505,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             inputs,
             plain: items.len() < 2 || edges < 2,
             next: if items.is_empty() { END } else { from },
+            sorted: items.len(),
             items,
             base,
             codes,
@@ -475,6 +559,35 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         self.next = self.time(self.taken);
     }
 
+    /// the same without those that `takes` takes. it gets those over one edge as they were sent
+    #[inline(always)]
+    pub fn sort_others(&mut self, mut takes: impl FnMut(Origin, &M) -> bool) {
+        let (first, codes, base) = (self.first_key(), self.codes, self.base);
+        let has_ranks = self.items.len() <= PLACES;
+        let Order { keys, last, .. } = &mut *self.order;
+        keys.clear();
+        *last = 0;
+        for (place, item) in (0..).zip(self.items.iter()) {
+            let time = (u64::from(item.time) << 32).wrapping_add(first);
+            let from = Origin {
+                code: item.code,
+                codes,
+                key: Key(time),
+                base,
+            };
+            match takes(from, &item.message) {
+                true => *last = time.max(*last),
+                false if has_ranks => keys.push(key(first + place, item)),
+                false => keys.push(time | place),
+            }
+        }
+        (self.plain, self.sorted) = (false, keys.len());
+        self.sort_keys();
+        let order = &mut *self.order;
+        order.last = order.keys.last().map_or(0, |key| *key).max(order.last);
+        self.next = self.time(0);
+    }
+
     /// what `key` adds to the time of a message
     #[inline(always)]
     fn first_key(&self) -> u64 {
@@ -483,17 +596,27 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     fn make_keys(&mut self) {
         let first = self.first_key();
-        let Order { keys, places, .. } = &mut *self.order;
+        let Order { keys, .. } = &mut *self.order;
         keys.clear();
         let items = (0..).zip(self.items.iter());
         if self.items.len() <= PLACES {
-            *places = PLACES as u64 - 1;
             keys.extend(items.map(|(place, item)| key(first + place, item)));
+        } else {
+            let after = |item: &Item<M>| (u64::from(item.time) << 32).wrapping_add(first);
+            keys.extend(items.map(|(place, item)| after(item) | place));
+        }
+        self.sort_keys();
+    }
+
+    /// they have ranks if there are few
+    #[inline(always)]
+    fn sort_keys(&mut self) {
+        let Order { keys, places, .. } = &mut *self.order;
+        if self.items.len() <= PLACES {
+            *places = PLACES as u64 - 1;
             sort(keys);
         } else {
             *places = u32::MAX.into();
-            let after = |item: &Item<M>| (u64::from(item.time) << 32).wrapping_add(first);
-            keys.extend(items.map(|(place, item)| after(item) | place));
             keys.sort_unstable_by_key(|key| {
                 let Item { time, code, .. } = self.items[*key as u32 as usize];
                 (key >> 32, rank(time, code), *key)
@@ -506,7 +629,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     fn time(&self, nth: usize) -> u64 {
         match self.plain {
             true => (self.items.get(nth)).map_or(END, |item| item.time(self.base)),
-            false if nth < self.items.len() => self.base + (self.order.keys[nth] >> 32),
+            false if nth < self.sorted => self.base + (self.order.keys[nth] >> 32),
             false => END,
         }
     }
@@ -527,7 +650,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     #[inline(always)]
     fn place(&self, nth: usize) -> Option<usize> {
-        (nth < self.items.len()).then(|| match self.plain {
+        (nth < self.sorted).then(|| match self.plain {
             true => nth,
             false => (self.order.keys[nth] & self.order.places) as usize,
         })
@@ -559,23 +682,36 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     /// for a node whose parts share nothing: puts the messages in so many groups, and by kind in
     /// each, and `next_group` gives one group after the other. that takes less than to put them
-    /// all in order. `which` may change a message. it gets those over one edge as they were sent
+    /// all in order. `which` may change a message, or take it and give no group, and leave notes in
+    /// groups. it gets those over one edge as they were sent
     #[inline(always)]
-    pub fn group_by(&mut self, groups: usize, mut which: impl FnMut(Origin, &mut M) -> Bucket) {
+    pub fn group_by(
+        &mut self,
+        groups: usize,
+        mut which: impl FnMut(Origin, &mut M, &mut Notes) -> Option<Bucket>,
+    ) {
         let (first, codes) = (self.first_key(), self.codes);
         self.set_groups(groups);
-        self.taken = self.items.len();
+        self.taken = self.sorted;
         let order = &mut *self.order;
         order.last = 0;
+        order.grouped = self.items.len();
         for (place, item) in (0..).zip(self.items.iter_mut()) {
+            let key = Key(key(first + place, item));
             let from = Origin {
                 code: item.code,
                 codes,
+                key,
+                base: self.base,
             };
-            let bucket = which(from, &mut item.message);
-            order.assign(Key(key(first + place, item)), bucket);
+            match which(from, &mut item.message, &mut Notes(order)) {
+                Some(bucket) => order.assign(key, bucket),
+                None => {
+                    order.last = order.last.max(key.0);
+                    order.grouped -= 1;
+                }
+            }
         }
-        order.grouped = self.items.len();
     }
 
     /// makes room for so many groups, all without a message
@@ -599,7 +735,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
                 let item = self.items.get(self.taken)?;
                 key(self.first_key() + self.taken as u64, item)
             }
-            false if self.taken < self.items.len() => self.order.keys[self.taken],
+            false if self.taken < self.sorted => self.order.keys[self.taken],
             false => return None,
         };
         self.taken += 1;
@@ -614,6 +750,12 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         (self.codes.edge(item.code), item.body, &mut item.message)
     }
 
+    /// when a message that was taken comes
+    #[inline(always)]
+    pub(crate) fn time_of(&self, key: Key) -> Time {
+        Time::from_ps(self.base + key.after())
+    }
+
     #[inline(always)]
     pub fn delivery(&self, key: Key) -> Delivery<M> {
         self.items[key.place().index()].at(self.base, self.codes)
@@ -623,6 +765,12 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
     #[inline(always)]
     pub fn has_messages(&self, group: u32) -> bool {
         self.order.nonempty[group as usize / 64] >> (group % 64) & 1 != 0
+    }
+
+    /// the same of 64 groups, a bit each
+    #[inline(always)]
+    pub(crate) fn with_messages(&self, word: usize) -> u64 {
+        self.order.nonempty[word]
     }
 
     /// puts a message that was taken in a group (`set_groups`), for `next_group` or `group`
@@ -673,7 +821,11 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             ..
         } = &mut *self.order;
         *given = group;
-        let Kinds { kinds, by_kind } = &mut groups[group];
+        let Kinds {
+            kinds,
+            notes,
+            by_kind,
+        } = &mut groups[group];
         let (mut left, mut count, mut size) = (*kinds, 0, 0);
         while left != 0 {
             let KeyList { keys, size: add } = &mut by_kind[left.trailing_zeros() as usize];
@@ -685,8 +837,12 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
             *last = keys.last().map_or(0, |key| key.0).max(*last);
             left &= left - 1;
         }
-        *grouped -= count;
+        *grouped -= count + notes.len();
+        if notes.len() > 1 {
+            sort(notes);
+        }
         Group {
+            notes,
             by_kind,
             kinds: *kinds,
             count,
@@ -699,12 +855,9 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     /// a group without messages, for what a node has kept
     pub fn empty_group(&mut self) -> Group<'_, M> {
-        self.order.clear();
-        if self.order.groups.is_empty() {
-            self.order.groups.push(Kinds::default());
-        }
         Group {
-            by_kind: &mut self.order.groups[0].by_kind,
+            notes: &[],
+            by_kind: &mut self.order.no_messages.by_kind,
             kinds: 0,
             count: 0,
             size: 0,
@@ -716,7 +869,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
 
     /// nothing is left that is due
     pub(super) fn is_empty(&self) -> bool {
-        let is_taken = self.taken == self.items.len() && self.order.grouped == 0;
+        let is_taken = self.taken == self.sorted && self.order.grouped == 0;
         is_taken && self.next_input() == Time::MAX
     }
 

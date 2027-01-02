@@ -11,8 +11,9 @@
 //! the GPUs need them, or during the computation before that with `early=backward`, where the
 //! forward pass has shown the demand, and with `early=both`, where it is predicted too.
 //! on `fabric=fat-tree` every GPU has a NIC at a fat tree, with links between switches that are
-//! `over` times as slow. `transport=ue` sprays the packets of Ultra Ethernet. prints the time of the
-//! iteration, the mean of an exchange between the servers, and how long GPUs waited for circuits
+//! `over` times as slow. `transport=ue` sprays the packets of Ultra Ethernet. prints the time of
+//! the iteration, the mean of an exchange between the servers, and how long GPUs waited for
+//! circuits
 
 mod options;
 

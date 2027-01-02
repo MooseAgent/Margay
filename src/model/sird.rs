@@ -1,9 +1,9 @@
 //! SIRD (Prasopoulos et al., NSDI 2025), with a flow as one message. a receiver gives credit for
 //! its own link, and never has more than B of it out, so B less a BDP is all that can queue there.
 //! uplinks of senders and the core are not its own: there it goes by marks, those of the switches
-//! and a bit that a sender sets while it has more credit than it can use. DCTCP's rule makes a limit
-//! for each sender out of each of the two, and the lower one counts. a short message goes without
-//! credit, and counts as if it had some.
+//! and a bit that a sender sets while it has more credit than it can use. DCTCP's rule makes a
+//! limit for each sender out of each of the two, and the lower one counts. a short message goes
+//! without credit, and counts as if it had some.
 //! credit counts what a packet takes of a link. it is for a sender, which uses it for any of its
 //! messages to that receiver
 

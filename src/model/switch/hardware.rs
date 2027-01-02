@@ -2,11 +2,10 @@
 
 use super::asic::Execution;
 use super::{InboxOf, OutboxOf, undeliverable};
-use crate::kernel::{Duration, Group, OutEdge, Slot, Time};
-use crate::model::buffer::Shared;
-use crate::model::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
+use crate::kernel::{Duration, Group, InEdge, OutEdge, Slot, Time};
+use crate::model::buffer::{Coupling, Shared};
+use crate::model::cbfc::{CreditCounts, CreditUpdate, SwitchCredits};
 use crate::model::directory::{DeviceId, Directory};
-use crate::model::loss::PacketLoss;
 use crate::model::packet::{Address, Control, Descriptor, Fields, Frame, SwitchId};
 use crate::model::port::{Admission, HeldBy, Outage, Port, Scratch};
 use crate::model::port_set::PortSet;
@@ -23,7 +22,7 @@ pub(in crate::model) struct Specification<Shim> {
     pub ports: Vec<Port<Shim>>,
     pub routes: Routes,
     pub buffer: Option<Box<Shared>>,
-    pub credits: Option<Box<Credits>>,
+    pub credits: Option<Box<SwitchCredits>>,
     pub random: Random,
     pub turns: Box<[u16]>,
     /// the ports of the first part, if it has two
@@ -46,7 +45,7 @@ pub(super) struct Hardware<H, S: Program<H>> {
     /// of a port, kept for its memory
     pub scratch: Scratch,
     pub buffer: Option<Box<Shared>>,
-    pub credits: Option<Box<Credits>>,
+    pub credits: Option<Box<SwitchCredits>>,
     /// the classes with credits, a bit each
     pub credited: u32,
     /// a port leads to an optical circuit switch
@@ -119,8 +118,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let Some(shared) = &mut self.buffer else {
             return true;
         };
-        let credits = self.credits.as_ref();
-        if credits.is_some_and(|credits| credits.may_synchronize(inbox.since(), inbox.until())) {
+        if !shared.begin(inbox.since(), inbox.until()) {
             return false;
         }
         let mut bytes = 0;
@@ -134,17 +132,32 @@ impl<H, S: Program<H>> Hardware<H, S> {
                     shared.longest = shared.longest.max(packet.bytes());
                 }
                 Frame::Control(
-                    Control::Pause { .. }
-                    | Control::Credits(CreditUpdate::Freed, _)
-                    | Control::LinkSpeed { .. },
+                    Control::Pause { .. } | Control::Credits(..) | Control::LinkSpeed { .. },
                 ) => {}
                 // a port that drops all it has queued gives that back in order alone
-                Frame::Control(
-                    Control::LossOfSignal { .. } | Control::Credits(..) | Control::Connect(_),
-                ) => return false,
+                Frame::Control(Control::LossOfSignal { .. } | Control::Connect(_)) => return false,
             }
         }
         shared.leaves_ports_apart(bytes)
+    }
+
+    /// `Shared::settle`, if ports share a buffer
+    #[inline(always)]
+    pub fn settle<const SHARED: bool>(&mut self) {
+        if SHARED && let Some(shared) = &mut self.buffer {
+            shared.settle();
+        }
+    }
+
+    /// which ports do have one, where `leaves_ports_apart` says no
+    pub fn coupling<I>(&mut self, inbox: &InboxOf<H, S, I>) -> Coupling {
+        // messages a port. with fewer, everything in order takes less. tests have few, and try it
+        const MANY: usize = if cfg!(debug_assertions) { 0 } else { 4 };
+        let are_many = inbox.count() >= MANY * self.ports.len();
+        match &mut self.buffer {
+            Some(shared) if are_many => shared.couple(inbox.until(), &self.ports, inbox.messages()),
+            _ => Coupling::All,
+        }
     }
 
     /// the program is told as a circuit of a port goes down or comes up
@@ -153,9 +166,9 @@ impl<H, S: Program<H>> Hardware<H, S> {
         S::EVENTS.has_link_changed() && self.on_circuits
     }
 
-    /// whether something is among those that have come of which the program hears without `ingress`:
-    /// a message for the switch itself, or a loss of signal. a message that `group` finds no port
-    /// for counts as well
+    /// whether something is among those that have come of which the program hears without
+    /// `ingress`: a message for the switch itself, or a loss of signal. a message that `group`
+    /// finds no port for counts as well
     pub fn has_news<I>(&self, inbox: &InboxOf<H, S, I>) -> bool {
         let goes_on = |to: Address| !self.routes.next_hops(to.switch()).is_empty();
         inbox.messages().any(|delivery| match &delivery.message {
@@ -172,11 +185,14 @@ impl<H, S: Program<H>> Hardware<H, S> {
         dst.is_link_local() || dst == Address::of(SwitchId(self.number))
     }
 
-    /// reads something of all that the ports are going to need. in a large network that is out of
-    /// the cache, and comes from memory all at once if a visit asks for all before it needs the
-    /// first
+    /// for a visit with so many messages: reads something of all that the ports are going to need.
+    /// in a large network that is out of the cache, and comes from memory all at once if a visit
+    /// asks for all before it needs the first
     #[inline(never)]
-    pub fn prefetch(&self) {
+    pub fn prefetch(&self, messages: usize) {
+        if messages < self.ports.len() {
+            return;
+        }
         let queued: u64 = self.ports.iter().map(Port::queue_length).sum();
         let waits = self.ports.iter().filter(|port| port.queue_length() > 0);
         std::hint::black_box((queued, waits.map(Port::prefetch).sum::<u64>()));
@@ -274,17 +290,12 @@ impl<H, S: Program<H>> Hardware<H, S> {
         let before = port.queue_length();
         shared.longest = shared.longest.max(bytes);
         let limit = |class, held| shared.limit(class, held).min(within(class));
-        let mut credits = self.credits.as_mut();
-        let own = credits
-            .as_mut()
-            .map(|credits| credits.before_packet(now, to, port, packet.0));
         let admission = port.admit(now, class, packet, limit, wire);
         let after = port.queue_length();
-        if let Some((credits, own)) = credits.zip(own) {
-            credits.after(now, to, port, own);
-            if after > before {
-                credits.queues(to, class);
-            }
+        if after > before
+            && let Some(credits) = &mut self.credits
+        {
+            credits.queues(port, class);
         }
         shared.changed(class, before, after);
         if admission == Admission::Accepted
@@ -299,7 +310,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
     /// PFC pauses a class at the far end of a port, or lets it go on. the program may have
     /// paused it too: the far end hears of the first pause to begin and of the last to end
     #[cold]
-    fn pause_by_pfc(
+    pub fn pause_by_pfc(
         &mut self,
         now: Time,
         (port, class): (u32, u8),
@@ -332,6 +343,7 @@ impl<H, S: Program<H>> Hardware<H, S> {
         }
     }
 
+    /// it is due. true if it sends from now
     #[inline(always)]
     pub fn tx_done(&mut self, now: Time, port: u32, out: &mut impl Execution<H, S>) -> bool {
         self.dequeue(now, port, out, |port, wire| port.tx_done(now, wire))
@@ -369,20 +381,13 @@ impl<H, S: Program<H>> Hardware<H, S> {
             return next(at, wire);
         };
         let before = at.queue_length();
-        let mut credits = self.credits.as_mut();
-        let own = credits
-            .as_mut()
-            .map(|credits| credits.before(now, port, at));
         let done = next(at, wire);
         let after = at.queue_length();
-        let class = at.last_class();
-        if let Some((credits, own)) = credits.zip(own) {
-            credits.after(now, port, at, own);
-            if after < before {
-                credits.unqueues(now, port, class);
-            }
-        }
         if after < before {
+            let class = at.last_class();
+            if let Some(credits) = &mut self.credits {
+                credits.unqueues(now, at, class);
+            }
             shared.changed(class, before, after);
             if let Some(from) = shared.released(port, class) {
                 self.pause_by_pfc(now, from, false, out);
@@ -405,65 +410,47 @@ impl<H, S: Program<H>> Hardware<H, S> {
         }
     }
 
-    /// `Credits::tell`
+    /// a visit begins. `tell` follows
+    #[inline(always)]
+    pub fn begin(&mut self, since: Time) {
+        if let Some(credits) = &mut self.credits {
+            credits.begin(since);
+        }
+    }
+
+    /// `SwitchCredits::tell`
     #[inline(always)]
     pub fn tell<R, A>(&mut self, until: Time, out: &mut OutboxOf<H, S, R, A>) -> Time {
         let credits = self.credits.as_mut();
-        credits.map_or(Time::MAX, |credits| credits.tell(until, out))
+        credits.map_or(Time::MAX, |credits| {
+            credits.tell(until, &mut self.ports, out)
+        })
     }
 
-    /// when a CC_Update leaves
+    /// an update has come by edge `from`. returns the port that has more credits for it, if it
+    /// waits for some
     #[inline(always)]
-    pub fn cc_update(&self) -> Time {
-        let credits = self.credits.as_ref();
-        credits.map_or(Time::MAX, |credits| credits.cc_update())
-    }
-
-    /// `Credits::synchronize`
-    #[cold]
-    pub fn synchronize(&mut self, now: Time, out: &mut impl Wire<Shim = S::Shim>) {
-        if let Some(credits) = &mut self.credits {
-            credits.synchronize(now, &mut self.ports, out);
-        }
-    }
-
-    /// a CF_Update has come to `port`. whether the port may send
-    pub fn returned(
+    pub fn credits(
         &mut self,
         now: Time,
-        port: u32,
-        counts: CreditCounts,
-        out: &mut impl Execution<H, S>,
-    ) -> bool {
-        let at = &mut self.ports[port as usize];
-        let credits = self.credits.as_mut();
-        credits.is_some_and(|credits| credits.returned(port, at, counts))
-            && self.dequeue(now, port, out, |port, wire| port.resume(now, wire))
-    }
-
-    /// a CC_Update has come in at port `from`
-    pub fn synchronized(&mut self, now: Time, from: u32, counts: CreditCounts) {
-        if let Some(credits) = &mut self.credits {
-            credits.synchronized(now, from, counts);
+        from: InEdge,
+        (update, counts): (CreditUpdate, CreditCounts),
+    ) -> Option<u32> {
+        let credits = self.credits.as_mut()?;
+        if update == CreditUpdate::Lost {
+            credits.synchronized(now, from.0, counts);
+            return None;
         }
-    }
-
-    pub fn begin_cut(&mut self, now: Time, port: u32, until: Time) {
+        let port = credits.told(from);
         let at = &mut self.ports[port as usize];
-        let Some(credits) = &mut self.credits else {
-            return at.begin_cut(now, until);
-        };
-        let before = credits.before(now, port, at);
-        at.begin_cut(now, until);
-        credits.after(now, port, at, before);
-        credits.may_lose(until);
+        at.credits_mut()?.comes(now, counts);
+        (at.queue_length() > 0).then_some(port)
     }
 
-    pub fn begin_link_loss(&mut self, port: u32, until: Time, loss: PacketLoss) {
-        self.ports[port as usize].begin_link_loss(until, loss);
-        if let Some(credits) = &mut self.credits {
-            credits.may_lose(until);
-        }
+    pub fn begin_cut(&mut self, now: Time, port: u32, until: Time, out: &mut impl Execution<H, S>) {
+        let registers = (&mut self.registers[..], &mut self.dequeued);
+        let wire = &mut Hardware::<H, S>::egress_port(registers, (port, self.credited), out);
+        self.ports[port as usize].begin_cut(now, until, wire);
     }
 
     pub fn link_down(
@@ -492,14 +479,9 @@ impl<H, S: Program<H>> Hardware<H, S> {
         }
         let registers = (&mut self.registers[..], &mut self.dequeued);
         let wire = &mut Hardware::<H, S>::egress_port(registers, (port, self.credited), out);
-        let mut credits = self.credits.as_mut();
-        let own = credits
-            .as_mut()
-            .map(|credits| credits.before(now, port, at));
         let freed = at.link_down(now, outage, wire);
-        if let Some((credits, own)) = credits.zip(own) {
-            credits.after(now, port, at, own);
-            credits.empties(now, port);
+        if let Some(credits) = &mut self.credits {
+            credits.empties(now, at);
         }
         if let Some(shared) = &mut self.buffer {
             let lifted: Vec<_> = std::iter::from_fn(|| shared.emptied(port)).collect();
@@ -508,13 +490,6 @@ impl<H, S: Program<H>> Hardware<H, S> {
             }
         }
         freed
-    }
-}
-
-impl<G: Copy> PortsOf<G> for Vec<Port<G>> {
-    #[inline(always)]
-    fn port(&mut self, number: u32) -> &mut Port<G> {
-        &mut self[number as usize]
     }
 }
 

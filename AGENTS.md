@@ -54,7 +54,7 @@ So node sees its state and what comes in, nothing else.
 
 So every change is measured, and so is the sum of small ones.
 
-- Shared machine lies. Change = `benches/compare.py main` before commit: instructions decide. Times = workflow `performance` with 6 layouts of the code in memory, as ratio within one machine, beside its control (same version twice). Release = against 0.0.18 too: steps too small to see add up.
+- Shared machine lies. Change = `benches/compare.py main` before commit: instructions decide. Times = workflow `performance` with 6 layouts of the code in memory, as ratio within one machine, beside its control (same version twice). Release = against fastest one too (`docs/release.md` names it): steps too small to see add up.
 - Every reported speed = built with `--features mimalloc`. Numbers that a reader compares = one session, in turn. Other simulators run as shipped.
 - Use the visit: one port after the other, state in cache once for all its packets. Skip what cannot matter in it, once a bound shows that it cannot.
 - Frame = what a link carries of a packet: 20 bytes in memory, copied. Message with time and edge: 32. Headers stay where they are, no hop reads one unless a switch program asks.

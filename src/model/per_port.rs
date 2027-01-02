@@ -1,6 +1,6 @@
 //! a transport for each port of a host, as NICs side by side have one each. so one that knows port
-//! 0 alone works at every port, and what it keeps for a link, as the pull queue of NDP, it keeps for
-//! each
+//! 0 alone works at every port, and what it keeps for a link, as the pull queue of NDP, it keeps
+//! for each
 
 use super::app::ReceivedFlow;
 use super::classes::Classes;
@@ -11,9 +11,9 @@ use super::port::Admission;
 use super::program::Signal;
 use crate::kernel::{Duration, Time};
 
-/// a flow leaves at `Flow::port`. one that names none takes a port that leads to its destination, by
-/// its id if there are several. where two hosts have several ports in one network the first of one
-/// sends to the first of the other, and so on, and what one has more sends nothing to the other
+/// a flow leaves at `Flow::port`. one that names none takes a port that leads to its destination,
+/// by its id if there are several. where two hosts have several ports in one network the first of
+/// one sends to the first of the other, and so on, and what one has more sends nothing to the other
 #[derive(Clone)]
 pub struct PerPort<T> {
     transports: Vec<T>,

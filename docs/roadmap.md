@@ -32,11 +32,10 @@ These can come after it, and are left out on purpose: a pacing rate from the con
 ## Performance
 
 1. Measurements on dedicated cores of a cluster. Those in [performance.md](performance.md#method) come from GitHub's runners, which share their hosts with others.
-2. Plain forwarding on 1 thread takes more time than in 0.0.18: 3% to 7% on x86-64 and 1% to 4% on arm64, on 6 machines with 4 kinds of CPU. It executes 0.2% and 1.1% more instructions and misses the caches less often, so on x86-64 most of the loss is in something that we do not count. Each version was compared with the one before, and the steps were too small to see. DCTCP takes 3% to 6% more. Ultra Ethernet and 4 threads are as fast as then.
-3. Credit-based flow control takes 3.6x the instructions of plain forwarding, and 5x the time with 256 hosts. Each packet brings a credit update back, and with short cables a pass is so short that plain forwarding takes 1.6x as well. With 2,048 hosts a packet-hop misses the L2 cache 9 times, and 1.6 times without credits: the state of a port with credits is in too many places.
-4. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.5x to 1.9x.
-5. Hosts that touch less memory. With Ultra Ethernet a packet takes 1.2x to 1.4x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
-6. Runs on more than 4 cores, which we have not measured.
+2. Credit-based flow control takes 4x the instructions of plain forwarding, and 5x to 6x the time. Each packet brings a credit update back, and with short cables a pass is so short that plain forwarding takes 1.6x as well. With 2,048 hosts a packet-hop misses the L2 cache 9 times, and 1.7 times without credits: the state of a port with credits is in too many places.
+3. The target for plain forwarding is 1.5x the time of the [floor](performance.md#the-floor), a program written by hand for one fabric, at every size. Today it is 1.4x to 1.7x.
+4. Hosts that touch less memory. With Ultra Ethernet a packet takes 1.2x to 1.7x as long with 101,306 hosts as with 1,024, because the state of so many hosts does not fit the cache.
+5. Runs on more than 4 cores, which we have not measured.
 
 ## Executors
 

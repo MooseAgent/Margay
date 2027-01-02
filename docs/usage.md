@@ -134,7 +134,7 @@ Hosts can run different applications. In a network of `Either<RingAllReduce, ()>
 
 ## Running
 
-`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1. `run(until, &mut trace)` does everything up to and including `until`, and can be called again. With `Time::MAX` it goes on until nothing is left. A sink of `()` keeps no trace.
+`Parallel::new(inputs, threads)` runs a network on any number of threads with the same result. A small or slow network is faster on 1, and so is any on cores that other programs use, because threads wait for each other in every pass: beside 4 busy programs on 4 cores, 4 threads take 4x to 7x as long as 1. `run(until, &mut trace)` does everything up to and including `until`, and can be called again. With `Time::MAX` it goes on until nothing is left. A sink of `()` keeps no trace.
 
 - The trace has a record for every completed flow, dropped or trimmed packet and window reduction, in order of time.
 - `run.nodes()` gives the state of every host and switch, with counters per port: packets, bytes, marks, trims, drops, losses and pauses.

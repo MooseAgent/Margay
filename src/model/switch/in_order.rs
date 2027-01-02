@@ -10,9 +10,9 @@ use crate::model::packet::{Control, Frame};
 use crate::model::program::{HeadersOf, Program};
 use crate::model::{Input, Record, Wire};
 
-struct InOrder<'a, H, S: Program<H>, R, A> {
-    effects: EffectsOf<'a, H, S, R, A>,
-    departures: &'a mut DuePorts,
+pub(super) struct InOrder<'a, H, S: Program<H>, R, A> {
+    pub effects: EffectsOf<'a, H, S, R, A>,
+    pub departures: &'a mut DuePorts,
 }
 
 impl<H, S: Program<H>> Switch<H, S> {
@@ -63,16 +63,6 @@ impl<H, S: Program<H>> Switch<H, S> {
             let (input, message) = (inbox.next_input(), inbox.next_message());
             let (departure, timer) = (departures.next(), timers.next());
             let now = input.min(message).min(departure).min(timer);
-            // what credits do at a time comes last
-            let cc_update = data_plane.hardware.cc_update();
-            if cc_update < now && cc_update <= until {
-                let run = &mut InOrder::<H, S, R, A> {
-                    effects: Effects::new(cc_update, timers, out),
-                    departures,
-                };
-                data_plane.hardware.synchronize(cc_update, run);
-                continue;
-            }
             if now > until {
                 break;
             }
@@ -171,11 +161,11 @@ impl<H, S: Program<H>> Switch<H, S> {
                     cuts.begin(now, at, port, until);
                 }
                 if sends(port) {
-                    data_plane.hardware.begin_cut(now, port, until);
+                    data_plane.hardware.begin_cut(now, port, until, run);
                 }
             }
             Input::TxLoss { port, until, loss } => {
-                data_plane.hardware.begin_link_loss(port, until, loss);
+                data_plane.hardware.ports[port as usize].begin_link_loss(until, loss);
             }
             Input::SwitchLoss { port, until, loss } => {
                 data_plane.hardware.ports[port as usize].begin_switch_loss(until, loss);

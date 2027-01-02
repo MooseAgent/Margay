@@ -1,7 +1,7 @@
 //! the messages to come. `Sequential` has them in one queue. `Parallel` has them by part and
 //! pass: a visit takes all that a part has for its pass, and sorts keys for them
 
-use super::bounds::{self, Bounds, END, NEAR, Now};
+use super::bounds::{self, Bounds, END, Now};
 use super::calendar::Calendar;
 use super::edges::Edges;
 use super::inbox::Item;
@@ -18,11 +18,10 @@ pub(super) const NEVER: u64 = END;
 /// the pass of a part that has nothing to do unless something comes
 const NONE: u64 = u64::MAX;
 
-/// passes whose messages are with their part, the one in progress first: from the least to the
-/// most, a power of 2. what is for later ones waits in a wheel. the end of a long link has
-/// thousands under way
-const LEAST: u64 = 8;
-const MOST: u64 = NEAR;
+/// passes whose messages are with their part, the one in progress first: so many at least, and
+/// `NEAR` at most, a power of 2. what is for later ones waits in a wheel. the end of a long link
+/// has thousands under way
+const LEAST: u32 = 8;
 
 /// bits of size of the least memory for messages
 const SMALL: u32 = 2;
@@ -36,12 +35,14 @@ struct Mailbox {
     next: u64,
     /// the pass that the calendar has the part for on that account
     scheduled: u64,
-    /// it has so many lists in `Mailboxes::lists`, from this place on: one for each pass kept, by its
-    /// number modulo how many they are
+    /// it has so many lists in `Mailboxes::lists`, from this place on: one for each pass kept, by
+    /// its number modulo how many they are
     passes: u32,
     first: u32,
+    /// some of its messages went to `Mailboxes::far` that `NEAR` passes would have held
+    is_short: bool,
     /// as many bits of size as its last messages took
-    size: u32,
+    size: u8,
     /// the first of those in `Mailboxes::received` that are for it. `NOTHING`: none
     received: u32,
 }
@@ -188,8 +189,8 @@ pub(super) struct Visit<M> {
     pub(super) list: List<M>,
 }
 
-/// where a message goes: a pass and its slot, which is a place in `Mailboxes::lists`, with the time from
-/// which on others go elsewhere
+/// where a message goes: a pass and its slot, which is a place in `Mailboxes::lists`, with the time
+/// from which on others go elsewhere
 pub(super) struct PassSlot {
     pub(super) pass: u64,
     pub(super) slot: u32,
@@ -257,6 +258,8 @@ pub(super) struct Mailboxes<M, B> {
     body_pool: Pool<Option<B>>,
     /// each for the first pass in which its own is among those kept
     far: Wheel<Pending<M>>,
+    /// so many since `keep_more`, for mailboxes that are short
+    missed: usize,
     /// what a run left in passes that the next cannot go back to
     leftover: Vec<Pending<M>>,
 }
@@ -264,41 +267,38 @@ pub(super) struct Mailboxes<M, B> {
 impl<M, B> Mailboxes<M, B> {
     /// for `Sequential`
     pub(super) fn none() -> Mailboxes<M, B> {
-        Mailboxes::new(0, Calendar::new((1, 0), 1, Vec::new()), &[])
+        Mailboxes::new(0, Calendar::new((1, 0), 1, Vec::new()))
     }
 
-    /// `local`: how many parts are of this thread. `ahead`: by place, how many passes after the
-    /// one in progress most messages are for
-    pub(super) fn new(local: u32, calendar: Calendar, ahead: &[u64]) -> Mailboxes<M, B> {
-        let mut lists = 0;
-        let mailbox = |(visit, ahead): (&bounds::Visit, &u64)| {
-            // one that takes long to send is for a later pass than others
-            let kept = (*ahead).min(MOST) + calendar.back + 2;
-            let kept = kept.next_power_of_two().clamp(LEAST, MOST) as u32;
-            let first = lists;
-            lists += kept;
-            Mailbox {
-                lag: visit.lag,
-                next: NEVER,
-                scheduled: NONE,
-                passes: kept,
-                first,
-                size: SMALL,
-                received: NOTHING,
-            }
+    /// `local`: how many parts are of this thread
+    pub(super) fn new(local: u32, calendar: Calendar) -> Mailboxes<M, B> {
+        let passes = (calendar.back as u32 + 2).next_power_of_two().max(LEAST);
+        let mailbox = |(place, visit): (u32, &bounds::Visit)| Mailbox {
+            lag: visit.lag,
+            next: NEVER,
+            scheduled: NONE,
+            passes,
+            first: place * passes,
+            is_short: false,
+            size: SMALL as u8,
+            received: NOTHING,
         };
-        let mailboxes: Vec<_> = calendar.visits().iter().zip(ahead).map(mailbox).collect();
+        let mailboxes: Vec<_> = (0..).zip(calendar.visits()).map(mailbox).collect();
+        let parts = mailboxes.len();
         Mailboxes {
             local,
             received: Vec::new(),
             mailboxes,
-            lists: (0..lists).map(|_| List::default()).collect(),
+            lists: (0..parts * passes as usize)
+                .map(|_| List::default())
+                .collect(),
             now: calendar.bounds.now(0),
             done_before: 0,
-            pool: Pool::new(ahead.len().max(64)),
-            body_pool: Pool::new(ahead.len().max(64)),
+            pool: Pool::new(parts.max(64)),
+            body_pool: Pool::new(parts.max(64)),
             calendar,
             far: Wheel::default(),
+            missed: 0,
             leftover: Vec::new(),
         }
     }
@@ -359,7 +359,7 @@ impl<M: Copy, B> Mailboxes<M, B> {
     pub(super) fn add_first(&mut self, (place, pass, slot): (u32, u64, u32), item: &Item<M>) {
         let list = &mut self.lists[slot as usize];
         let size = match list.count {
-            0 => self.mailboxes[place as usize].size,
+            0 => self.mailboxes[place as usize].size.into(),
             count => bits(count + 1),
         };
         if list.is_empty() {
@@ -379,9 +379,13 @@ impl<M: Copy, B> Mailboxes<M, B> {
 
     #[inline(never)]
     pub(super) fn push_far(&mut self, (place, time, item): Pending<M>) {
-        let (calendar, mailbox) = (&self.calendar, &self.mailboxes[place as usize]);
+        let (calendar, mailbox) = (&self.calendar, &mut self.mailboxes[place as usize]);
         let pass = calendar.bounds.pass_of(mailbox.lag, time);
         let first = pass + calendar.back + 1 - u64::from(mailbox.passes);
+        if calendar.is_near(pass) {
+            mailbox.is_short = true;
+            self.missed += 1;
+        }
         self.far.put(first, (place, time, item));
     }
 
@@ -400,7 +404,7 @@ impl<M: Copy, B> Mailboxes<M, B> {
     ) {
         let mailbox = &mut self.mailboxes[place as usize];
         let list = std::mem::take(&mut self.lists[mailbox.list(self.now.pass)]);
-        mailbox.size = bits(list.count);
+        mailbox.size = bits(list.count) as u8;
         if list.count < MANY {
             let before = mail.bodies.len();
             mail.bodies.resize_with(before + list.count, || None);
@@ -409,7 +413,7 @@ impl<M: Copy, B> Mailboxes<M, B> {
             (mail.single).extend(list.items().iter().map(|item| (there, *item)));
             self.pool.give(list.memory);
         } else {
-            let mut memory = self.body_pool.take(mailbox.size).unwrap_or_default();
+            let mut memory = self.body_pool.take(mailbox.size.into()).unwrap_or_default();
             memory.resize_with(1 << mailbox.size, || None);
             let count = store.pack(list.items(), &mut memory);
             mail.lists.push((there, (list, Bodies { memory, count })));
@@ -460,7 +464,7 @@ impl<M: Copy, B> Mailboxes<M, B> {
     }
 
     /// goes on to `pass`. there is nothing to do in the passes before it
-    pub(super) fn begin_pass(&mut self, pass: u64) {
+    pub(super) fn begin_pass(&mut self, pass: u64, edges: &mut Edges) {
         self.received.clear();
         self.calendar.begin_pass(pass);
         self.now = self.calendar.bounds.now(pass);
@@ -472,6 +476,32 @@ impl<M: Copy, B> Mailboxes<M, B> {
             far.take(front, |_, item| self.push(item));
             self.far = far;
         }
+        if self.missed > self.lists.len() {
+            self.keep_more(edges);
+        }
+    }
+
+    /// twice as many passes for each mailbox that is short. an edge says the least that a message
+    /// takes, and most may take many times as long
+    #[cold]
+    fn keep_more(&mut self, edges: &mut Edges) {
+        let mut lists = Vec::new();
+        for mailbox in &mut self.mailboxes {
+            let before = mailbox.clone();
+            mailbox.passes <<= u32::from(std::mem::take(&mut mailbox.is_short));
+            mailbox.first = lists.len() as u32;
+            lists.resize_with(mailbox.lists().end, List::default);
+            for pass in self.calendar.kept(before.passes) {
+                lists[mailbox.list(pass)] = std::mem::take(&mut self.lists[before.list(pass)]);
+            }
+        }
+        self.lists = lists;
+        // they say where the next message goes
+        edges.forget();
+        let far = std::mem::take(&mut self.far);
+        self.far.skips(self.calendar.front);
+        far.into_entries().for_each(|item| self.push(item));
+        self.missed = 0;
     }
 
     /// the first pass from `pass` on that has something to do
@@ -547,7 +577,7 @@ impl<M: Copy, B> Mailboxes<M, B> {
     pub(super) fn end_visit(&mut self, place: u32, next: u64, list: List<M>) {
         let mailbox = &mut self.mailboxes[place as usize];
         if !list.is_empty() {
-            mailbox.size = bits(list.count);
+            mailbox.size = bits(list.count) as u8;
             self.pool.give(list.memory);
         }
         mailbox.next = next;
@@ -606,12 +636,12 @@ impl<M: Copy, B> Mailboxes<M, B> {
 
     /// every list, by part and pass, with its place in `lists` and its base
     fn all_lists(&self) -> impl Iterator<Item = (u32, usize, impl Fn() -> u64)> {
-        let bounds = self.calendar.bounds;
-        let first = self.calendar.front.saturating_sub(self.calendar.back);
+        let calendar = &self.calendar;
+        let bounds = calendar.bounds;
         (0..)
             .zip(&self.mailboxes)
             .flat_map(move |(place, mailbox)| {
-                (first..first + u64::from(mailbox.passes)).map(move |pass| {
+                calendar.kept(mailbox.passes).map(move |pass| {
                     let base = move || bounds.now(pass).window(mailbox.lag).0;
                     (place, mailbox.list(pass), base)
                 })

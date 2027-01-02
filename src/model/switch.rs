@@ -3,6 +3,7 @@
 //! is enqueued the instant it arrives here
 
 mod asic;
+mod coupled;
 mod credited;
 mod data_plane;
 mod due_ports;
@@ -10,6 +11,7 @@ mod hardware;
 mod in_order;
 mod independent;
 
+use super::buffer::Coupling;
 use super::cuts::Cuts;
 use super::loss::{Loss, LossReason};
 use super::packet::{Fields, Frame};
@@ -25,7 +27,8 @@ use hardware::Hardware;
 pub(super) use hardware::Specification;
 
 /// a switch and the program it runs. what happens at one time comes in the order: inputs, what
-/// comes in by link, ports that may send by number, timers as they were set, and credits
+/// comes in by link, ports that may send by number, and timers as they were set. a port can use
+/// credits that are back at some time once all has come in at that time
 #[derive(Clone)]
 pub struct Switch<H, S: Program<H> = ()> {
     data_plane: DataPlane<H, S>,
@@ -127,17 +130,18 @@ impl<H, S: Program<H>> Switch<H, S> {
         &self.data_plane.program
     }
 
-    /// credits that `port` has used at the far end of its link, for packets of `class`. none
-    /// if that class has no credits
-    pub fn credits_used(&self, port: u32, class: u8) -> Option<u32> {
-        let credits = self.data_plane.hardware.credits.as_ref()?;
-        credits.used(port, class)
-    }
-
     /// whether its shared buffer, if it has one, counts what its ports have queued
     pub(super) fn counts_right(&self) -> bool {
         let Hardware { buffer, ports, .. } = &self.data_plane.hardware;
         buffer.as_ref().is_none_or(|shared| shared.counts(ports))
+    }
+
+    /// whether it knows when each of its ports is due
+    pub(super) fn knows_when_due(&self) -> bool {
+        (0..).zip(self.ports()).all(|(number, port)| {
+            let part = &self.parts[self.part(number) as usize];
+            part.departures.due(number) == port.due()
+        })
     }
 
     /// most bytes its shared buffer has held, if `Buffer::watermark` asks for that
@@ -145,28 +149,35 @@ impl<H, S: Program<H>> Switch<H, S> {
         self.data_plane.hardware.buffer.as_ref()?.watermark()
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn visit<I, R, A>(
         &mut self,
         inbox: &mut InboxOf<H, S, I>,
         out: &mut OutboxOf<H, S, R, A>,
     ) -> Time {
         let hardware = &mut self.data_plane.hardware;
+        hardware.begin(inbox.since());
         let cuts = &self.parts[inbox.part() as usize].cuts;
-        if !S::EVENTS.leaves_ports_apart()
-            || !inbox.can_group()
-            || cuts.may_hit(inbox.since())
-            || !hardware.leaves_ports_apart(inbox)
-        {
+        if !S::EVENTS.leaves_ports_apart() || !inbox.can_group() || cuts.may_hit(inbox.since()) {
             return self.run_in_order(inbox, out);
         }
+        let has_credits = hardware.credits.is_some();
+        let coupling = match hardware.leaves_ports_apart(inbox) {
+            true => Coupling::None,
+            false if has_credits => Coupling::All,
+            false => hardware.coupling(inbox),
+        };
         let has_work = S::EVENTS.has_ingress()
             || (is_possible::<S::Timer>() || S::EVENTS.has_link_changed())
                 && self.timers.next() <= inbox.until()
             || (is_possible::<S::Message>() || hardware.hears_of_circuits())
                 && hardware.has_news(inbox);
-        let has_credits = hardware.credits.is_some();
         let shares = hardware.buffer.is_some();
+        match coupling {
+            Coupling::None => {}
+            Coupling::Some if !has_work => return self.run_coupled(inbox, out),
+            _ => return self.run_in_order(inbox, out),
+        }
         if !has_work {
             hardware.group(inbox);
             return match shares {

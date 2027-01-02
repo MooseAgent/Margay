@@ -296,6 +296,7 @@ where
             Device::Switch(switch) => {
                 let next = switch.visit(inbox, out);
                 debug_assert!(switch.counts_right(), "a buffer holds what is queued in it");
+                debug_assert!(switch.knows_when_due(), "ports say when they are due");
                 next
             }
             Device::Ocs(ocs) => ocs.visit(inbox, out),

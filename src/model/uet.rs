@@ -30,6 +30,7 @@ use super::paths::{self, Endpoint, Fate, Kind, Outgoing, PathSelection, Probed, 
 use super::peers::{Peer, Peers};
 use super::program::telemetry::{HopMetadata, TelemetryHeader};
 use super::psn::{PsnSet, nearest};
+use crate::bits::{lowest, ones};
 use crate::kernel::{Duration, Time};
 use ccc::Ccc;
 use rccc::Pacer;
@@ -392,6 +393,8 @@ struct Of {
 struct Sending {
     flow: Flow,
     start: Time,
+    /// the PSN of its first packet, those of the others follow. `u64::MAX`: none has left
+    first: u64,
     packets: u32,
     /// packets that left at least once
     sent: u32,
@@ -407,12 +410,19 @@ struct Sent {
     /// of its last transmission, as is `path`
     at: Time,
     path: Path,
-    flow: u32,
-    bytes: u32,
     /// times sent again: 2 stands for more
     again: u8,
     /// in `Sender::rtx`
     lost: bool,
+}
+
+impl Sending {
+    /// bytes that its packet number `packet` carries
+    #[inline(always)]
+    fn payload(&self, packet: u64, mss: u32) -> u32 {
+        let before = packet * u64::from(mss);
+        (self.flow.size - before).min(mss.into()) as u32
+    }
 }
 
 #[derive(Clone)]
@@ -778,58 +788,56 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         let (now, again) = (nic.now(), self.rtx.first().copied());
         let is_retransmission = again.is_some();
         let (of, alone) = (Some(self.at(port)), self.sent.is_empty());
+        let place = again.map_or(self.begun, |psn| self.place(psn));
+        let sending = (self.flows.get_mut(place)).expect("asked by `can_send`");
+        let packet = again.map_or(sending.sent.into(), |psn| psn - sending.first);
+        let payload = sending.payload(packet, config.mss);
+        let bytes = config.header_size + payload;
+        let (flow, packets) = (sending.flow, sending.packets);
         let plane = &mut self.planes[port as usize];
         let (dst, connection) = (plane.to, plane.connection.as_mut()?);
-        let mut pick = |flow, bytes| {
-            let kind = match is_retransmission {
+        let packet = Outgoing {
+            flow: flow.id,
+            bytes,
+            kind: match is_retransmission {
                 true => Kind::Retransmission,
                 false => Kind::Data,
-            };
-            let packet = Outgoing {
-                flow,
-                bytes,
-                kind,
-                alone,
-            };
-            let paths::Path { index: ev, entropy } =
-                paths.next(connection, packet, &mut endpoint::<C, N>(nic, config, of))?;
-            let port = port as u8;
-            Some((Path { port, ev }, entropy))
+            },
+            alone,
         };
-        let (psn, flow, bytes, last, path, entropy) = match again {
+        let paths::Path { index: ev, entropy } =
+            paths.next(connection, packet, &mut endpoint::<C, N>(nic, config, of))?;
+        let mut sent = Sent {
+            at: now,
+            path: Path {
+                port: port as u8,
+                ev,
+            },
+            again: 0,
+            lost: false,
+        };
+        let path = sent.path;
+        let mut last = false;
+        let psn = match again {
             Some(psn) => {
-                let sent = &mut self.sent[(psn - self.una) as usize];
-                let (path, entropy) = pick(sent.flow, sent.bytes)?;
                 self.rtx.pop_first();
-                (sent.at, sent.path, sent.lost) = (now, path, false);
-                sent.again = (sent.again + 1).min(2);
-                (psn, sent.flow, sent.bytes, false, path, entropy)
+                let before = &mut self.sent[(psn - self.una) as usize];
+                sent.again = (before.again + 1).min(2);
+                *before = sent;
+                self.again.push_back((now, psn));
+                sending.retransmits += 1;
+                psn
             }
             None => {
                 let psn = self.una + self.sent.len() as u64;
-                let sending = (self.flows.get_mut(self.begun)).expect("asked by `can_send`");
-                let flow = sending.flow.id;
-                let before = u64::from(sending.sent) * u64::from(config.mss);
-                let payload = (sending.flow.size - before).min(config.mss.into());
-                let bytes = config.header_size + payload as u32;
-                let (path, entropy) = pick(flow, bytes)?;
+                sending.first = sending.first.min(psn);
                 sending.sent += 1;
-                let last = sending.sent == sending.packets;
+                last = sending.sent == packets;
                 self.begun += usize::from(last);
-                self.sent.push_back(Sent {
-                    at: now,
-                    path,
-                    flow,
-                    bytes,
-                    again: 0,
-                    lost: false,
-                });
-                (psn, flow, bytes, last, path, entropy)
+                self.sent.push_back(sent);
+                psn
             }
         };
-        if is_retransmission {
-            self.again.push_back((now, psn));
-        }
         self.last = now;
         let due = now + self.timeout(config);
         if self.timer.is_none_or(|timer| due < timer) {
@@ -837,21 +845,19 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         }
         let (ask, credit_target) = self.ccc.on_send(config, bytes.into(), busy);
         let class = self.peer.class();
-        let sending = self.sending(flow);
-        sending.retransmits += u32::from(is_retransmission);
         let request = Request {
             src: nic.host(),
             class,
             psn: psn as u32,
-            flow,
-            packets: sending.packets,
-            payload: bytes - config.header_size,
+            flow: flow.id,
+            packets,
+            payload,
             path,
             entropy,
             credit_target,
             ack_request: is_retransmission || last || ask,
             is_retransmission,
-            tag: sending.flow.tag,
+            tag: flow.tag,
             telemetry: C::Telemetry::default(),
         };
         let packet = Packet {
@@ -868,75 +874,88 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         Some(is_retransmission)
     }
 
-    /// a flow one of whose packets is not acknowledged
-    fn sending(&mut self, flow: u32) -> &mut Sending {
-        let place = self.place(flow);
-        &mut self.flows[place]
-    }
-
-    /// its place in `flows`, which is most often the first
+    /// the place in `flows` of the flow of a packet that is not acknowledged. most often it is the
+    /// first
     #[inline(always)]
-    fn place(&self, flow: u32) -> usize {
-        match self.flows.front() {
-            Some(first) if first.flow.id == flow => 0,
-            _ => self.find(flow),
+    fn place(&self, psn: u64) -> usize {
+        match self.flows.get(1) {
+            Some(second) if second.first <= psn => self.find(psn),
+            _ => 0,
         }
     }
 
     #[inline(never)]
-    fn find(&self, flow: u32) -> usize {
-        let place = self
-            .flows
-            .binary_search_by_key(&flow, |sending| sending.flow.id);
-        place.expect("it is not done")
+    fn find(&self, psn: u64) -> usize {
+        self.flows.partition_point(|sending| sending.first <= psn) - 1
+    }
+
+    /// of a packet that is not acknowledged, with its header
+    fn bytes(&self, psn: u64, config: &Config) -> u32 {
+        let sending = &self.flows[self.place(psn)];
+        config.header_size + sending.payload(psn - sending.first, config.mss)
     }
 
     /// what the ACK says has arrived. returns the flows that have now arrived in full
-    fn acknowledge(&mut self, ack: &Ack<C::Telemetry>) -> Vec<Sending> {
-        let caused = (!ack.trigger.is_probe).then_some(self.psn(ack.trigger.psn));
-        let (cack, sack) = (self.psn(ack.cack_psn), self.psn(ack.sack_psn));
-        let mut complete: Vec<Sending> = (self.acked.next()..cack)
-            .chain(caused)
-            .filter_map(|psn| self.arrived(psn))
-            .collect();
-        let mut news = ack.sack_bitmap & !self.acked.word(sack / 64);
-        while news != 0 {
-            complete.extend(self.arrived(sack + u64::from(news.trailing_zeros())));
-            news &= news - 1;
+    fn acknowledge(&mut self, ack: &Ack<C::Telemetry>, config: &Config) -> Vec<Sending> {
+        let (next, cack) = (self.acked.next(), self.psn(ack.cack_psn));
+        let mut complete = Vec::new();
+        let mut word = next / 64;
+        while word * 64 < cack {
+            self.arrived((word, lowest(cack - word * 64)), config, &mut complete);
+            word += 1;
         }
+        if !ack.trigger.is_probe {
+            let psn = self.psn(ack.trigger.psn);
+            self.arrived((psn / 64, 1 << (psn % 64)), config, &mut complete);
+        }
+        let sack = self.psn(ack.sack_psn) / 64;
+        self.arrived((sack, ack.sack_bitmap), config, &mut complete);
         let next = self.acked.next();
         self.sent.drain(..(next - self.una) as usize);
         self.una = next;
         complete
     }
 
-    fn arrived(&mut self, psn: u64) -> Option<Sending> {
-        let sent = self.unacked(psn)?;
-        self.acked.insert(psn);
-        if sent.lost {
-            // it was not, and the bytes the receiver counts leave the window a second time
-            self.rtx.remove(&psn);
-            self.ccc.remove(sent.bytes.into());
-            self.ccc.on_spurious_loss(sent.bytes.into());
+    /// the packets of a word of PSNs that have a bit have arrived, some of them long since
+    fn arrived(&mut self, (word, bits): (u64, u64), config: &Config, complete: &mut Vec<Sending>) {
+        let mut news = self.acked.insert_word(word, bits);
+        if news != 0 && !self.rtx.is_empty() {
+            self.not_lost((word, news), config);
         }
-        let place = self.place(sent.flow);
-        let sending = &mut self.flows[place];
-        sending.acked += 1;
-        if sending.acked < sending.packets {
-            return None;
+        while news != 0 {
+            let place = self.place(word * 64 + u64::from(news.trailing_zeros()));
+            let next = self.flows.get(place + 1).map_or(u64::MAX, |next| next.first);
+            let own = news & lowest(next - word * 64);
+            news &= !own;
+            let sending = &mut self.flows[place];
+            sending.acked += own.count_ones();
+            if sending.acked == sending.packets {
+                self.begun -= 1;
+                complete.extend(self.flows.remove(place));
+            }
         }
-        self.begun -= 1;
-        self.flows.remove(place)
+    }
+
+    /// of these some may be taken for lost. they were not, and the bytes that the receiver counts
+    /// leave the window a second time
+    #[inline(never)]
+    fn not_lost(&mut self, (word, arrived): (u64, u64), config: &Config) {
+        for psn in ones(arrived).map(|bit| word * 64 + bit as u64) {
+            if self.rtx.remove(&psn) {
+                let bytes = self.bytes(psn, config).into();
+                self.ccc.remove(bytes);
+                self.ccc.on_spurious_loss(bytes);
+            }
+        }
     }
 
     /// `psn`, sent and not acknowledged, is to be sent again. returns its flow
-    fn repeat(&mut self, psn: u64) -> &mut Sending {
-        let sent = self.slot(psn).expect("it was sent");
-        sent.lost = true;
-        let (flow, bytes) = (sent.flow, sent.bytes);
+    fn repeat(&mut self, psn: u64, config: &Config) -> &mut Sending {
+        self.slot(psn).expect("it was sent").lost = true;
         self.rtx.insert(psn);
-        self.ccc.add(bytes.into());
-        self.sending(flow)
+        self.ccc.add(self.bytes(psn, config).into());
+        let place = self.place(psn);
+        &mut self.flows[place]
     }
 
     /// takes `psn`, which is in flight, for lost. returns its flow
@@ -947,14 +966,15 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
         down: u16,
         nic: &mut N,
     ) -> &mut Sending {
-        let Sent { path, bytes, .. } = *self.slot(psn).expect("it is in flight");
+        let path = self.slot(psn).expect("it is in flight").path;
+        let bytes = self.bytes(psn, config);
         self.ccc.on_loss(nic.now(), bytes.into());
         // a link that is down at one end says nothing of the paths between
         if (down | self.peer_down) & bit(path.port.into()) == 0 {
             let fate = (Fate::Lost, bytes.into(), None);
             self.feedback(path, fate, (config, paths), nic);
         }
-        self.repeat(psn)
+        self.repeat(psn, config)
     }
 
     /// tells the path selection what has become of a packet on `path`
@@ -1347,6 +1367,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
     }
 
     /// `packet`, whose header is `request`
+    #[inline(always)]
     fn request<N: Nic<Uet<C, P>>>(
         &mut self,
         port: u32,
@@ -1396,6 +1417,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         }
     }
 
+    #[inline(never)]
     fn ack<N: Nic<Uet<C, P>>>(&mut self, ack: Ack<C::Telemetry>, nic: &mut N) {
         let (config, now) = (&self.config, nic.now());
         let peer = Peer::new(ack.src, ack.class);
@@ -1409,7 +1431,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             ..
         } = ack.trigger;
         let sent_at = sender.sent_at(&ack.trigger, now);
-        let complete = sender.acknowledge(&ack);
+        let complete = sender.acknowledge(&ack, config);
         let mut newly_rcvd_bytes = 0;
         if let Some(more) = since(ack.rcvd_bytes, sender.rcvd_bytes) {
             newly_rcvd_bytes = u64::from(more) << 8;
@@ -1474,9 +1496,10 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             psn, path, marked, ..
         } = nack.trigger;
         let psn = sender.psn(psn);
-        let Some(sent) = sender.in_flight(psn) else {
+        if sender.in_flight(psn).is_none() {
             return;
-        };
+        }
+        let bytes = u64::from(sender.bytes(psn, config));
         let rtt = sender.sent_at(&nack.trigger, now).map(|at| now - at);
         let feedback = Feedback {
             marked,
@@ -1484,17 +1507,17 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             path,
             signal: nic.signal(),
             telemetry: Some(&nack.telemetry),
-            ..Feedback::new(now, sent.bytes.into())
+            ..Feedback::new(now, bytes)
         };
         sender.ccc.on_nack(feedback, nack.last_hop);
-        sender.repeat(psn).trimmed += 1;
+        sender.repeat(psn, config).trimmed += 1;
         // no other path would have spared a packet its last hop
         let fate = match (nack.last_hop, marked) {
             (false, _) => Fate::Trimmed,
             (true, true) => Fate::Marked,
             (true, false) => Fate::Good,
         };
-        let fate = (fate, sent.bytes.into(), rtt);
+        let fate = (fate, bytes, rtt);
         sender.feedback(path, fate, (config, &mut self.paths), nic);
         self.wake(peer, nic);
     }
@@ -1821,6 +1844,7 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
         let sending = Sending {
             flow,
             start: nic.now(),
+            first: u64::MAX,
             packets,
             sent: 0,
             acked: 0,
@@ -1834,8 +1858,7 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
         self.wake(peer, nic);
     }
 
-    // large, and what it calls is inline in it, but not once it is itself inline in a visit
-    #[inline(never)]
+    #[inline(always)]
     fn receive<N: Nic<Uet<C, P>>>(
         &mut self,
         port: u32,
@@ -1845,9 +1868,11 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
         match packet.header {
             Header::Request(request) => {
                 self.request(port, &packet, &request, nic);
-                let back = (port, packet.src, request.entropy);
-                let peer = Peer::new(request.src, request.class);
-                self.wanted((peer, request.credit_target), back, packet.trim, nic);
+                if self.config.rccc.is_some() {
+                    let back = (port, packet.src, request.entropy);
+                    let peer = Peer::new(request.src, request.class);
+                    self.wanted((peer, request.credit_target), back, packet.trim, nic);
+                }
             }
             Header::Ack(ack) => self.ack(ack, nic),
             Header::Nack(nack) => self.nack(nack, nic),

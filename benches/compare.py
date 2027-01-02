@@ -49,8 +49,11 @@ CASES = {
     "forwarding-2048": ("clos", "64 32 {} 1", 300, 900, 2_000),
     "forwarding-4-threads": ("clos", "64 32 {} 4", 0, 0, 4_000),
     "credits": ("programs", "leaves=16 each=16 packets={} credits=1", 1_000, 3_000, 3_000),
+    "pfc": ("irn_2018", "fat-tree roce load=70 ms={}", 2, 6, 10),
     "program": ("programs", "leaves=16 each=16 packets={} program=dequeued", 1_000, 3_000, 6_000),
     "dctcp": ("pfabric_2013", "ms={} scheme=dctcp", 3, 9, 30),
+    # a visit to a switch has 1 or 2 packets
+    "phost": ("pfabric_2013", "paper=phost-2015 scheme=phost ms={}", 1, 3, 15),
     "ultra-ethernet": ("ue_1_1", f"8 {WORK}/{{}}.cm gbps=800", 600_000, 1_800_000, 12_000_000),
 }
 

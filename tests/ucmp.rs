@@ -357,8 +357,8 @@ fn random_flows_arrive_or_find_no_room() {
 }
 
 /// 2 ToRs, and by rotor switch in which slots it joins them, over and over. `packets` go at `at`
-/// from the one, whose clock is `clock`, in a network that allows for `error`. returns when they had
-/// all arrived, and how many were lost
+/// from the one, whose clock is `clock`, in a network that allows for `error`. returns when they
+/// had all arrived, and how many were lost
 fn between_two(
     rotors: &[&[bool]],
     (fiber, queue): (Link, u64),
@@ -458,8 +458,8 @@ fn clock_reads(clock: &Clock, reading: Duration) -> Duration {
     at(offset.unwrap()) - Time::ZERO
 }
 
-/// packets that wait for their circuits, where the queue at each of 2 rotor switches has room for one.
-/// the third waits for a slot more
+/// packets that wait for their circuits, where the queue at each of 2 rotor switches has room for
+/// one. the third waits for a slot more
 #[test]
 fn a_packet_goes_to_no_queue_that_would_drop_it() {
     let always = [true, true];

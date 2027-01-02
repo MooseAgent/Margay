@@ -6,10 +6,10 @@
 //! so this is one of them, with 16 GPUs.
 //! on `fabric=circuits` a GPU has 2 fibers of `speed` GB/s to the circuit switch of its rail, for a
 //! ring of the 4 replicas or for the stages before and after its own. a new circuit is dark for
-//! `delay` us and then for `lock`. a controller changes the circuits of a stage once all its GPUs ask
-//! for it and none uses them. with `provision=on` they ask when the phase before has ended, and not
-//! when they need the circuits. `fabric=both` has all these circuits at all times, with fibers of the
-//! same speed, and `fabric=half` with half of it. prints the time of the iteration
+//! `delay` us and then for `lock`. a controller changes the circuits of a stage once all its GPUs
+//! ask for it and none uses them. with `provision=on` they ask when the phase before has ended, and
+//! not when they need the circuits. `fabric=both` has all these circuits at all times, with fibers
+//! of the same speed, and `fabric=half` with half of it. prints the time of the iteration
 
 mod options;
 

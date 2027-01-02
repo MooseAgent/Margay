@@ -1,5 +1,5 @@
-//! a program with a traffic manager behind it: the program picks ports, and the traffic manager what
-//! their queues may hold
+//! a program with a traffic manager behind it: the program picks ports, and the traffic manager
+//! what their queues may hold
 
 mod common;
 
@@ -346,8 +346,8 @@ impl<H: TelemetryHeader> Program<H> for Tells {
     }
 }
 
-/// HPCC beside TCP, whose headers have no room for telemetry. the switches pick a path of their own,
-/// and tell each hop
+/// HPCC beside TCP, whose headers have no room for telemetry. the switches pick a path of their
+/// own, and tell each hop
 #[test]
 fn telemetry_stands_behind_any_program() {
     let transport = |_: &mut Random| {
@@ -378,8 +378,8 @@ fn telemetry_stands_behind_any_program() {
     }
 }
 
-/// pauses class 0 at the far end of port 0 for a time that begins so long after the first packet, in
-/// ns, and ends so long after it
+/// pauses class 0 at the far end of port 0 for a time that begins so long after the first packet,
+/// in ns, and ends so long after it
 #[derive(Clone)]
 struct Pauses(Option<[u64; 2]>);
 

@@ -6,7 +6,7 @@ mod graph;
 
 use super::app::Application;
 use super::buffer::{Buffer, Shared};
-use super::cbfc::{Credits, SET};
+use super::cbfc::{LinkTimes, SET, SwitchCredits};
 use super::checks::{DAY, check_span};
 use super::classes::Classes;
 use super::directory::{DeviceId, Directory, HostId, OcsId, Wiring};
@@ -25,7 +25,7 @@ use super::routes::{Multipath, Routes};
 use super::switch::{Specification, Switch};
 use super::uplinks::{Direction, uplinks};
 use super::{Device, Input};
-use crate::kernel::{Duration, InputError, Inputs, NodeId, Part, Time};
+use crate::kernel::{Duration, InputError, Inputs, NodeId, OutEdge, Part, Time};
 use crate::rapid::hash;
 pub use failures::NodeInputs;
 use failures::{Cables, Failures};
@@ -1471,10 +1471,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let mut fibers: Vec<Vec<Fiber>> = vec![Vec::new(); self.ocs.len()];
         // both ways of a cable next to each other
         let mut edges: Vec<(CableEnd, Direction)> = Vec::new();
-        // as `ports`, with credits: the delay of a control ordered set, and that with the one of
-        // another back. their edges come last
-        let mut sets: Vec<Vec<(Duration, Duration)>> = vec![Vec::new(); ports.len()];
-        let mut set_edges: Vec<(NodeId, NodeId, Duration)> = Vec::new();
+        // both ways of a cable next to each other, with credits: how long it is from when a packet
+        // leaves a buffer until its credits can be used, and CF_min_timer
+        let mut updates: Vec<(Duration, Duration)> = Vec::new();
         let mut dark = Vec::new();
         for cable in &self.cables {
             // what one way has on top is time its end takes
@@ -1510,11 +1509,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 };
                 let number = ports[unit].len() as u32;
                 if let Some(cbfc) = cbfc {
-                    let set =
-                        |link: &Link| link.speed.time(SET.into()) + propagation + cbfc.latency;
-                    let delay = set(&link);
-                    sets[unit].push((delay, set(&cable.links[0]) + set(&cable.links[1])));
-                    set_edges.push((node(near), node(far), delay));
+                    let takes = |bytes: u32| link.speed.time(bytes.into());
+                    let gap = takes(SET.max(cbfc.cf_min_timer));
+                    updates.push((takes(SET) + propagation + cbfc.latency * 2, gap));
                 }
                 if let CableEnd::Ocs(ocs, port) = far
                     && let optical = &self.ocs[ocs as usize]
@@ -1570,6 +1567,38 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 }
             }
         }
+        // with credits, as `ports`. and the edges for CF_Updates, which come last: a port knows by
+        // itself what a host would tell it
+        let mut times: Vec<Vec<LinkTimes>> = vec![Vec::new(); ports.len()];
+        let mut update_edges: Vec<(NodeId, NodeId, Duration)> = Vec::new();
+        for (ways, updates) in edges
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(updates.as_chunks::<2>().0)
+        {
+            let is_host = |end| matches!(end, CableEnd::Host(_));
+            // a visit is no longer than it takes to hear back from any neighbor
+            let least = [0, 1].map(|way| match is_host(ways[way].0) {
+                true => ways[way].1.minimum,
+                false => updates[way].0,
+            });
+            for (way, other) in [(0, 1), (1, 0)] {
+                let ((near, _), (far, _)) = (ways[way], ways[other]);
+                let Some(unit) = unit(near) else {
+                    continue;
+                };
+                times[unit].push(LinkTimes {
+                    there: updates[way].0,
+                    back: is_host(far).then_some(updates[other].0),
+                    gap: updates[other].1,
+                    visit: least[0] + least[1],
+                });
+                if !is_host(near) {
+                    update_edges.push((node(near), node(far), updates[way].0));
+                }
+            }
+        }
 
         let counts: Vec<usize> = ports[..hosts].iter().map(Vec::len).collect();
         // ports that share nothing, and links that nothing but packets cross
@@ -1608,21 +1637,28 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         let mut inputs = Inputs::new();
         inputs.seed(Random::new(self.seed, 0, TIES).next());
         let mut switches = Vec::new();
-        let mut sets = sets.into_iter();
-        let mut credits = |ports: &[Port<S::Shim>]| {
-            let delays = sets.next().unwrap_or_default();
-            cbfc.map(|cbfc| Box::new(Credits::new(cbfc, delays, ports)))
-        };
+        if let Some(cbfc) = cbfc {
+            for (unit, (ports, times)) in ports.iter_mut().zip(&times).enumerate() {
+                // the edges for CF_Updates, after those for packets. a host needs none
+                let edges = (ports.len() as u32..).map(OutEdge).map(Some);
+                let edges = edges.map(|edge| edge.filter(|_| unit < self.switches.len()));
+                for ((port, times), edge) in ports.iter_mut().zip(times).zip(edges) {
+                    port.set_credits(cbfc, edge, *times);
+                }
+            }
+        }
+        let mut times = times.into_iter();
         let mut ports = ports.into_iter();
         for (number, ((routes, turns), up)) in (0..).zip(routes.into_iter().zip(turns).zip(up)) {
-            let ports = ports.next().unwrap_or_default();
+            let (ports, times) = (ports.next().unwrap_or_default(), times.next());
             let specification = Specification {
                 number,
                 routes,
                 buffer: self
                     .buffer
                     .map(|buffer| Box::new(Shared::new(buffer, &ports))),
-                credits: credits(&ports),
+                credits: (cbfc.zip(times))
+                    .map(|(cbfc, times)| Box::new(SwitchCredits::new(cbfc, &times))),
                 random: Random::new(self.seed, number, PROGRAM),
                 turns: turns.into_iter().chain([0]).collect(),
                 ports,
@@ -1644,11 +1680,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
         let mut hosts = Vec::new();
         for (id, (host, ports)) in (0..).zip(self.hosts.into_iter().zip(ports)) {
-            let credits = credits(&ports);
             let addresses = directory.addresses(HostId(id)).iter().copied();
             let ports = addresses.zip(ports).collect();
             let (layers, directory) = ((host.transport, host.app), directory.clone());
-            let host = HostNode::new(HostId(id), ports, credits, layers, directory);
+            let host = HostNode::new(HostId(id), ports, layers, directory);
             hosts.push(inputs.node(Device::Host(Box::new(host)))?);
         }
         let mut ocs = Vec::new();
@@ -1670,7 +1705,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         for (from, to, delay) in ends {
             inputs.edge(from, to, delay)?;
         }
-        for (from, to, delay) in set_edges {
+        for (from, to, delay) in update_edges {
             inputs.edge(from, to, delay)?;
         }
         for (at, port, packets) in dark {

@@ -135,7 +135,6 @@ impl<N: Node> Parallel<N> {
             visits,
             phases,
             step,
-            ahead,
             placement,
         } = plan;
         let placement: Arc<[(u32, u32)]> = placement.into();
@@ -189,8 +188,7 @@ impl<N: Node> Parallel<N> {
             }
             let order = known.iter().map(|part| visits[*part as usize]);
             let calendar = Calendar::new((step, last), phases, order.collect());
-            let ahead: Vec<u64> = known.iter().map(|part| ahead[*part as usize]).collect();
-            let mailboxes = Mailboxes::new(parts.len() as u32, calendar, &ahead);
+            let mailboxes = Mailboxes::new(parts.len() as u32, calendar);
             let remote = known[parts.len()..].iter();
             Worker {
                 nodes: here,
@@ -447,7 +445,7 @@ impl<N: Node> Worker<N> {
         sink: &mut impl Sink<N::Record>,
     ) {
         while let Some(pass) = progress.pass {
-            self.out.mailboxes.begin_pass(pass);
+            self.out.begin_pass(pass);
             for phase in 0..phases as u32 {
                 self.visit_all(phase, progress.until);
             }
@@ -471,7 +469,7 @@ impl<N: Node> Worker<N> {
         let (mut pass, mut round) = (shared.progress().pass.unwrap_or(0), 0);
         let mut mail: Vec<_> = (0..shared.threads).map(|_| Mail::default()).collect();
         loop {
-            self.out.mailboxes.begin_pass(pass);
+            self.out.begin_pass(pass);
             self.report(pass, &mut lock(&shared.report));
             self.post((round, 0), thread, shared, &mut mail);
             if !shared.barrier.wait(|| shared.decide(bounds)) {

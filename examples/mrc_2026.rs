@@ -61,8 +61,8 @@ fn shape(planes: u32, port: Speed, (t0s, t1s, hosts): (u32, u32, u32)) -> LeafSp
     }
 }
 
-/// the transport of a NIC with `planes` ports of `speed`, its congestion control, how it sprays, and
-/// its EVs on each plane
+/// the transport of a NIC with `planes` ports of `speed`, its congestion control, how it sprays,
+/// and its EVs on each plane
 type Mrc = (uet::Config, Nscc, Spraying, u16);
 
 fn mrc(planes: u16, speed: Speed, evs: u16) -> Mrc {

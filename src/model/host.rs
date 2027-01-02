@@ -1,7 +1,7 @@
 //! a host: an application, a transport, and one port on each plane it attaches to
 
 use super::app::{Application, Host, ReceivedFlow};
-use super::cbfc::{CreditCounts, CreditUpdate, Credits, PortsOf};
+use super::cbfc::CreditUpdate;
 use super::classes::{CLASSES, Classes};
 use super::cuts::Cuts;
 use super::directory::{Destination, DeviceId, Directory, HostId, OcsId, Source};
@@ -10,7 +10,7 @@ use super::packet::{Address, CONTROL, Connections, Control, Fields, Frame, Heade
 use super::port::{Admission, HeldBy, Outage, Port};
 use super::program::{HeadersOf, Program, Signal};
 use super::{Device, Input, InputOf, Record, RecordOf, Wire};
-use crate::kernel::{Delivery, Duration, Effects, InboxOf, Outbox, OutboxOf, Time, Timers};
+use crate::kernel::{Delivery, Duration, Effects, Inbox, InboxOf, OutboxOf, Time, Timers};
 use std::convert::Infallible;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -164,8 +164,9 @@ pub trait Nic<T: Transport> {
     /// it has already
     fn notify_idle(&mut self, port: u32);
     /// asks for `Transport::port_idle` once a packet has left `port` and it has none queued of one
-    /// of `classes`. the port picks the next packet after that call. a transport that has one packet
-    /// of each class there leaves the choice of the class to the port, and no class holds up another
+    /// of `classes`. the port picks the next packet after that call. a transport that has one
+    /// packet of each class there leaves the choice of the class to the port, and no class holds up
+    /// another
     fn notify_empty(&mut self, port: u32, classes: Classes);
     fn timer(&mut self, delay: Duration, timer: T::Timer);
     fn record(&mut self, record: impl Fn() -> T::Record);
@@ -186,8 +187,8 @@ pub(super) fn resolve<T: Transport>(nic: &impl Nic<T>, port: u32, host: HostId) 
     })
 }
 
-/// the port that `flow` leaves at: the one that it names, or one that leads to its destination, by its
-/// id if there are several
+/// the port that `flow` leaves at: the one that it names, or one that leads to its destination, by
+/// its id if there are several
 pub(super) fn port_of<T: Transport>(flow: &Flow, nic: &impl Nic<T>) -> u32 {
     match flow.port {
         // under `PerPort` a transport has one port, and the flow the number that the host knows
@@ -239,9 +240,6 @@ struct Stack<T: Transport, A, S: Program<T::Header>> {
 struct LinkLayer<G> {
     id: HostId,
     ports: Ports<G>,
-    credits: Option<Box<Credits>>,
-    /// nothing comes after this before a CC_Update has left, or the visit has ended
-    limit: Time,
     directory: Arc<Directory>,
     /// what the transport told the application in the call being handled
     notices: Vec<Notice>,
@@ -309,29 +307,31 @@ impl<G: Copy> Ports<G> {
     }
 }
 
-impl<G: Copy> PortsOf<G> for Ports<G> {
-    fn port(&mut self, number: u32) -> &mut Port<G> {
-        &mut self[number].port
-    }
-}
-
 impl<G: Copy> std::ops::Index<u32> for Ports<G> {
     type Output = Attached<G>;
 
     #[inline(always)]
     fn index(&self, port: u32) -> &Attached<G> {
-        &self.all()[port as usize]
+        match self {
+            Ports::One(only) => {
+                assert!(port == 0, "a host with 1 port has no port {port}");
+                only
+            }
+            Ports::Many(ports) => &ports[port as usize],
+        }
     }
 }
 
 impl<G: Copy> std::ops::IndexMut<u32> for Ports<G> {
     #[inline(always)]
     fn index_mut(&mut self, port: u32) -> &mut Attached<G> {
-        let ports = match self {
-            Ports::One(port) => std::slice::from_mut(port),
-            Ports::Many(ports) => ports,
-        };
-        &mut ports[port as usize]
+        match self {
+            Ports::One(only) => {
+                assert!(port == 0, "a host with 1 port has no port {port}");
+                only
+            }
+            Ports::Many(ports) => &mut ports[port as usize],
+        }
     }
 }
 
@@ -371,7 +371,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
     pub(super) fn new(
         id: HostId,
         ports: Vec<(Address, Port<S::Shim>)>,
-        credits: Option<Box<Credits>>,
         (transport, app): (T, A),
         directory: Arc<Directory>,
     ) -> HostNode<T, A, S> {
@@ -392,8 +391,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
                 link: LinkLayer {
                     id,
                     ports,
-                    credits,
-                    limit: Time::ZERO,
                     directory,
                     notices: Vec::new(),
                     cuts: None,
@@ -414,11 +411,6 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
         &self.stack.app
     }
 
-    /// as `Switch::credits_used`
-    pub fn credits_used(&self, port: u32, class: u8) -> Option<u32> {
-        self.stack.link.credits.as_ref()?.used(port, class)
-    }
-
     /// flows the application has started and the transport is not done with. what is left
     /// when a run has no more events never ends: its packets were lost and nothing sends
     /// them again
@@ -435,7 +427,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
         self.stack.link.ports.all().iter().map(|at| &at.port)
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn visit(
         &mut self,
         inbox: &mut InboxOf<Device<T, A, S>>,
@@ -445,8 +437,10 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
         T: MessageHandler<<S as Program<<T as Transport>::Header>>::Message>,
     {
         out.bodies.fetch(inbox);
-        inbox.sort();
-        self.stack.link.limit = inbox.until().min(self.stack.link.cc_update());
+        match self.stack.link.ports.all()[0].port.has_credits() {
+            true => self.stack.link.sort_without_credits(inbox),
+            false => inbox.sort(),
+        }
         loop {
             if let Some(next) = self.run_to_input(inbox, out) {
                 return next;
@@ -472,16 +466,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
             let (port, due) = stack.link.ports.due();
             let (input, timer, message) = (inbox.next_input(), timers.next(), inbox.next_message());
             let now = input.min(message).min(due).min(timer);
-            if now > stack.link.limit || out.has_violation() {
-                let until = inbox.until();
-                let cc_update = stack.link.cc_update();
-                if cc_update < now && cc_update <= until {
-                    let effects = &mut Effects::new(cc_update, timers, out);
-                    stack.link.synchronize(cc_update, until, effects);
-                    // what was due may be so later
-                    continue;
-                }
-                return Some(due.min(timer).min(stack.link.tell(until, out)));
+            if now > inbox.until() || out.has_violation() {
+                return Some(due.min(timer));
             }
             if now == input {
                 return None;
@@ -516,11 +502,22 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> HostNode<T
 }
 
 impl<G: Copy> LinkLayer<G> {
-    /// when a CC_Update leaves
-    #[inline(always)]
-    fn cc_update(&self) -> Time {
-        let credits = self.credits.as_ref();
-        credits.map_or(Time::MAX, |credits| credits.cc_update())
+    /// each port gets its CF_Updates, and finds what they say once it needs that. all else is in
+    /// order
+    #[inline(never)]
+    fn sort_without_credits<I>(&mut self, inbox: &mut Inbox<Frame<G>, I>) {
+        let ports = &mut self.ports;
+        let packets = ports.all().len() as u32;
+        inbox.sort_others(|from, frame| {
+            // the edges for CF_Updates come after those for packets
+            let Frame::Control(Control::Credits(CreditUpdate::Freed, counts)) = frame else {
+                return false;
+            };
+            if let Some(credits) = ports[from.edge().0 - packets].port.credits_mut() {
+                credits.comes(from.time(), *counts);
+            }
+            true
+        });
     }
 
     /// a circuit can lead to another fiber of this host than the one that a packet names, and no
@@ -529,21 +526,6 @@ impl<G: Copy> LinkLayer<G> {
     fn is_own_fiber(&self, port: u32, dst: Address) -> bool {
         let directory = &self.directory;
         directory.is_fiber(self.ports[port].address) && directory.host(dst) == Some(self.id)
-    }
-
-    #[cold]
-    fn synchronize(&mut self, now: Time, until: Time, out: &mut impl Wire<Shim = G>) {
-        if let Some(credits) = &mut self.credits {
-            credits.synchronize(now, &mut self.ports, out);
-            self.limit = until.min(credits.cc_update());
-        }
-    }
-
-    /// `Credits::tell`
-    #[inline(always)]
-    fn tell<B, R>(&mut self, until: Time, out: &mut Outbox<Frame<G>, B, R>) -> Time {
-        let credits = self.credits.as_mut();
-        credits.map_or(Time::MAX, |credits| credits.tell(until, out))
     }
 }
 
@@ -556,8 +538,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
                 let LinkLayer { cuts, ports, .. } = &mut self.link;
                 let cuts = cuts.get_or_insert_default();
                 cuts.begin(now, &ports[port].port, port, until);
-                let (_, mut host) = self.parts(now, out);
-                host.nic.serve(port, |at, _| at.begin_cut(now, until));
+                ports[port].port.begin_cut(now, until, out);
             }
             Input::TxLoss { port, until, loss } => {
                 self.link.ports[port].port.begin_link_loss(until, loss);
@@ -632,7 +613,9 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             return out.lost(now, || Loss::of(packet, LossReason::LinkCut, Some(port)));
         }
         let (_, mut host) = self.parts(now, out);
-        host.nic.arrives(port, packet.class(), packet.bytes());
+        if let Some(credits) = host.nic.link.ports[port].port.credits_mut() {
+            credits.takes(now, packet.class(), packet.bytes());
+        }
         let dst = packet.dst();
         match headers {
             _ if host.nic.link.ports[port].address != dst
@@ -681,20 +664,20 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
             }
             return;
         }
-        let (_, mut host) = self.parts(now, out);
+        let (_, host) = self.parts(now, out);
         match delivery.message {
             Frame::Control(Control::Pause { class, paused }) => {
-                let pause = (host.nic.link.ports[port].port.queue_of(class), paused);
-                host.nic.serve(port, |port, wire| {
-                    port.pause(now, HeldBy::FarEnd, pause, wire);
-                });
                 let at = &mut host.nic.link.ports[port];
+                let pause = (at.port.queue_of(class), paused);
+                at.port.pause(now, HeldBy::FarEnd, pause, host.nic.out);
                 if at.notify != Notify::Never {
                     at.port.call_back(now, host.nic.out);
                 }
             }
-            Frame::Control(Control::Credits(update, counts)) => {
-                host.nic.credits(port, update, counts, host.transport);
+            Frame::Control(Control::Credits(_, lost)) => {
+                if let Some(credits) = host.nic.link.ports[port].port.credits_mut() {
+                    credits.synchronized(now, lost);
+                }
             }
             Frame::Control(
                 Control::Connect(_) | Control::LossOfSignal { .. } | Control::LinkSpeed { .. },
@@ -724,9 +707,16 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     #[inline(always)]
     fn tx_done(&mut self, now: Time, port: u32, out: &mut EffectsOf<T, A, S>) {
         let (_, mut host) = self.parts(now, out);
-        host.nic.sent(port, host.transport);
-        let freed = host.nic.serve(port, |port, wire| port.tx_done(now, wire));
-        host.nic.freed(port, freed, host.transport);
+        let at = &mut host.nic.link.ports[port];
+        if at.port.falls_idle() {
+            if std::mem::replace(&mut at.notify, Notify::Never) != Notify::Never {
+                host.transport.port_idle(port, &mut host.nic);
+            }
+        } else {
+            host.nic.sent(port, host.transport);
+            let freed = host.nic.link.ports[port].port.tx_done(now, host.nic.out);
+            host.nic.freed(port, freed, host.transport);
+        }
         self.settle(now, out);
     }
 
@@ -744,9 +734,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
 
     fn link_down(&mut self, now: Time, port: u32, outage: Outage, out: &mut EffectsOf<T, A, S>) {
         let (app, mut host) = self.parts(now, out);
-        let freed = host
-            .nic
-            .serve(port, |port, wire| port.link_down(now, outage, wire));
+        let at = &mut host.nic.link.ports[port].port;
+        let freed = at.link_down(now, outage, host.nic.out);
         let emptied = freed || outage.drops(now);
         host.nic.freed(port, emptied, host.transport);
         host.transport.link_changed(port, &mut host.nic);
@@ -761,34 +750,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Stack<T, A
     }
 }
 
-impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
-    NicContext<'_, 'b, T, A, S>
-{
-    /// `next` may send one packet of `port`
-    #[inline(always)]
-    fn serve<R>(
-        &mut self,
-        port: u32,
-        next: impl FnOnce(&mut Port<S::Shim>, &mut EffectsOf<'b, T, A, S>) -> R,
-    ) -> R {
-        let LinkLayer {
-            ports,
-            credits,
-            limit,
-            ..
-        } = &mut *self.link;
-        let (at, mut credits) = (&mut ports[port].port, credits.as_mut());
-        let own = credits
-            .as_mut()
-            .map(|credits| credits.before(self.now, port, at));
-        let done = next(at, self.out);
-        if let Some((credits, own)) = credits.zip(own) {
-            credits.after(self.now, port, at, own);
-            *limit = credits.cc_update().min(*limit);
-        }
-        done
-    }
-
+impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> NicContext<'_, '_, T, A, S> {
     /// the port to `device`, and where it attaches
     fn way(&self, device: DeviceId) -> (u32, Address) {
         let LinkLayer { id, directory, .. } = &*self.link;
@@ -826,64 +788,10 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
         headers: HeadersOf<T::Header, S>,
     ) -> Admission {
         let headers = self.out.bodies().put(headers);
-        let class = packet.class();
+        let at = &mut self.link.ports[port].port;
+        let queue = at.queue_of(packet.class());
         let packet = (&mut packet, headers);
-        let LinkLayer {
-            ports,
-            credits,
-            limit,
-            ..
-        } = &mut *self.link;
-        let (at, mut credits) = (&mut ports[port].port, credits.as_mut());
-        let own = credits
-            .as_mut()
-            .map(|credits| credits.before_packet(self.now, port, at, packet.0));
-        let queue = match own {
-            None => at.queue_of(class),
-            Some(_) => class,
-        };
-        let admission = at.admit(self.now, queue, packet, |_, _| u64::MAX, self.out);
-        if let Some((credits, own)) = credits.zip(own) {
-            credits.after(self.now, port, at, own);
-            *limit = credits.cc_update().min(*limit);
-        }
-        admission
-    }
-
-    /// a packet has come in at `port`. a host has room for the next at once
-    #[inline(always)]
-    fn arrives(&mut self, port: u32, class: u8, bytes: u32) {
-        if let Some(credits) = &mut self.link.credits {
-            credits.takes(self.now, port, (class, bytes));
-        }
-    }
-
-    /// a credit update has come to `port`: from the edge for control ordered sets, whose
-    /// numbers come after those of the ports, or from that for packets
-    fn credits(
-        &mut self,
-        from: u32,
-        update: CreditUpdate,
-        counts: CreditCounts,
-        transport: &mut T,
-    ) {
-        let LinkLayer { ports, credits, .. } = &mut *self.link;
-        let Some(credits) = credits else {
-            return;
-        };
-        match update {
-            CreditUpdate::Freed => {
-                let port = from - ports.all().len() as u32;
-                if credits.returned(port, &mut ports[port].port, counts) {
-                    let now = self.now;
-                    let freed = self.serve(port, |port, wire| port.resume(now, wire));
-                    self.freed(port, freed, transport);
-                }
-            }
-            CreditUpdate::Consumed => {
-                credits.synchronized(self.now, from, counts);
-            }
-        }
+        at.admit(self.now, queue, packet, |_, _| u64::MAX, self.out)
     }
 
     fn notify(&mut self, port: u32, when: Notify) {

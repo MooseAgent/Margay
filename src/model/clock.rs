@@ -57,8 +57,8 @@ impl Clock {
         }
     }
 
-    /// it gains `ppb` ns in each second, or loses them if negative. a quartz oscillator is off by up
-    /// to 100,000
+    /// it gains `ppb` ns in each second, or loses them if negative. a quartz oscillator is off by
+    /// up to 100,000
     #[track_caller]
     pub const fn drift(self, ppb: i32) -> Clock {
         assert!(

@@ -20,8 +20,8 @@ use std::hash::Hash;
 /// picks the paths of a host's packets. there is one at each host, for all its connections, so what
 /// one of them finds out can serve the others. a copy of the one that the transport was made with
 pub trait PathSelection: Clone + Send {
-    /// what it keeps of a connection at one port of its sender: of a PDC on one plane with UET, of a
-    /// flow with TCP
+    /// what it keeps of a connection at one port of its sender: of a PDC on one plane with UET, of
+    /// a flow with TCP
     type Connection: Clone + Send;
     /// what it tells the one at another host
     type Message: Copy + Eq + Hash + Debug + Send;
@@ -39,9 +39,9 @@ pub trait PathSelection: Clone + Send {
     /// a connection begins
     fn connect<E: Endpoint<Self>>(&mut self, route: Route, endpoint: &mut E) -> Self::Connection;
 
-    /// the path of the next packet. none: no path will do. with Ultra Ethernet the packet then waits
-    /// until there is feedback, an answer to a probe, a message or a timer, and with TCP it takes
-    /// the path of the one before
+    /// the path of the next packet. none: no path will do. with Ultra Ethernet the packet then
+    /// waits until there is feedback, an answer to a probe, a message or a timer, and with TCP it
+    /// takes the path of the one before
     fn next<E: Endpoint<Self>>(
         &mut self,
         connection: &mut Self::Connection,

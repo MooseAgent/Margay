@@ -88,9 +88,9 @@ fn run(network: Net) -> (Runs, NodeMap, Vec<(Time, NodeId, Fate)>) {
     (run, nodes, fates.collect())
 }
 
-/// bursts of a host, which wait at a switch for a cable of 100 Gb/s that is cut once. the port sends
-/// on until it notices, and all that is lost. what waits then is dropped, and what comes before
-/// the cable is whole again
+/// bursts of a host, which wait at a switch for a cable of 100 Gb/s that is cut once. the port
+/// sends on until it notices, and all that is lost. what waits then is dropped, and what comes
+/// before the cable is whole again
 #[test]
 fn a_port_sends_on_until_it_notices_a_cut() {
     let slow = Link {
@@ -304,6 +304,41 @@ fn a_fault_loses_what_it_matches_and_nobody_is_told() {
         assert_eq!(counted as usize, want.iter().filter(silent).count());
     }
     assert!(arrived > 1_000 && gone > 1_000, "{arrived} and {gone}");
+}
+
+/// a packet that its link corrupts, or that a fault or a cut loses as it begins, is on the wire all
+/// the same when another cut comes. it is counted once
+#[test]
+fn what_is_lost_is_not_lost_again() {
+    let all = LossModel::Every(NonZeroU64::MIN);
+    for way in 0..3 {
+        let mut network = Network::new(1);
+        let switch = network.switch(LATENCY);
+        let hosts = [(); 2].map(|()| host(&mut network, switch));
+        network.detection_time(Duration::from_us(1));
+        let link = (hosts[0], 0);
+        let [before, start, cut, after] = [0, 1_000, 2_000, 3_000].map(Time::from_ps);
+        match way {
+            0 => network.link_from(link).unwrap().loss = all,
+            1 => network.tx_loss(before, link, cut, all).unwrap(),
+            _ => network.link_down(before, link, cut).unwrap(),
+        }
+        network.link_down(cut, link, after).unwrap();
+        let flow = Flow::new(hosts[1], 0, PAYLOAD);
+        network.start(start, hosts[0], flow).unwrap();
+        let (run, nodes, fates) = run(network);
+        let reason = [
+            LossReason::Corrupted,
+            LossReason::Silent,
+            LossReason::LinkCut,
+        ][way];
+        assert_eq!(fates, [(start, nodes.hosts[0], Fate::Lost(reason))]);
+        assert_eq!(
+            run.node(nodes.hosts[0]).port(0).counters().lost,
+            1,
+            "{reason:?}"
+        );
+    }
 }
 
 /// `hosts`: the delay of their cables. where that is long, a run divides the leaves
@@ -572,7 +607,7 @@ fn a_lossless_class_goes_on_after_a_fault() {
         let last = (at(52) + alone, nodes.hosts[0], Fate::Arrived(1));
         assert_eq!(got.last(), Some(&last));
         let sender = run.node(nodes.hosts[1]).host().unwrap();
-        assert_eq!(sender.credits_used(0, 1).unwrap_or(0), 0);
+        assert_eq!(sender.port(0).credits_used(Time::MAX, 1).unwrap_or(0), 0);
         most = most.max(sender.port(0).counters().lost);
     }
     assert!(most > 200, "{most}");

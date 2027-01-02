@@ -1,5 +1,5 @@
-//! an application made of operations that wait for each other: what a collective, a training step or
-//! a request to storage is at one host
+//! an application made of operations that wait for each other: what a collective, a training step
+//! or a request to storage is at one host
 
 mod goal;
 
@@ -149,8 +149,9 @@ impl OperationGraph {
         self.add(What::Send { to, bytes, message })
     }
 
-    /// ends when its message is there. of those with one tag, the first receive from a host to start
-    /// is for the first send of that host to start, the second for the second, and so on, as in MPI
+    /// ends when its message is there. of those with one tag, the first receive from a host to
+    /// start is for the first send of that host to start, the second for the second, and so on, as
+    /// in MPI
     pub fn receive(&mut self, from: HostId, tag: u32) -> OperationId {
         let message = self.message((Way::From, from, tag));
         self.add(What::Receive { from, message })
@@ -174,8 +175,8 @@ impl OperationGraph {
         operation.requires = count;
     }
 
-    /// what is on one CPU goes one after the other, in the order in which it was ready. it may stand
-    /// for a stream of a GPU as well. 0 by default
+    /// what is on one CPU goes one after the other, in the order in which it was ready. it may
+    /// stand for a stream of a GPU as well. 0 by default
     pub fn on_cpu(&mut self, operation: OperationId, cpu: u8) {
         self.operation(operation).cpu = cpu;
     }

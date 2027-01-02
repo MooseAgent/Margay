@@ -39,9 +39,23 @@ impl PortSet {
         self.0[port as usize / 64] &= !(1 << (port % 64));
     }
 
+    pub fn words(&self) -> usize {
+        self.0.len()
+    }
+
+    /// 64 of them, a bit each
     #[inline(always)]
-    pub fn copy_from(&mut self, other: &PortSet) {
-        self.0.copy_from_slice(&other.0);
+    pub fn word(&self, word: usize) -> u64 {
+        self.0[word]
+    }
+
+    pub fn clear(&mut self) {
+        self.0.fill(0);
+    }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|word| *word == 0)
     }
 
     /// the first at `from` or after it, and if there is none the first of all

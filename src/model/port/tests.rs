@@ -143,12 +143,12 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     assert_eq!(port.counters().pauses, 1);
 }
 
-/// a class that several hold goes on once the last lets it go
+/// a class that both hold goes on once the last lets it go
 #[test]
 fn a_class_goes_on_once_nobody_holds_it() {
     let (mut port, mut log) = (port(1 << 20), Log::default());
     let us = |us| Time::ZERO + Duration::from_us(us);
-    let by = [HeldBy::FarEnd, HeldBy::Program, HeldBy::Credits];
+    let by = [HeldBy::FarEnd, HeldBy::Program];
     for by in by {
         port.pause(us(1), by, (0, true), &mut log);
     }
@@ -384,7 +384,7 @@ impl Port {
             Told::Down(outage) => {
                 self.link_down(now, outage, far);
             }
-            Told::Cut(until) => self.begin_cut(now, until),
+            Told::Cut(until) => self.begin_cut(now, until, far),
             Told::LinkLoses(until, loss) => self.begin_link_loss(until, loss),
             Told::SwitchLoses(until, loss) => self.begin_switch_loss(until, loss),
         }

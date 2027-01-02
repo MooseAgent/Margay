@@ -12,8 +12,9 @@ pub fn nearest(carried: u32, known: u64) -> u64 {
 pub struct PsnSet {
     /// a multiple of 64, up to `next` and less than 64 below it
     base: u64,
-    /// PSN `p` is bit `p % 64` of word `p / 64`. the words from `base` on are in a ring: word `w` in
-    /// place `w % 2` here, as long as 2 are enough. most sets never need more, and none of the heap
+    /// PSN `p` is bit `p % 64` of word `p / 64`. the words from `base` on are in a ring: word `w`
+    /// in place `w % 2` here, as long as 2 are enough. most sets never need more, and none of the
+    /// heap
     near: [u64; 2],
     /// or in a larger one, of 4 words, 8 and so on
     far: Box<[u64]>,
@@ -36,6 +37,13 @@ impl PsnSet {
         match self.far.is_empty() {
             true => &self.near,
             false => &self.far,
+        }
+    }
+
+    fn ring_mut(&mut self) -> &mut [u64] {
+        match self.far.is_empty() {
+            true => &mut self.near,
+            false => &mut self.far,
         }
     }
 
@@ -98,16 +106,33 @@ impl PsnSet {
         true
     }
 
+    /// those of PSNs `64 * at` to `64 * at + 63` that have a bit, lowest first. returns which of them
+    /// were not in the set
+    pub fn insert_word(&mut self, at: u64, bits: u64) -> u64 {
+        let news = bits & !self.word(at);
+        if news == 0 {
+            return 0;
+        }
+        if at - self.base / 64 >= self.ring().len() as u64 {
+            self.insert_outside(at * 64 + u64::from(news.trailing_zeros()));
+        }
+        let ring = self.ring_mut();
+        let word = &mut ring[at as usize & (ring.len() - 1)];
+        *word |= news;
+        if *word == u64::MAX && at == self.base / 64 {
+            self.advance();
+        }
+        news
+    }
+
     /// over the words that are full
     #[inline(never)]
     fn advance(&mut self) {
         let before = self.base / 64;
         while self.word(self.base / 64) == u64::MAX {
-            let ring = match self.far.is_empty() {
-                true => &mut self.near[..],
-                false => &mut self.far[..],
-            };
-            ring[(self.base / 64) as usize & (ring.len() - 1)] = 0;
+            let at = self.base / 64;
+            let ring = self.ring_mut();
+            ring[at as usize & (ring.len() - 1)] = 0;
             self.base += 64;
         }
         // once around a larger ring, 2 words may be enough again
@@ -151,6 +176,7 @@ impl PsnSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bits::ones;
     use crate::model::Random;
     use std::collections::BTreeSet;
 
@@ -183,6 +209,25 @@ mod tests {
                     let missing = (from..300).chain(0..).find(|psn| !plain.contains(psn));
                     assert_eq!(Some(set.missing(from as u32, 300).into()), missing);
                 }
+            }
+        }
+    }
+
+    /// some PSNs of a word at a time, some of them again
+    #[test]
+    fn a_word_at_a_time_is_the_same() {
+        for (seed, start) in (0..50).flat_map(|seed| [(seed, 0), (seed, 70)]) {
+            let mut random = Random::new(seed, 0, 0);
+            let (mut words, mut one_by_one) = (PsnSet::before(start), PsnSet::before(start));
+            for _ in 0..200 {
+                let at = start / 64 + random.below(10);
+                let bits = random.next() & random.next();
+                let psns = ones(bits).map(|bit| at * 64 + bit as u64);
+                let news = psns.filter(|psn| one_by_one.insert(*psn));
+                let news = news.fold(0, |news, psn| news | 1 << (psn % 64));
+                assert_eq!(words.insert_word(at, bits), news);
+                assert_eq!(words.next(), one_by_one.next());
+                assert!((0..12).all(|at| words.word(at) == one_by_one.word(at)));
             }
         }
     }

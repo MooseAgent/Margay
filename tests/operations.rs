@@ -139,8 +139,8 @@ fn messages_meet_receives_in_the_order_in_which_they_were_sent() {
     assert_eq!(end(&trace, 1, last), US * 1_000);
 }
 
-/// the first send of a graph waits for 10 us, and the second goes at once. both have one tag, and so
-/// the first receive to start gets the message of the second send, and what follows it can begin
+/// the first send of a graph waits for 10 us, and the second goes at once. both have one tag, and
+/// so the first receive to start gets the message of the second send, and what follows it can begin
 #[test]
 fn messages_of_one_tag_go_by_when_they_start_and_not_by_their_place() {
     let (mut first, mut second) = (OperationGraph::new(), OperationGraph::new());

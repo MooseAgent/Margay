@@ -1,0 +1,32 @@
+# experiments, on this branch alone: what the processor waits for in each scenario, by its counters.
+# the arm64 runners have some, the x86-64 ones have none
+name: counters
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  counters:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          (sudo apt-get update -q && sudo apt-get install -y -q llvm linux-tools-common linux-tools-azure linux-tools-$(uname -r)) 2>&1 | tail -2
+          echo "@cpu $(lscpu | sed -n 's/^Model name: *//p')"; lscpu | grep -i cache | sed 's/^/@/'
+          perf list hw cache pmu 2>/dev/null | head -150
+      - run: try/counters.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: counters, path: counters, retention-days: 3 }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: programs, path: programs, retention-days: 3 }

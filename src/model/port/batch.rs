@@ -2,7 +2,9 @@
 //! packet stays where it came in, and goes to a queue only if it is still here when the visit
 //! ends
 
-use super::{Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, SCHEDULES, Transmitter};
+use super::{
+    CREDITS, Link, LossModel, MarkAt, Port, Queue, QueueDiscipline, SCHEDULES, Transmitter,
+};
 use crate::bits::ones;
 use crate::kernel::{Duration, OutEdge, Place, Slot, SortedGroup, Time};
 use crate::model::Wire;
@@ -53,7 +55,7 @@ impl Serialization {
 
     /// how long a packet takes until the next may begin, and until the far end hears of it
     #[inline(always)]
-    pub(super) fn of(&self, bytes: u32) -> (u64, Duration) {
+    pub(in crate::model) fn of(&self, bytes: u32) -> (u64, Duration) {
         let takes = self.takes(bytes);
         let delay = takes.min(self.head).wrapping_add(self.delay);
         (takes, Duration::from_ps(delay))
@@ -128,18 +130,18 @@ fn packet_at<G: Copy>(arrivals: &mut SortedGroup<Frame<G>>, place: Place) -> (Fi
 }
 
 impl<G: Copy> Port<G> {
-    /// it goes by strict priority, and nothing else is to be looked at
+    /// it goes by strict priority, and nothing else is to be looked at but credits
     #[inline(always)]
     pub(in crate::model) fn is_plain(&self) -> bool {
-        self.tx.profile.is_plain && self.tx.slow == 0
+        self.tx.profile.is_plain && self.tx.slow & !CREDITS == 0
     }
 
     /// the same, but classes take turns
     #[inline(always)]
     pub(in crate::model) fn takes_turns(&self) -> bool {
         self.tx.profile.is_plain
-            && self.tx.slow == SCHEDULES
-            && (self.slow_path.as_ref()).is_some_and(|slow_path| !slow_path.has_shapers())
+            && self.tx.slow & !CREDITS == SCHEDULES
+            && (self.scheduler()).is_some_and(|scheduler| !scheduler.has_shapers())
     }
 
     /// does what `admit` and `tx_done` do, for `arrivals` from number `next` on and up to `until`.
@@ -154,7 +156,7 @@ impl<G: Copy> Port<G> {
         Scratch { lines, links }: &mut Scratch,
         out: &mut W,
     ) -> usize {
-        if !self.is_plain() {
+        if !self.is_plain() || self.has_credits() {
             return next;
         }
         let Transmitter {

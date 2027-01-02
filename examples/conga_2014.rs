@@ -11,8 +11,8 @@
 //! `load` percent of what the links between leaves and spines take, and only a summary is printed.
 //! then `slow` percent of those links, drawn at random, have a fifth of the speed.
 //! `lb` is ecmp, letflow, conga, drill, flowbender or hermes, and `gap` the pause between flowlets
-//! in microseconds. with `acks=first` ACKs have priority over data, as they have under Hermes unless
-//! `acks=shared`: then they share its queues.
+//! in microseconds. with `acks=first` ACKs have priority over data, as they have under Hermes
+//! unless `acks=shared`: then they share its queues.
 //! `fault` is one of the first spine that no device notices, as in the paper on Hermes: with drops
 //! it loses 2% of all packets, with hole all those from hosts of the first leaf, with half those of
 //! half of the pairs of a host there and any other, and with pairs those of half of the pairs of a

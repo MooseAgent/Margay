@@ -81,10 +81,12 @@ impl Node for Groups {
     fn visit(&mut self, inbox: &mut InboxOf<Self>, out: &mut OutboxOf<Self>) -> Time {
         let part = inbox.part();
         if self.divides && inbox.can_group() {
-            inbox.group_by(GROUPS as usize, |_, token| Bucket {
-                group: token.group,
-                kind: token.hops % 3,
-                size: 1,
+            inbox.group_by(GROUPS as usize, |_, token, _| {
+                Some(Bucket {
+                    group: token.group,
+                    kind: token.hops % 3,
+                    size: 1,
+                })
             });
             while let Some((group, mut tokens)) = inbox.next_group() {
                 if self.part_of(group) > part {
@@ -336,10 +338,12 @@ impl Node for Line {
             }
         }
         if !self.is_last && inbox.can_group() {
-            inbox.group_by(1, |_, _| Bucket {
-                group: 0,
-                kind: 0,
-                size: 1,
+            inbox.group_by(1, |_, _, _| {
+                Some(Bucket {
+                    group: 0,
+                    kind: 0,
+                    size: 1,
+                })
             });
             if let Some((_, messages)) = inbox.next_group() {
                 out.send_line(

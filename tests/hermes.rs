@@ -1,5 +1,5 @@
-//! Hermes: what the hosts of a rack know of its paths, and how flows keep off those that fail or are
-//! congested
+//! Hermes: what the hosts of a rack know of its paths, and how flows keep off those that fail or
+//! are congested
 
 mod common;
 
@@ -161,8 +161,9 @@ fn a_rack_shares_what_probes_find() {
     }
 }
 
-/// a spine loses what one half of the pairs of hosts send. if the probes get through, its path looks
-/// as good as any, and each such pair needs 4 RTOs to keep off it. if they do not, no host takes it
+/// a spine loses what one half of the pairs of hosts send. if the probes get through, its path
+/// looks as good as any, and each such pair needs 4 RTOs to keep off it. if they do not, no host
+/// takes it
 #[test]
 fn a_pair_keeps_off_the_path_that_loses_its_packets() {
     let mut runs = [0, 0];

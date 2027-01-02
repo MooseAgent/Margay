@@ -57,7 +57,7 @@ fn network<K: Copy + Ord, const N: usize>(keys: &mut [K]) {
 
 /// as `sort_unstable`
 #[inline(never)]
-pub(super) fn sort<K: Copy + Ord>(keys: &mut [K]) {
+pub(crate) fn sort<K: Copy + Ord>(keys: &mut [K]) {
     macro_rules! by_length {
         ($($length:literal)*) => {
             match keys.len() {

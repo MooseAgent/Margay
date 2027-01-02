@@ -5,9 +5,10 @@
   benches/page.py FILE ..
 
 a FILE is what the workflow `speeds` saves of one machine: the line of lscpu that names the CPU, and
-the output of speeds.py or of reproductions/times.py. a table shows the CPU that most machines of an
-architecture have: of each machine the least of its runs, and the median of these. a speedup is the
-range over all machines. prints the ranges that the text needs, which is changed by hand.
+the output of speeds.py or of reproductions/times.py. a table shows one CPU of each architecture, the
+one that most machines had that ran speeds.py: of each machine the least of its runs, and the median
+of these. a speedup is the range over all machines. prints the ranges that the text needs, which is
+changed by hand.
 """
 
 import collections
@@ -45,7 +46,8 @@ class Machine:
             text = file.read()
         cpu = re.search(r"Model name: *(.*)", text)[1]
         self.architecture = ARM if "Neoverse" in cpu else X86
-        self.cpu = re.sub(r"AMD |INTEL\(R\) |\(R\)|PLATINUM | \d+-Core Processor", "", cpu)
+        rest = r"AMD |Intel\(R\) |\(R\)|Platinum | \d+-Core Processor"
+        self.cpu = re.sub(rest, "", cpu, flags=re.I).replace("XEON", "Xeon")
         runs = collections.defaultdict(list)
         for name, speed, memory in re.findall(r"^(\S+) ([\d.]+) n?s (\d+) MiB$", text, re.M):
             runs[name].append(float(speed))
@@ -62,17 +64,22 @@ class Machine:
 class Machines:
     def __init__(self, paths):
         self.all = [Machine(path) for path in paths]
-        # the one that most have
-        self.cpu = {which: statistics.mode(one.cpu for one in self.of(which)) for which in BOTH}
+        ran = [one for one in self.all if "leaf-spine/256/1" in one.least]
+        self.cpu = {
+            which: statistics.mode(one.cpu for one in ran if one.architecture == which)
+            for which in BOTH
+        }
 
     def of(self, architecture):
         return [one for one in self.all if one.architecture == architecture]
 
     def at(self, architecture, name):
-        """the median, of any CPU where the usual one has not run it"""
-        some = [one for one in self.of(architecture) if name in one.least]
-        usual = [one for one in some if one.cpu == self.cpu[architecture]]
-        return statistics.median(one.least[name] for one in usual or some)
+        """the median"""
+        cpu = self.cpu[architecture]
+        some = [one.least[name] for one in self.all if one.cpu == cpu and name in one.least]
+        if not some:
+            sys.exit(f"{name} has not run on any {cpu}")
+        return statistics.median(some)
 
     def both(self, name, show):
         return [show(self.at(which, name)) for which in BOTH]

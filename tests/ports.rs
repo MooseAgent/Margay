@@ -546,8 +546,8 @@ struct Want(HostId);
 
 impl MessageHandler<Want> for OpenLoop {}
 
-/// asks the controller for a circuit to the receiver of a flow, and starts the flow once it is there.
-/// the controller gives it one
+/// asks the controller for a circuit to the receiver of a flow, and starts the flow once it is
+/// there. the controller gives it one
 #[derive(Clone)]
 struct Asks {
     controller: HostId,
@@ -593,8 +593,8 @@ impl Application<Want> for Asks {
 }
 
 /// port 0 of every host is at a packet switch, and port 1 on a circuit switch that is managed from
-/// there. the controller is another host at the packet switch. the time until the flow has arrived is
-/// that of the message, the command, the circuit and the flow
+/// there. the controller is another host at the packet switch. the time until the flow has arrived
+/// is that of the message, the command, the circuit and the flow
 #[test]
 fn a_host_asks_a_controller_for_a_circuit() {
     let (hosts, lock) = (3, Duration::from_ns(500));
@@ -643,8 +643,8 @@ fn a_host_asks_a_controller_for_a_circuit() {
     );
 }
 
-/// host 0 is on a circuit switch, and host 1 behind a ToR that is on it too. packets find the way in
-/// both directions, over the first circuit and over one that the ToR gets routes for
+/// host 0 is on a circuit switch, and host 1 behind a ToR that is on it too. packets find the way
+/// in both directions, over the first circuit and over one that the ToR gets routes for
 #[test]
 fn a_host_on_a_circuit_reaches_one_behind_a_tor() {
     let mut network = Network::<OpenLoop, Listener>::new(1);

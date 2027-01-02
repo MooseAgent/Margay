@@ -28,7 +28,7 @@ pub(super) trait Execution<H, S: Program<H>>: Wire<Shim = S::Shim> {
     /// brings all ports up to it. from here on they have an effect on each other
     #[inline(always)]
     fn join(&mut self, _: &mut Hardware<H, S>) {}
-    /// a packet is about to be queued at `port`
+    /// brings `port` up to it, as what it may send is about to change
     #[inline(always)]
     fn prepare(&mut self, _: &mut Hardware<H, S>, _port: u32) {}
     /// the packet is for the queues of `port`. gives it back if it is to go there now

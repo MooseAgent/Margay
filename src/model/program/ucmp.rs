@@ -439,8 +439,8 @@ impl<F: Clone + Send> Ucmp<F> {
         }
     }
 
-    /// whether `packet` can leave from `port` in `slot`, and its queue has room for some of it. none
-    /// if it is too late
+    /// whether `packet` can leave from `port` in `slot`, and its queue has room for some of it.
+    /// none if it is too late
     fn has_room<H, X: Asic<H, Self>>(
         &self,
         (port, slot): (u32, u32),

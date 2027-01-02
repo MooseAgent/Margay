@@ -1,11 +1,11 @@
-//! all-reduce on a torus, as De Sensi et al. compare Swing with 4 others (NSDI 2024): a switch at each
-//! host, with a link of 400 Gb/s to each of its neighbors:
+//! all-reduce on a torus, as De Sensi et al. compare Swing with 4 others (NSDI 2024): a switch at
+//! each host, with a link of 400 Gb/s to each of its neighbors:
 //!   cargo run --release --features mimalloc --example swing_2024 -- 8x8 swing [bytes=32,8192] [variant=bandwidth] [channels=2] [gbps=400] [threads=1]
-//! prints for each size of the vector when the last host has it, and the goodput: the size over that
-//! time. algorithms: swing, doubling (recursive doubling), mirrored (the same with all ports, by a
-//! mirror image for each dimension), bucket, and rings (2 Hamiltonian ones, on 2 dimensions). the
-//! first 3 have a variant for latency and one for bandwidth. with channels=1 a link has no second
-//! virtual channel
+//! prints for each size of the vector when the last host has it, and the goodput: the size over
+//! that time. algorithms: swing, doubling (recursive doubling), mirrored (the same with all ports,
+//! by a mirror image for each dimension), bucket, and rings (2 Hamiltonian ones, on 2 dimensions).
+//! the first 3 have a variant for latency and one for bandwidth. with channels=1 a link has no
+//! second virtual channel
 
 mod options;
 
@@ -24,8 +24,8 @@ use std::sync::Arc;
 const USAGE: &str =
     "usage: swing_2024 <shape> <algorithm> [bytes=32] [variant=] [channels=2] [gbps=] [threads=1]";
 
-/// what a lane does in one stage: so many messages of so many elements of 4 bytes, each sent once the
-/// one before has left and one has come in its place
+/// what a lane does in one stage: so many messages of so many elements of 4 bytes, each sent once
+/// the one before has left and one has come in its place
 #[derive(Clone)]
 struct Stage {
     to: To,

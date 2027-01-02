@@ -690,8 +690,8 @@ fn a_loss_after_a_mark_is_no_second_reason() {
 }
 
 /// one flow at its second reduction for marks, the first with a fraction marked to reduce by: what
-/// the reduction aims for, the window as the reduction is made, and the window 120 us later. that is
-/// less than the round trip, so no third reduction comes between
+/// the reduction aims for, the window as the reduction is made, and the window 120 us later. that
+/// is less than the round trip, so no third reduction comes between
 fn after_a_cut(shrink: Reduction) -> (u64, u64, u64) {
     let delay = a_tenth_of_a_millisecond();
     let config = Config {
@@ -1024,9 +1024,9 @@ fn a_wait_in_vain_ends_the_hold() {
 }
 
 /// megabits a second on the wire from a sender of each of three groups, over the last half
-/// second of 1.5 s. two switches with a 10 Gb/s link between them and every host on 1 Gb/s: S1 (10 at the
-/// first switch) and S3 (10 at the second) send to one receiver at the second, and S2 (20
-/// at the first) each to a receiver of their own at the second
+/// second of 1.5 s. two switches with a 10 Gb/s link between them and every host on 1 Gb/s: S1 (10
+/// at the first switch) and S3 (10 at the second) send to one receiver at the second, and S2 (20 at
+/// the first) each to a receiver of their own at the second
 #[cfg(not(debug_assertions))]
 fn two_bottlenecks(shrink: Reduction, least: u32, delayed: Option<Duration>) -> [f64; 3] {
     let delay = Duration::from_us(10);
@@ -1275,8 +1275,8 @@ fn patience_doubles_while_nothing_answers() {
     assert_eq!(causes(&trace, 0), [at(10), at(30), at(70)]);
 }
 
-/// a link is down as 32 segments leave, and at the first RTO. the window doubles every RTT after the
-/// second one, up to 16: that RTO does not halve it again (RFC 5681, 3.1)
+/// a link is down as 32 segments leave, and at the first RTO. the window doubles every RTT after
+/// the second one, up to 16: that RTO does not halve it again (RFC 5681, 3.1)
 #[test]
 fn one_rto_after_another_halves_once() {
     let config = Config {
@@ -1587,8 +1587,8 @@ fn sack_repairs_a_window_in_one_rtt() {
     assert_eq!(repaired(Recovery::Sack, 25, 10), (7, 0, sack));
 }
 
-/// one flow of one segment over four cables of 25 us, with a handshake. the link of its sender loses
-/// all before `silent`
+/// one flow of one segment over four cables of 25 us, with a handshake. the link of its sender
+/// loses all before `silent`
 fn opened(handshake: Option<Handshake>, silent: Duration) -> Dumbbell {
     let config = Config {
         handshake,

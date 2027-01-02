@@ -255,8 +255,8 @@ impl Routes {
         self.table.ports.get((first + pick) as usize).copied()
     }
 
-    /// the port that a message leaves at of which `after` knows none: one for what is at the far end
-    /// of a port, or for a switch without hosts
+    /// the port that a message leaves at of which `after` knows none: one for what is at the far
+    /// end of a port, or for a switch without hosts
     #[cold]
     pub(super) fn to_other(
         &self,

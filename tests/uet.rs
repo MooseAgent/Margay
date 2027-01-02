@@ -992,8 +992,8 @@ impl CongestionControl for Told {
 }
 
 /// what `N` senders are told that have 200 packets each for one host, behind a switch that writes
-/// into every packet, and how many packets each sent. `loss`: on the links from the senders. `data`: the queue of the port to that
-/// host
+/// into every packet, and how many packets each sent. `loss`: on the links from the senders.
+/// `data`: the queue of the port to that host
 fn told<const N: usize>(config: uet::Config, loss: LossModel, data: Queue) -> [(Told, u64); N] {
     let mut network = Network::with_program(1, Telemetry);
     let switch = network.switch(Duration::ZERO);

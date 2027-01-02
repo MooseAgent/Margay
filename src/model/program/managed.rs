@@ -1,6 +1,6 @@
-//! the traffic manager of a switch: what becomes of a packet between its port, which any program may
-//! pick, and the wire. `Managed` is a program with a traffic manager behind it, as a switch chip has
-//! one behind its ingress pipeline
+//! the traffic manager of a switch: what becomes of a packet between its port, which any program
+//! may pick, and the wire. `Managed` is a program with a traffic manager behind it, as a switch
+//! chip has one behind its ingress pipeline
 
 use super::{Asic, Descriptor, Events, HeadersOf, Hop, Program, Signal};
 use crate::kernel::{Duration, Time};
@@ -23,7 +23,8 @@ pub trait TrafficManager<H>: Clone + Send {
     /// `Events::ingress` if it handles `enqueue`, `Events::egress` and `Events::dequeued`
     const EVENTS: Events;
 
-    /// `packet` is for the queues of `port`: `Queues::enqueue` with the bytes that its queue may hold
+    /// `packet` is for the queues of `port`: `Queues::enqueue` with the bytes that its queue may
+    /// hold
     #[inline(always)]
     fn enqueue<Q: Queues<H, Self>>(
         &mut self,
@@ -65,8 +66,8 @@ pub trait Queues<H, M: TrafficManager<H>> {
     fn random(&mut self) -> &mut Random;
 }
 
-/// program `P` picks the ports, and `M` says what their queues may hold. `Managed::new((), manager)`
-/// is a switch that only forwards, with that traffic manager
+/// program `P` picks the ports, and `M` says what their queues may hold. `Managed::new((),
+/// manager)` is a switch that only forwards, with that traffic manager
 #[derive(Clone, Debug)]
 pub struct Managed<P, M> {
     program: P,

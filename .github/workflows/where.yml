@@ -1,0 +1,62 @@
+# experiments, on this branch alone: where the time of 2 versions goes, by sampling the clock
+name: where
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  where:
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        copy: [1, 2, 3]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: |
+          (sudo apt-get update -q && sudo apt-get install -y -q valgrind llvm linux-tools-common linux-tools-azure linux-tools-$(uname -r)) 2>&1 | tail -3
+          which perf; ls /usr/lib/linux-tools* -d || true
+          echo "@cpu $(lscpu | sed -n 's/^Model name: *//p')"
+      - run: |
+          for v in old:d4f7462 new:facdebe; do
+            git worktree add -q --detach ../${v%%:*} ${v##*:}
+            (cd ../${v%%:*} && CARGO_TARGET_DIR=target CARGO_PROFILE_BENCH_DEBUG=line-tables-only cargo bench --features mimalloc --bench clos --no-run 2>&1 | tee build.txt | tail -2
+             cp "$(sed -n 's/.*Executable.*(\(.*\))/\1/p' build.txt | tail -1)" $GITHUB_WORKSPACE/clos-${v%%:*})
+          done
+          ls -la clos-*
+      - name: what the machine counts
+        run: |
+          perf=$(command -v perf); echo "perf $perf"
+          sudo $perf stat -e cycles,instructions,branches,branch-misses,stalled-cycles-frontend,stalled-cycles-backend ./clos-new 16 16 5000 1 2>&1 | sed 's/^/@/' || true
+      - name: samples
+        run: |
+          perf=$(command -v perf)
+          for turn in 1 2 3 4 5 6 7 8; do
+            for v in old new; do
+              sudo taskset -c 1 $perf record -q -e cpu-clock -F 4999 -o $v.$turn.data ./clos-$v 16 16 60000 1 > $v.$turn.out 2>&1 || cat $v.$turn.out
+              sudo $perf script -i $v.$turn.data --show-mmap-events -F ip,sym > $v.$turn.txt 2>/dev/null || true
+              cat $v.$turn.out | tail -3
+            done
+          done
+          ls -la *.txt | head -4; head -5 old.1.txt
+          for v in old new; do
+            echo "@$v times $(sed -n 's/.*[^0-9.]\([0-9.]*\) ns per packet-hop.*/\1/p' $v.*.out | tr '\n' ' ')"
+            export TOOK=$(sed -n 's/.*[^0-9.]\([0-9.]*\) ns per packet-hop.*/\1/p' $v.*.out | sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}')
+            python3 -I try/where.py $v clos-$v 1 0.15 $v.*.txt | sed 's/^/@/'
+          done
+      - name: branches, as Cachegrind predicts them
+        run: |
+          export MIMALLOC_PURGE_DELAY=-1
+          for v in old new; do for n in 600 1800; do valgrind --tool=cachegrind --cache-sim=no --branch-sim=yes --cachegrind-out-file=$v.$n.cg ./clos-$v 16 16 $n 1 > $v.$n.b 2>&1 & done; done; wait
+          for v in old new; do for n in 600 1800; do echo "@$v $n $(grep -hE 'I +refs|Branches|Mispredicts' $v.$n.b | sed 's/==[0-9]*== *//' | tr '\n' ' ')"; done; done

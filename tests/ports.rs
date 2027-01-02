@@ -160,21 +160,26 @@ where
     assert_eq!(arrived, expected, "{name}");
 }
 
+fn roce(_: u32) -> Roce<FixedRate> {
+    let line = Rate::of(LINK.speed);
+    Roce::new(hpcc_2019::roce(48, 60, false, false), FixedRate(line))
+}
+
+fn uet(number: u32) -> Uet {
+    let config = uet_htsim_65ea315::uet(LINK.speed, 1 << 30);
+    let rtt = Duration::from_us(2);
+    let control = Nscc::new(uet_htsim_65ea315::nscc(LINK.speed, rtt, false));
+    let random = Random::new(1, number, 0);
+    let spray = Spray::new(uet_htsim_65ea315::SPRAYING, 64, random);
+    Uet::new(config, control, spray)
+}
+
 /// whatever number a port has at the other host, flows find the way there and back
 #[test]
 fn a_host_is_reached_at_the_port_it_has_in_a_network() {
-    let line = Rate::of(LINK.speed);
-    let rtt = Duration::from_us(2);
     let random = |number| Random::new(1, number, 0);
     let ports = |number: u32| IN[number as usize].iter();
-    let roce = |_| Roce::new(hpcc_2019::roce(48, 60, false, false), FixedRate(line));
     let ndp = |number| Ndp::new(csg_htsim_841d9e7::ndp(LINK.speed), random(number));
-    let uet = |number| {
-        let config = uet_htsim_65ea315::uet(LINK.speed, 1 << 30);
-        let control = Nscc::new(uet_htsim_65ea315::nscc(LINK.speed, rtt, false));
-        let spray = Spray::new(uet_htsim_65ea315::SPRAYING, 64, random(number));
-        Uet::new(config, control, spray)
-    };
     let config = tcp::Config::new(Duration::from_ms(5));
     let tcp = |_| Tcp::new(config, Algorithm::RENO);
     let mptcp = tcp::mptcp::Config::new(config, 3);
@@ -208,6 +213,31 @@ fn a_host_is_reached_at_the_port_it_has_in_a_network() {
     all_arrive("Homa for each port", |number| {
         PerPort::new(ports(number).map(|_| Homa::new(homa.clone())))
     });
+}
+
+/// a transport says how many ports of its host it can use
+#[test]
+fn a_host_with_more_ports_than_its_transport_can_use_is_refused() {
+    fn built<T: Transport>(transport: T, ports: u32) -> Result<(), NetworkError> {
+        let mut network = Network::<T>::new(1);
+        let switch = network.switch(Duration::ZERO);
+        let host = network.unattached_host(transport, ());
+        for _ in 0..ports {
+            network
+                .attach(host, switch, LINK, (&ROOMY, &ROOMY))
+                .unwrap();
+        }
+        network.build().map(|_| ())
+    }
+    let refused = Err(NetworkError::TooManyPorts(HostId(0)));
+    assert_eq!(built(uet(0), 16), Ok(()));
+    assert_eq!(built(uet(0), 17), refused);
+    assert_eq!(built(OpenLoop::new(OPEN_LOOP), 64), Ok(()));
+    assert_eq!(built(OpenLoop::new(OPEN_LOOP), 65), refused);
+    assert_eq!(built(roce(0), 65), Ok(()));
+    let two = || PerPort::new([0, 1].map(|_| roce(0)));
+    assert_eq!(built(two(), 2), Ok(()));
+    assert_eq!(built(two(), 3), refused);
 }
 
 /// a transport that knows port 0 alone would not hear what comes to another

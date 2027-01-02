@@ -275,11 +275,13 @@ impl Transport for OpenLoop {
 
     const USES_FLOW_CLASS: bool = true;
     const USES_FLOW_PORT: bool = true;
-    const USES_ALL_PORTS: bool = true;
     const HANDLES_INIT: bool = false;
 
+    fn max_ports(&self) -> u32 {
+        u64::BITS
+    }
+
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {
-        assert!(nic.ports() <= 64, "at most 64 ports");
         flow.packets(self.config.mss);
         let ports: u64 = match (nic.ports(), flow.port) {
             (1, _) => 1,

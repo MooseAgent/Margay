@@ -544,8 +544,11 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     type Record = Record;
 
     const USES_FLOW_CLASS: bool = true;
-    const USES_ALL_PORTS: bool = true;
     const HANDLES_INIT: bool = false;
+
+    fn max_ports(&self) -> u32 {
+        u32::MAX
+    }
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {
         let (config, count) = (&self.config.tcp, u32::from(self.config.subflows));

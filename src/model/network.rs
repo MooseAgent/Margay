@@ -196,8 +196,10 @@ pub enum NetworkError {
     /// links they came on, between these two
     Asymmetric(SwitchId, SwitchId),
     /// a flow from port 0 of the first would come to another port of the second, and the transport
-    /// knows port 0 alone (`Transport::USES_ALL_PORTS`). `PerPort` gives each port a transport
+    /// knows port 0 alone (`Transport::max_ports`). `PerPort` gives each port a transport
     Ports(HostId, HostId),
+    /// a host with more ports than its transport can use
+    TooManyPorts(HostId),
     /// a host without a port
     Unattached(HostId),
     /// a fiber from this optical circuit switch to another
@@ -282,6 +284,11 @@ impl std::fmt::Display for NetworkError {
                     a.0, b.0
                 )
             }
+            NetworkError::TooManyPorts(host) => write!(
+                f,
+                "host {} has more ports than its transport can use",
+                host.0
+            ),
             NetworkError::Unattached(host) => write!(f, "host {} has no port", host.0),
             NetworkError::Fiber(ocs) => {
                 write!(
@@ -930,7 +937,15 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
                 first.entry(plane(address)).or_insert(host);
             }
         }
-        for (host, addresses) in (0..).map(HostId).zip(&hosts) {
+        for (number, addresses) in hosts.iter().enumerate() {
+            let host = HostId(number as u32);
+            let most = self.hosts[number].transport.max_ports() as usize;
+            if most > 1 {
+                if addresses.len() > most {
+                    return Err(NetworkError::TooManyPorts(host));
+                }
+                continue;
+            }
             let own = addresses.first().map(plane);
             for address in addresses.iter().skip(1) {
                 if own != Some(plane(address))
@@ -1409,9 +1424,7 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         self.check_pfabric()?;
         self.check_retries()?;
         let planes = self.planes();
-        if !T::USES_ALL_PORTS {
-            self.check_ports(&planes)?;
-        }
+        self.check_ports(&planes)?;
         if let Some(host) = self.hosts.iter().position(|host| host.ports.is_empty()) {
             return Err(NetworkError::Unattached(HostId(host as u32)));
         }

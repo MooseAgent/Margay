@@ -142,8 +142,11 @@ impl<T: Transport> Transport for Clocked<T> {
     const NEEDS_SYMMETRIC_ROUTES: bool = T::NEEDS_SYMMETRIC_ROUTES;
     const USES_FLOW_CLASS: bool = T::USES_FLOW_CLASS;
     const USES_FLOW_PORT: bool = T::USES_FLOW_PORT;
-    const USES_ALL_PORTS: bool = T::USES_ALL_PORTS;
     const HANDLES_INIT: bool = T::HANDLES_INIT;
+
+    fn max_ports(&self) -> u32 {
+        self.runs.max_ports()
+    }
 
     fn share(&mut self, other: &Self) {
         self.runs.share(&other.runs);

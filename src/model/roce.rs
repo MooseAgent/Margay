@@ -606,8 +606,11 @@ impl<C: CongestionControl> Transport for Roce<C> {
 
     const USES_FLOW_CLASS: bool = true;
     const USES_FLOW_PORT: bool = true;
-    const USES_ALL_PORTS: bool = true;
     const HANDLES_INIT: bool = false;
+
+    fn max_ports(&self) -> u32 {
+        u32::MAX
+    }
 
     fn start<N: Nic<Roce<C>>>(&mut self, flow: Flow, nic: &mut N) {
         // `psn` and `sent` count them

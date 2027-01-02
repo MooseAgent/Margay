@@ -6,14 +6,14 @@
 
 mod fabric;
 
-use fabric::{numbers, refuse, timed};
+use fabric::{numbers, timed};
 use margay::kernel::{
     Delivery, Duration, EffectsOf, Handler, HandlerNode, Inputs, NodeId, OutEdge, Parallel,
     Sequential, Time,
 };
 use std::convert::Infallible;
 
-const USAGE: &str = "relay [NODES TOKENS_EACH [THREADS]]: without THREADS on `Sequential`";
+const USAGE: &str = "relay [NODES=1000] [TOKENS_EACH=100] [THREADS=1]. 0 threads: `Sequential`";
 
 struct Relay {
     random: u64,
@@ -94,27 +94,22 @@ fn relays(nodes: u32, tokens_each: u64) -> Inputs<HandlerNode<Relay>> {
 const PASSES_PER_US: u64 = 4;
 
 fn main() {
-    let numbers = numbers(USAGE, &[1_000, 100, 1]);
-    let (nodes, tokens_each, threads) = match numbers[..] {
-        [nodes, tokens_each] => (nodes as u32, tokens_each, None),
-        [nodes, tokens_each, threads] => (nodes as u32, tokens_each, Some(threads)),
-        _ => refuse(USAGE),
-    };
-    let inputs = relays(nodes, tokens_each);
-    let pending = u64::from(nodes) * tokens_each;
+    let [nodes, tokens_each, threads] = numbers(USAGE, [1_000, 100, 1]);
+    let inputs = relays(nodes as u32, tokens_each);
+    let pending = nodes * tokens_each;
     // about twenty million events, or twenty for each pending one
     let events = (20 * pending).max(20_000_000);
     let warm = Time::ZERO + Duration::from_us(1);
     let end = warm + Duration::from_us(events / (PASSES_PER_US * pending));
     let (took, events) = match threads {
-        None => {
+        0 => {
             let mut run = Sequential::new(inputs);
             run.run(warm, &mut ()).unwrap();
             let before = run.events();
             let took = timed(|| run.run(end, &mut ()).unwrap());
             (took, run.events() - before)
         }
-        Some(threads) => {
+        _ => {
             let mut run = Parallel::new(inputs, threads as usize);
             run.run(warm, &mut ()).unwrap();
             let before = run.events();

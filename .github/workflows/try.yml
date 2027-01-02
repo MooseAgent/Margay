@@ -1,0 +1,30 @@
+# experiments, on this branch alone: instructions of versions, on both architectures
+name: try
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: ${{ matrix.pair }} ${{ matrix.machine }}
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        pair: ["4a65620 109eae178b921d41a7d83f6ca543c1ffbbce6de9", "4a65620 8d325db17f2003fdf9b76781efcd3c625e23102d", "4a7d5c5 109eae178b921d41a7d83f6ca543c1ffbbce6de9", "d4f7462 109eae178b921d41a7d83f6ca543c1ffbbce6de9"]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: (sudo apt-get update -q && sudo apt-get install -y -q valgrind) >/dev/null
+      - run: benches/compare.py ${{ matrix.pair }} | sed 's/^/@/'

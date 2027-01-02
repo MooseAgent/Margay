@@ -5,6 +5,7 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Hosts
 
 - Host latency is constant and part of the delay of the link to the host. CPU, PCIe and NIC queues that grow with load are not modeled.
+- Hosts have no jitter. So 2 senders at a fixed rate can stay in step at a full queue, which then drops the same packet of each every time, and with go-back-N their flows never end. Floyd and Jacobson (1992) call this a phase effect. Clocks that drift apart by 1 ppm end it: put the transport of each host into `Clocked`.
 - No real application, operating system or driver runs in a simulation.
 - An application cannot cancel a flow.
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.
@@ -51,7 +52,7 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Clocks
 
 - A clock in `Clocked` has an offset and a drift that stay as they are, and nothing synchronizes it. Optical circuit switches always have the time of the run.
-- dcPIM needs clocks that agree to within the slack of a round. Hosts whose rounds are further apart may find no match, and a flow may never end.
+- dcPIM needs clocks that agree. A request and a grant have half a round each to arrive, so the clocks of 2 hosts can differ by half a round less what a control packet takes between them. If they differ by more, the 2 may find no match, and a flow may never end.
 
 ## Transports
 
@@ -75,5 +76,5 @@ This page lists what margay leaves out, within each section by how much we expec
 
 - A network has at most 65,535 switches with 65,535 ports each, or 32,768 ports with credit-based flow control. A packet has at most 65,535 bytes and a TTL of at most 127, and there are 32 classes. A host has at most 16 ports with Ultra Ethernet and 64 with the open-loop transport.
 - The largest network we have run is a fat tree with 101,306 hosts and 6,845 switches, with Ultra Ethernet and 1 flow per host. The other transports have run with up to 1,024 hosts.
-- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each, and the others nothing.
+- Receivers remember completed flows so that they can answer late retransmissions. RoCEv2, TCP and MPTCP keep 34 to 41 bytes for each. The others do so only if something of the flow was sent again, or if a program copies packets.
 - If switches share a buffer, use PFC, get new routes or run a program with more than `egress`, a step of the executor is at most as long as the way from one switch to the next and back. A run is slower where that is much shorter than the way from a host to its switch and back.

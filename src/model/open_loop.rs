@@ -277,8 +277,8 @@ impl Transport for OpenLoop {
     const USES_FLOW_PORT: bool = true;
     const HANDLES_INIT: bool = false;
 
-    fn max_ports(&self) -> u32 {
-        u64::BITS
+    fn max_ports(&self) -> Option<u32> {
+        Some(u64::BITS)
     }
 
     fn start<N: Nic<OpenLoop>>(&mut self, flow: Flow, nic: &mut N) {

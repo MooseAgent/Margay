@@ -198,7 +198,7 @@ pub enum NetworkError {
     /// a flow from port 0 of the first would come to another port of the second, and the transport
     /// knows port 0 alone (`Transport::max_ports`). `PerPort` gives each port a transport
     Ports(HostId, HostId),
-    /// a host with more ports than its transport can use
+    /// a host with more ports than its transport can use: `Transport::max_ports`
     TooManyPorts(HostId),
     /// a host without a port
     Unattached(HostId),
@@ -939,9 +939,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
         }
         for (number, addresses) in hosts.iter().enumerate() {
             let host = HostId(number as u32);
-            let most = self.hosts[number].transport.max_ports() as usize;
-            if most > 1 {
-                if addresses.len() > most {
+            if let Some(most) = self.hosts[number].transport.max_ports() {
+                if addresses.len() > most as usize {
                     return Err(NetworkError::TooManyPorts(host));
                 }
                 continue;

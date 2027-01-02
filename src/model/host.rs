@@ -93,10 +93,10 @@ pub trait Transport: Sized + Send {
     /// `false`: there is no `init`, and a host has an event less
     const HANDLES_INIT: bool = true;
 
-    /// most ports of a host that it can use. with 1 it knows port 0 alone, and `PerPort` gives each
-    /// port a transport
-    fn max_ports(&self) -> u32 {
-        1
+    /// most ports that its host can have, as it sends and receives at all of them. none: it knows
+    /// port 0 alone, and `PerPort` gives each port a transport
+    fn max_ports(&self) -> Option<u32> {
+        None
     }
     /// `other` is that of the host before. parameters that are the same can be one copy for both,
     /// which stays in the cache

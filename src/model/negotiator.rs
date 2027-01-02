@@ -534,8 +534,8 @@ impl Transport for Negotiator {
 
     const HANDLES_INIT: bool = false;
 
-    fn max_ports(&self) -> u32 {
-        u32::MAX
+    fn max_ports(&self) -> Option<u32> {
+        Some(u32::MAX)
     }
 
     fn start<N: Nic<Negotiator>>(&mut self, flow: Flow, nic: &mut N) {

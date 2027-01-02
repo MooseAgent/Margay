@@ -201,7 +201,7 @@ impl<M> Application<M> for RingAllReduce {
     const HANDLES_LINK_CHANGED: bool = false;
 
     fn input<H: Host<RingAllReduce, M>>(&mut self, (): (), host: &mut H) {
-        if self.start.is_none() && self.steps > 0 {
+        if self.start.is_none() {
             self.start = Some(host.now());
             self.send(host);
             self.advance(host);

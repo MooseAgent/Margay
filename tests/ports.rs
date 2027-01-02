@@ -235,9 +235,11 @@ fn a_host_with_more_ports_than_its_transport_can_use_is_refused() {
     assert_eq!(built(OpenLoop::new(OPEN_LOOP), 64), Ok(()));
     assert_eq!(built(OpenLoop::new(OPEN_LOOP), 65), refused);
     assert_eq!(built(roce(0), 65), Ok(()));
-    let two = || PerPort::new([0, 1].map(|_| roce(0)));
-    assert_eq!(built(two(), 2), Ok(()));
-    assert_eq!(built(two(), 3), refused);
+    for count in [0, 1, 2] {
+        let each = || PerPort::new((0..count).map(roce));
+        assert_eq!(built(each(), count + 1), refused);
+        assert!(count == 0 || built(each(), count) == Ok(()));
+    }
 }
 
 /// a transport that knows port 0 alone would not hear what comes to another

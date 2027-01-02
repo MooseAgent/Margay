@@ -144,7 +144,7 @@ impl<T: Transport> Transport for Clocked<T> {
     const USES_FLOW_PORT: bool = T::USES_FLOW_PORT;
     const HANDLES_INIT: bool = T::HANDLES_INIT;
 
-    fn max_ports(&self) -> u32 {
+    fn max_ports(&self) -> Option<u32> {
         self.runs.max_ports()
     }
 

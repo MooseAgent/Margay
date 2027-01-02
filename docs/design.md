@@ -46,7 +46,7 @@ How many events and passes a run takes is not part of its meaning. So another ex
 
 What may be left out is for the model to say. A switch program names the events that it handles, and a transport says whether a flow can choose its port. These are constants of a trait. The compiler knows them, so what a model does not use costs nothing. What a part does not say is assumed: a program that names no events gets them all.
 
-What has no meaning is refused as soon as it can be known: a flow at a port that its host does not have, a queue of a class that is not there, a command that joins a port to itself. What has a meaning is simulated, however bad it is: a queue without room, a network in 2 halves, a window that never opens.
+What has no meaning is refused as soon as it can be known, which is at one of 3 moments. A share above 1 is known where the study makes the model. A lossless class that no port has a queue for, or a program for a torus on other wiring, is known once the network is built. A flow at a port that its host does not have is known once an application asks for it. What has a meaning is simulated, however bad it is: a queue without room, a network in 2 halves, a window that never opens.
 
 ## Parallel execution
 

@@ -131,6 +131,9 @@ impl<T: Transport> MessageHandler<Infallible> for T {}
 
 /// what a transport may do during one call. a port number the host does not have panics
 pub trait Nic<T: Transport> {
+    /// a packet can come twice: `Program::DUPLICATES_PACKETS` of the switches
+    const HAS_DUPLICATES: bool = true;
+
     fn now(&self) -> Time;
     fn host(&self) -> HostId;
     fn ports(&self) -> u32;
@@ -923,6 +926,8 @@ impl<'b, T: Transport, A: Application<S::Message>, S: Program<T::Header>>
 impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Nic<T>
     for NicContext<'_, '_, T, A, S>
 {
+    const HAS_DUPLICATES: bool = S::DUPLICATES_PACKETS;
+
     fn now(&self) -> Time {
         self.now
     }

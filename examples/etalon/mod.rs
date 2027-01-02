@@ -245,6 +245,7 @@ impl Program<Header> for Rack {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress().port_idle();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn input<X: Asic<Header, Self>>(&mut self, week: Week, asic: &mut X) {
         self.week = Some(week);

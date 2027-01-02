@@ -618,6 +618,7 @@ impl<H, F: Fn(&H) -> u64 + Clone + Send> Program<H> for Ucmp<F> {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn check(&self, _: &Directory) -> Result<(), String> {
         match self.config.paths.slots {

@@ -9,9 +9,9 @@ use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::presets::ue_1_1;
 use margay::model::program::abm::{self, Abm};
 use margay::model::{
-    Alpha, Buffer, Classes, CreditLimit, Device, Flow, HostId, Link, Managed, Network, NodeMap,
-    OpenLoop, Pfc, PortCounters, Program, Queue, QueueDiscipline, Random, Record, RoundRobin,
-    Speed, Trimming, WhileDown, Xoff, open_loop,
+    Alpha, Buffer, Classes, CreditLimit, Device, Flow, HostId, Link, Managed, Network,
+    NetworkError, NodeMap, OpenLoop, Pfc, PortCounters, Program, Queue, QueueDiscipline, Random,
+    Record, RoundRobin, Speed, Trimming, WhileDown, Xoff, open_loop,
 };
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -226,26 +226,24 @@ fn a_pause_keeps_what_an_ingress_port_holds_within_its_headroom() {
 }
 
 /// a switch whose class `data` is lossless, with these queues
-fn lossless(queues: &[Queue], credits: bool) -> std::thread::Result<()> {
+fn lossless(queues: &[Queue], credits: bool) -> Result<(), NetworkError> {
     let cbfc = ue_1_1::cbfc(Classes::of(&[1]), 64, CreditLimit::PerClass(1_000));
     let pfc = Pfc {
         classes: Classes::of(&[1]),
         xoff: Xoff::Bytes(0),
         xon_offset: 0,
     };
-    std::panic::catch_unwind(|| {
-        let mut network: Network<OpenLoop> = Network::new(1);
-        network.buffer(Buffer {
-            cbfc: credits.then_some(cbfc),
-            pfc: (!credits).then_some(pfc),
-            watermark: true,
-            ..Buffer::new(1 << 20)
-        });
-        let switch = network.switch(LATENCY);
-        let transport = OpenLoop::new(OPEN_LOOP);
-        (network.host(switch, LINK, (queues, queues), transport, ())).unwrap();
-        network.build().unwrap();
-    })
+    let mut network: Network<OpenLoop> = Network::new(1);
+    network.buffer(Buffer {
+        cbfc: credits.then_some(cbfc),
+        pfc: (!credits).then_some(pfc),
+        watermark: true,
+        ..Buffer::new(1 << 20)
+    });
+    let switch = network.switch(LATENCY);
+    let transport = OpenLoop::new(OPEN_LOOP);
+    network.host(switch, LINK, (queues, queues), transport, ())?;
+    network.build().map(|_| ())
 }
 
 /// a packet that leaves from the middle of a queue, or that goes from one class to another,
@@ -273,7 +271,7 @@ fn a_lossless_class_is_fifo_and_not_trimmed() {
             [ranked, queue, ranked],
         ];
         for queues in good {
-            assert!(lossless(&queues, credits).is_ok(), "{queues:?}");
+            lossless(&queues, credits).unwrap();
         }
         let bad = [
             [queue, ranked, queue],
@@ -281,9 +279,11 @@ fn a_lossless_class_is_fifo_and_not_trimmed() {
             [queue, queue, trims(1)],
         ];
         for queues in bad {
-            let refused = lossless(&queues, credits).unwrap_err();
-            let why = refused.downcast_ref::<&str>().unwrap();
-            assert!(why.starts_with("a lossless class is first in"), "{why}");
+            let refused = lossless(&queues, credits).unwrap_err().to_string();
+            assert!(
+                refused.contains("a lossless class is first in"),
+                "{refused}"
+            );
         }
     }
 }

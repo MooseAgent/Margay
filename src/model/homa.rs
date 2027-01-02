@@ -106,8 +106,6 @@ pub struct Data {
     pub tag: u64,
     pub offset: u64,
     pub payload: u32,
-    /// asked for by a RESEND
-    pub is_retransmission: bool,
     /// when the message was started
     pub start: Time,
 }
@@ -135,8 +133,8 @@ pub struct Homa {
     receiving: BTreeMap<(HostId, u32), Receiving>,
     /// those that need a grant: bytes not granted, sender, `Flow::id`
     waiting: BTreeSet<(u64, HostId, u32)>,
-    /// messages complete after a RESEND: what comes of them later is a copy
-    repeated: BTreeSet<(HostId, u32)>,
+    /// complete messages of which more can come: packets that a RESEND asked for, or copies
+    complete: BTreeSet<(HostId, u32)>,
     /// packets sent
     sent: u32,
     /// `port_idle` is to come
@@ -190,7 +188,7 @@ impl Homa {
             ready: BTreeSet::new(),
             receiving: BTreeMap::new(),
             waiting: BTreeSet::new(),
-            repeated: BTreeSet::new(),
+            complete: BTreeSet::new(),
             sent: 0,
             busy: false,
         }
@@ -249,7 +247,6 @@ impl Homa {
             tag: flow.tag,
             offset: next,
             payload,
-            is_retransmission: false,
             start,
         };
         sending.next += u64::from(payload);
@@ -343,7 +340,7 @@ impl Homa {
     fn arrive<N: Nic<Homa>>(&mut self, from: Address, data: Data, nic: &mut N) {
         let key = (data.src, data.flow);
         if !self.receiving.contains_key(&key) {
-            if data.is_retransmission || self.repeated.contains(&key) {
+            if self.complete.contains(&key) {
                 return;
             }
             let offset = data.size.min(self.config.unscheduled_bytes);
@@ -373,8 +370,8 @@ impl Homa {
         let to = data.offset + u64::from(data.payload);
         message.pieces.add(data.offset, to);
         if message.pieces.arrived() == message.size {
-            if message.asked {
-                self.repeated.insert(key);
+            if N::HAS_DUPLICATES || message.asked {
+                self.complete.insert(key);
             }
             let done = Completion {
                 src: data.src,
@@ -454,7 +451,6 @@ impl Transport for Homa {
                 tag: message.tag,
                 offset,
                 payload: (end - offset).min(self.config.mss.into()) as u32,
-                is_retransmission: true,
                 start: message.start,
             };
             let to = message.from;

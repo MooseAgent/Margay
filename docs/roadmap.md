@@ -12,8 +12,7 @@ Items are in order of work, without dates.
 
 Much can change after 0.1.0 without breaking a study: a rule can be relaxed, an error can take the place of a panic, and a field, a method with a default or a faster executor can be added. What cannot change is what margay accepts and [what that means](design.md#what-a-run-means). So only that has to be right before, and the rest can wait.
 
-1. Every input that has no meaning is refused. Flows, queues, routes, the commands of circuit switches and the files that margay reads are done, and in configurations the sizes, rates and fractions. Still to go through, field by field: times and counts in the configurations, and all of those of switch programs. A size that is said twice, such as the MSS of a transport and of its congestion control, is taken even if the 2 differ.
-2. Someone who has not worked on margay reads every public name, and writes a small study of their own against the interfaces. What they stumble over is changed.
+Someone who has not worked on margay reads every public name, and writes a small study of their own against the interfaces. What they stumble over is changed.
 
 These can come after it, and are left out on purpose: a pacing rate from the congestion control of Ultra Ethernet, flows that an application cancels, news of a flow that has arrived in part, and errors before the run where a transport now panics in it.
 

@@ -371,7 +371,7 @@ impl Phost {
             self.waiting.insert(order(left - 1));
             return;
         }
-        if receiving.again || !receiving.announced {
+        if N::HAS_DUPLICATES || receiving.again || !receiving.announced {
             self.complete.insert(key);
         }
         self.receiving.remove(&key);

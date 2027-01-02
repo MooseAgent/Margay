@@ -583,7 +583,7 @@ impl Dcpim {
             let order = |left| (flow.src, left, flow.start, flow.id);
             self.waiting.remove(&order(left));
             if left == 1 {
-                if receiving.again || !receiving.announced {
+                if N::HAS_DUPLICATES || receiving.again || !receiving.announced {
                     self.complete.insert(key);
                 }
                 self.receiving.remove(&key);

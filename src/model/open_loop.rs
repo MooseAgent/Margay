@@ -2,8 +2,7 @@
 //! another. no ACK, no retransmission, no congestion control. for tests of ports and
 //! switches, for networks that lose nothing, and as the least example of a `Transport`. a flow is
 //! complete once each of its packets has arrived, and one that loses a packet never is:
-//! `OpenLoop::received` has what came of it. a complete flow is forgotten, so where switches copy
-//! packets, copies of all of them complete it again.
+//! `OpenLoop::received` has what came of it.
 //! on a host with several ports, the entropy value of a packet picks one that leads to the
 //! receiver
 
@@ -14,7 +13,7 @@ use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -45,6 +44,8 @@ pub struct OpenLoop {
     free: Vec<u32>,
     /// flow and place of the packet before: the next is often of the same
     latest: (u64, u32),
+    /// flows of which copies can come
+    complete: BTreeSet<(HostId, u32)>,
     completed: u64,
 }
 
@@ -136,6 +137,7 @@ impl OpenLoop {
             arrived: Vec::new(),
             free: Vec::new(),
             latest: (NO_FLOW, 0),
+            complete: BTreeSet::new(),
             completed: 0,
         }
     }
@@ -320,6 +322,9 @@ impl Transport for OpenLoop {
             start,
             tag,
         } = packet.header;
+        if N::HAS_DUPLICATES && self.complete.contains(&(src, flow)) {
+            return;
+        }
         let is_whole = !packet.trim.is_trimmed();
         let mut size = u64::from(payload);
         // a flow of one packet is not worth a place
@@ -351,6 +356,9 @@ impl Transport for OpenLoop {
             }
             size = received.bytes;
             self.forget((src, flow));
+        }
+        if N::HAS_DUPLICATES {
+            self.complete.insert((src, flow));
         }
         self.completed += 1;
         let fct = nic.now().since(start);

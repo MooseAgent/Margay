@@ -50,6 +50,7 @@ impl<H, const DEQUEUED: bool> Program<H> for Pass<DEQUEUED> {
     };
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
@@ -75,6 +76,7 @@ impl<H> Program<H> for Tables {
     type Record = Infallible;
     type Registers = ();
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {

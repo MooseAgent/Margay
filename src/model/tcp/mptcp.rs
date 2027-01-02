@@ -212,6 +212,8 @@ impl<N> Below<'_, N> {
 }
 
 impl<C: CongestionControl, N: Nic<Mptcp<C>>> Nic<Tcp<C>> for Below<'_, N> {
+    const HAS_DUPLICATES: bool = N::HAS_DUPLICATES;
+
     fn now(&self) -> Time {
         self.nic.now()
     }

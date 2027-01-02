@@ -471,6 +471,7 @@ impl<H: Clone> Program<H> for LinkGuardian {
     const EVENTS: Events = Events::NONE.ingress().dequeued();
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn check(&self, directory: &Directory) -> Result<(), String> {
         let is_there = |(switch, port): &&(SwitchId, u32)| {

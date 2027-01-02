@@ -106,6 +106,6 @@ mod tests {
         assert_eq!(SOME & other, Classes::of(&[3]));
         assert_eq!(Classes::range(1..=3), Classes::of(&[1, 2, 3]));
         assert_eq!(Classes::range(0..=31), Classes::ALL);
-        assert_eq!(Classes::range(4..=3), Classes::default());
+        assert_eq!(Classes::range(RangeInclusive::new(4, 3)), Classes::default());
     }
 }

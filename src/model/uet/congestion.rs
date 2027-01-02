@@ -43,13 +43,13 @@ pub struct Feedback<'a, T> {
     pub path: Path,
     /// of the bottleneck on the way, where the program of the switches has one
     pub signal: Option<Signal>,
-    /// what switches wrote into the header of that packet
-    pub telemetry: &'a T,
+    /// what switches wrote into the header of that packet. none if it was a probe
+    pub telemetry: Option<&'a T>,
 }
 
 impl<'a, T> Feedback<'a, T> {
     /// zero but for these: a test of an algorithm sets what it looks at
-    pub fn new(now: Time, bytes: u64, telemetry: &'a T) -> Feedback<'a, T> {
+    pub fn new(now: Time, bytes: u64) -> Feedback<'a, T> {
         Feedback {
             now,
             bytes,
@@ -58,7 +58,7 @@ impl<'a, T> Feedback<'a, T> {
             rtt: None,
             path: Path { port: 0, ev: 0 },
             signal: None,
-            telemetry,
+            telemetry: None,
         }
     }
 }

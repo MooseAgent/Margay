@@ -411,7 +411,7 @@ mod tests {
                 in_flight: self.in_flight,
                 marked,
                 rtt: Some(rtt),
-                ..Feedback::new(now, bytes, &())
+                ..Feedback::new(now, bytes)
             });
         }
 
@@ -420,7 +420,7 @@ mod tests {
             let feedback = Feedback {
                 in_flight: self.in_flight,
                 rtt,
-                ..Feedback::new(now, MTU, &())
+                ..Feedback::new(now, MTU)
             };
             self.nscc.on_nack(&feedback, cause);
         }

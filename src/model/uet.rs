@@ -1507,7 +1507,7 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
         let Some(sender) = self.senders.get_mut(peer) else {
             return;
         };
-        if sender.timer != Some(now) {
+        if sender.timer.is_none_or(|timer| timer > now) {
             return;
         }
         sender.timer = None;

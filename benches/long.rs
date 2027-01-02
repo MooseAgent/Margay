@@ -7,19 +7,22 @@
 
 mod fabric;
 
-use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TO_HOST, refuse, sizes, timed};
+use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TO_HOST, numbers, refuse, report, timed};
 use margay::kernel::{Parallel, Time};
 use margay::model::{Device, Flow, Link, Network, OpenLoop, Queue, cable, open_loop};
 
-const USAGE: &str = "long: want no numbers";
+const USAGE: &str = "long [KM]";
 const PACKETS: u64 = 250_000;
 
-fn once(metres: u64) -> (u64, f64) {
+fn main() {
+    let [km] = numbers(USAGE, &[1_000])[..] else {
+        refuse(USAGE)
+    };
     let mut network = Network::new(SEED);
     let sites = [(); 2].map(|()| network.switch(LATENCY));
     let queues = [Queue::new(1 << 30)];
     let long = Link {
-        delay: cable(metres),
+        delay: cable(1_000 * km),
         ..HOST
     };
     network.link(sites[0], sites[1], long, &queues).unwrap();
@@ -43,19 +46,5 @@ fn once(metres: u64) -> (u64, f64) {
     let ports = run.nodes().flat_map(Device::ports);
     let hops: u64 = ports.map(|port| port.counters().packets).sum();
     assert_eq!(hops, 3 * PACKETS, "every packet over three links");
-    ((run.lookahead()).as_ps(), took / hops as f64)
-}
-
-fn main() {
-    if !sizes(USAGE).is_empty() {
-        refuse(USAGE);
-    }
-    println!("{:>7} {:>13} {:>7}", "km", "passes ahead", "ns/hop");
-    for km in [0, 1, 10, 100, 1_000] {
-        // the fastest of three runs: the machine is shared
-        let runs = [(); 3].map(|()| once(1_000 * km));
-        let (step, took) = (runs.into_iter().min_by(|a, b| a.1.total_cmp(&b.1))).expect("three");
-        let ahead = cable(1_000 * km).as_ps() / step;
-        println!("{km:>7} {ahead:>13} {took:>7.1}");
-    }
+    report(hops, run.events(), took);
 }

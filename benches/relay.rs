@@ -1,16 +1,19 @@
-//! cost of the kernel alone: tokens passed around a random graph.
-//! every node forwards each token on a random edge, so the count
-//! of pending events stays what it was at the start
+//! cost per event of the kernel alone: tokens passed around a random graph. every node forwards
+//! each token on a random edge, so the number of pending events stays what it was at the start
 
 // the one place that may read the wall clock
 #![allow(clippy::disallowed_methods)]
 
+mod fabric;
+
+use fabric::{numbers, refuse, timed};
 use margay::kernel::{
     Delivery, Duration, EffectsOf, Handler, HandlerNode, Inputs, NodeId, OutEdge, Parallel,
     Sequential, Time,
 };
 use std::convert::Infallible;
-use std::time::Instant;
+
+const USAGE: &str = "relay [NODES TOKENS_EACH [THREADS]]: without THREADS on `Sequential`";
 
 struct Relay {
     random: u64,
@@ -90,53 +93,34 @@ fn relays(nodes: u32, tokens_each: u64) -> Inputs<HandlerNode<Relay>> {
 /// a token is passed on every 252.5 ns on average
 const PASSES_PER_US: u64 = 4;
 
-/// partitions, events and nanoseconds of one run. `threads` of none: the sequential executor
-fn once(nodes: u32, tokens_each: u64, threads: Option<usize>) -> (u64, f64) {
+fn main() {
+    let numbers = numbers(USAGE, &[1_000, 100, 1]);
+    let (nodes, tokens_each, threads) = match numbers[..] {
+        [nodes, tokens_each] => (nodes as u32, tokens_each, None),
+        [nodes, tokens_each, threads] => (nodes as u32, tokens_each, Some(threads)),
+        _ => refuse(USAGE),
+    };
     let inputs = relays(nodes, tokens_each);
     let pending = u64::from(nodes) * tokens_each;
     // about twenty million events, or twenty for each pending one
     let events = (20 * pending).max(20_000_000);
     let warm = Time::ZERO + Duration::from_us(1);
     let end = warm + Duration::from_us(events / (PASSES_PER_US * pending));
-    match threads {
+    let (took, events) = match threads {
         None => {
             let mut run = Sequential::new(inputs);
             run.run(warm, &mut ()).unwrap();
-            let (start, before) = (Instant::now(), run.events());
-            run.run(end, &mut ()).unwrap();
-            (run.events() - before, start.elapsed().as_nanos() as f64)
+            let before = run.events();
+            let took = timed(|| run.run(end, &mut ()).unwrap());
+            (took, run.events() - before)
         }
         Some(threads) => {
-            let mut run = Parallel::new(inputs, threads);
+            let mut run = Parallel::new(inputs, threads as usize);
             run.run(warm, &mut ()).unwrap();
-            let (start, before) = (Instant::now(), run.events());
-            run.run(end, &mut ()).unwrap();
-            (run.events() - before, start.elapsed().as_nanos() as f64)
+            let before = run.events();
+            let took = timed(|| run.run(end, &mut ()).unwrap());
+            (took, run.events() - before)
         }
-    }
-}
-
-/// the fastest of three runs: the machine is shared
-fn measure(nodes: u32, tokens_each: u64, threads: Option<usize>) {
-    let runs = [(); 3].map(|()| once(nodes, tokens_each, threads));
-    let (events, took) = runs
-        .into_iter()
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .expect("three runs");
-    let (pending, ns) = (u64::from(nodes) * tokens_each, took / events as f64);
-    let threads = threads.map_or("-".to_string(), |threads| threads.to_string());
-    println!("{nodes:>9} {pending:>10} {threads:>7} {events:>11} {ns:>9.1}");
-}
-
-fn main() {
-    println!(
-        "{:>9} {:>10} {:>7} {:>11} {:>9}",
-        "nodes", "pending", "threads", "events", "ns/event"
-    );
-    for (nodes, tokens_each) in [(1_000, 100), (100_000, 10)] {
-        // `Sequential` has no threads
-        for threads in [None, Some(1), Some(2)] {
-            measure(nodes, tokens_each, threads);
-        }
-    }
+    };
+    println!("{events} events, {:.1} ns per event", took / events as f64);
 }

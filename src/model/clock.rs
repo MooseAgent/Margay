@@ -99,7 +99,8 @@ impl Clock {
 }
 
 /// a transport, an application or a switch program at a node with a clock of its own: `now` is what
-/// that shows, and timers go by it. inputs and records come at the time of the run. an FCT that a
+/// that shows, and timers go by it. a fast clock leaves out some ps, so a timer can find it past
+/// the time that it was set for. inputs and records come at the time of the run. an FCT that a
 /// receiver writes down is by 2 clocks, and as wrong as they are
 #[derive(Clone, Debug)]
 pub struct Clocked<T> {

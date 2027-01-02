@@ -5,12 +5,12 @@
 #
 #   benches/count.sh PROGRAM 'SIZE SHORT' 'SIZE LONG'
 #
-# PROGRAM: what `cargo bench --features mimalloc --bench clos --no-run` names, or the same for ndp.
-# SIZE: what it takes to run once, `LEAVES EACH FRAMES` or `BYTES`. prints instructions and
-# simulated cache misses per packet-hop: the difference between two runs that differ only in the
-# length of their traffic, so the setup cancels. needs valgrind. the caches are the same on every
-# machine, 48 KiB at the first level and 2 MiB at the second, so misses can be compared between
-# x86-64 and arm64. instructions can not.
+# PROGRAM: what `cargo bench --features mimalloc --bench clos --no-run` names, or the same for
+# floor. SIZE: its arguments, `LEAVES EACH PACKETS`. prints instructions and simulated cache misses
+# per packet-hop: the difference between two runs that differ only in the length of their traffic,
+# so the setup cancels. needs valgrind. the caches are the same on every machine, 48 KiB at the
+# first level and 2 MiB at the second, so misses can be compared between x86-64 and arm64.
+# instructions can not.
 # a run that fails, or prints no count or two of one, ends it with an error and no counts
 set -eu
 

@@ -448,7 +448,7 @@ impl<H> Program<H> for ConWeave {
 
     fn timer<X: Asic<H, Self>>(&mut self, key: FlowKey, asic: &mut X) {
         if let Some(flow) = self.receiving.flows.get_mut(&key)
-            && flow.timer == Some(asic.now())
+            && flow.timer.is_some_and(|timer| timer <= asic.now())
         {
             flow.timer = None;
             if !flow.held.is_empty() {

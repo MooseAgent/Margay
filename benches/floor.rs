@@ -5,12 +5,14 @@
 
 mod fabric;
 
-use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TRUNK, network, refuse, sizes, timed};
+use fabric::{
+    HEADER, HOST, LATENCY, PAYLOAD, SEED, TRUNK, network, numbers, refuse, report, timed,
+};
 use margay::kernel::{Sequential, Time};
 use margay::model::{Random, Record};
 use std::collections::VecDeque;
 
-const USAGE: &str = "floor: want no numbers, or LEAVES EACH PACKETS";
+const USAGE: &str = "floor [LEAVES EACH PACKETS]";
 
 // picoseconds. a packet's first bit to its last, then to where the next may start
 const SENT: u64 = HOST
@@ -341,36 +343,9 @@ fn main() {
             "the floor and margay differ"
         );
     }
-    let sizes = sizes(USAGE);
-    if let [leaves, each, packets] = sizes[..] {
-        let ran = once(leaves as u32, each as u32, packets);
-        let each = ran.took / ran.hops as f64;
-        return println!(
-            "{} packet-hops, {} events, {each:.1} ns per packet-hop",
-            ran.hops, ran.steps
-        );
-    }
-    if !sizes.is_empty() {
-        refuse(USAGE);
-    }
-    println!(
-        "{:>6} {:>8} {:>11} {:>10} {:>7} {:>12}",
-        "hosts", "switches", "packet-hops", "steps/hop", "ns/hop", "us simulated"
-    );
-    for (leaves, each, packets) in [(16, 16, 20_000), (64, 32, 2_500), (128, 64, 600)] {
-        // least of three: the machine is shared
-        let runs = [(); 3].map(|()| once(leaves, each, packets));
-        let ran = (runs.iter())
-            .min_by(|a, b| a.took.total_cmp(&b.took))
-            .expect("three runs");
-        println!(
-            "{:>6} {:>8} {:>11} {:>10.2} {:>7.1} {:>12.0}",
-            leaves * each,
-            leaves + each,
-            ran.hops,
-            ran.steps as f64 / ran.hops as f64,
-            ran.took / ran.hops as f64,
-            ran.end as f64 / 1e6,
-        );
-    }
+    let [leaves, each, packets] = numbers(USAGE, &[16, 16, 20_000])[..] else {
+        refuse(USAGE)
+    };
+    let ran = once(leaves as u32, each as u32, packets);
+    report(ran.hops, ran.steps, ran.took);
 }

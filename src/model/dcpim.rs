@@ -369,7 +369,8 @@ impl Dcpim {
     /// a round of a matching ends with what was granted in it, and the next one begins with
     /// requests
     fn round<N: Nic<Dcpim>>(&mut self, nic: &mut N) {
-        let round = self.round_at(nic.now());
+        let now = nic.now();
+        let round = self.round_at(now);
         self.accept(round - 1, nic);
         if round.is_multiple_of(self.config.rounds) {
             self.begin_matched(nic);
@@ -379,7 +380,7 @@ impl Dcpim {
             return;
         }
         self.request(round, nic);
-        nic.timer(self.config.round_time, Timer::Round);
+        nic.timer(self.begins(round + 1) - now, Timer::Round);
     }
 
     /// takes offers one by one, in the first round of a matching that for the flow with the
@@ -711,7 +712,10 @@ impl Transport for Dcpim {
             Timer::Round => self.round(nic),
             Timer::Grant => self.grant(nic),
             Timer::Token(src) => {
-                let due = |sender: &Matched| sender.src == src && sender.due == Some(nic.now());
+                let now = nic.now();
+                let due = |sender: &Matched| {
+                    sender.src == src && sender.due.is_some_and(|due| due <= now)
+                };
                 if let Some(at) = self.matched.iter().position(due) {
                     self.token(at, nic);
                 }

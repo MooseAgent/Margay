@@ -156,14 +156,17 @@ impl Case {
         }
     }
 
-    /// at host `number`. in every second case the clocks of the hosts do not agree
-    fn clocked<T>(self, number: u32, transport: T) -> Clocked<T> {
+    /// at node `number`. in 2 of 3 cases the clocks do not agree. one that is 25% fast never shows
+    /// every fifth ps, so a timer for it comes late
+    fn clocked<T>(self, number: u32, runs: T) -> Clocked<T> {
         let random = &mut Random::new(self.seed, number, 3);
-        let clock = match self.seed / 2 % 2 {
+        let mut off = |ppb| Clock::within(Duration::from_us(50), random).drift(ppb);
+        let clock = match self.seed / 2 % 3 {
             0 => Clock::default(),
-            _ => Clock::within(Duration::from_us(50), random).drift(100_000 - number as i32),
+            1 => off(250_000_000 - number as i32),
+            _ => off(number as i32 - 250_000_000),
         };
-        Clocked::new(clock, transport)
+        Clocked::new(clock, runs)
     }
 
     /// flows of a byte to 300 kB, many of them small, all within 200 us. some hosts start
@@ -468,7 +471,7 @@ fn conweave_ends_every_flow() {
             let queue = Queue::new(case.queue);
             let queues = [Queue::new(1 << 30), Queue { marking, ..queue }];
             let line = Rate::of(case.link.speed);
-            let program = program::conweave::ConWeave::new(switch);
+            let program = case.clocked(HOSTS, program::conweave::ConWeave::new(switch));
             case.check("ConWeave", program, &queues, |number| {
                 let dcqcn = dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line));
                 case.clocked(number, Roce::new(config, dcqcn))
@@ -533,7 +536,7 @@ fn ultra_ethernet_ends_every_flow() {
 
 #[test]
 fn expresspass_ends_every_flow() {
-    for case in (0..24).map(Case::draw) {
+    for case in (0..30).map(Case::draw) {
         let config = expresspass::Config {
             rto: case.base_rtt * 3,
             ..ns2_xpass::expresspass(case.link.speed)
@@ -574,10 +577,10 @@ fn phost_and_dcpim_end_every_flow() {
         };
         case.check("dcPIM", case.copies(), &queues, |number| {
             let random = Random::new(case.seed, number, 2);
-            // the rounds of all hosts have to be about the same
+            // the rounds of all hosts have to be about the same: all are as fast
             let error = Duration::from_ps(case.base_rtt.as_ps() / 4);
             let clock = Clock::within(error, &mut Random::new(case.seed, number, 3));
-            Clocked::new(clock, Dcpim::new(config, random))
+            Clocked::new(clock.drift(250_000_000), Dcpim::new(config, random))
         });
     }
 }

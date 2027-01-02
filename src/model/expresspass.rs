@@ -142,6 +142,8 @@ struct Sending {
     flow: Flow,
     dst: Address,
     next: u64,
+    /// each byte has gone at least once
+    sent_all: bool,
     state: State,
     /// requests and stops sent, and of these the stops
     asked: u32,
@@ -364,6 +366,7 @@ impl ExpressPass {
             self.wasted += 1;
         }
         let left = (sending.flow.size - sending.next).div_ceil(mss);
+        sending.sent_all |= left == 0;
         let mut enough = left == 0;
         if !enough && now - sending.since >= sending.rtt {
             // as many again are on their way
@@ -526,6 +529,7 @@ impl Transport for ExpressPass {
             flow,
             dst,
             next: 0,
+            sent_all: false,
             state: State::Requested,
             asked: 0,
             round: 0,
@@ -616,14 +620,21 @@ impl Transport for ExpressPass {
                     self.missing(key, nic);
                 }
             }
-            Timer::Asked(id, asked) => match self.sending.get(&id) {
-                Some(sending) if sending.asked == asked => match sending.state {
-                    State::Credited => {}
+            Timer::Asked(id, asked) => {
+                let sending = self.sending.get(&id);
+                let Some(sending) = sending.filter(|sending| sending.asked == asked) else {
+                    return;
+                };
+                let rto = self.config.rto;
+                let silent = nic.now() - sending.since >= sending.rtt + rto;
+                match sending.state {
+                    State::Credited if !sending.sent_all => {}
+                    State::Credited if !silent => nic.timer(rto, Timer::Asked(id, asked)),
                     _ if sending.next == sending.flow.size => self.stop(id, nic),
-                    State::Requested | State::Stopped => self.request(id, nic),
-                },
-                _ => {}
-            },
+                    // after a credit too: a flow that has arrived gets no more
+                    _ => self.request(id, nic),
+                }
+            }
         }
     }
 }

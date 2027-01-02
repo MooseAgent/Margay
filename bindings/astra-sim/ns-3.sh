@@ -24,7 +24,7 @@ if [ ! -x "$program" ]; then
     (cmake -S "$ns3" -B "$ns3/cmake-cache" -DCMAKE_BUILD_TYPE=release -DNS3_MPI=ON \
         -DNS3_ASSERT=OFF -DNS3_LOG=OFF -DNS3_WARNINGS_AS_ERRORS=OFF \
         -DCMAKE_CXX_FLAGS=-ffp-contract=off &&
-        cmake --build "$ns3/cmake-cache" --target AstraSimNetwork -j "$(nproc)") \
+        cmake --build "$ns3/cmake-cache" --target scratch_AstraSimNetwork -j "$(nproc)") \
         >"$ns3/build.log" 2>&1 || { echo "build failed: $ns3/build.log" >&2; exit 1; }
 fi
 

@@ -82,7 +82,9 @@ class Version:
         # a commit that no branch has, or nothing where nothing has changed
         commit = commit or git("stash", "create") or "HEAD"
         self.commit = git("rev-parse", f"{commit}^{{commit}}")
-        self.source = f"{WORK}/{self.commit}"
+        # other flags, another program
+        flags = os.environ.get("RUSTFLAGS", "").replace("/", "_").split()
+        self.source = f"{WORK}/{'-'.join([self.commit, *flags])}"
         if not os.path.exists(self.source):
             os.makedirs(f"{self.source}.new", exist_ok=True)
             archive = f"{WORK}/{self.commit}.tar"

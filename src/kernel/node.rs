@@ -60,7 +60,8 @@ pub trait Node {
         Some(0)
     }
 
-    /// whether it can be given that. a run refuses other inputs
+    /// whether it can be given that. a run refuses other inputs. it asks ahead of time, so the
+    /// answer cannot depend on what events change
     fn accepts(&self, _input: &Self::Input) -> bool {
         true
     }

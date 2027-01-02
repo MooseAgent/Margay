@@ -71,7 +71,8 @@ pub struct Match {
     pub classes: Classes,
     /// of all pairs of a source and a destination this share, in 2^32: always the same pairs
     pub pairs: u32,
-    /// of all flows, which have an entropy value too, this share
+    /// of all flows this share. a flow here is what has one entropy value, so of a flow that is
+    /// sprayed it is this share of the packets
     pub flows: u32,
     /// another number, other pairs and flows
     pub salt: u64,

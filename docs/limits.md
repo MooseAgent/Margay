@@ -5,7 +5,7 @@ This page lists what margay leaves out, within each section by how much we expec
 ## Hosts
 
 - Host latency is constant and part of the delay of the link to the host. CPU, PCIe and NIC queues that grow with load are not modeled.
-- Hosts have no jitter. So 2 senders at a fixed rate can stay in step at a full queue, which then drops the same packet of each every time, and with go-back-N their flows never end. Floyd and Jacobson (1992) call this a phase effect. Clocks that drift apart by 1 ppm end it: put the transport of each host into `Clocked`.
+- Hosts have no jitter. So senders that hardly change their rate can stay in step at a full queue, which then drops what each of them needs every time, and with go-back-N their flows never end. Floyd and Jacobson (1992) call this a phase effect. In all cases that we found, clocks that drift apart by 1 ppm (`Clocked`) and a random loss of 1 packet in 10,000 together end it, and neither alone ends every one.
 - No real application, operating system or driver runs in a simulation.
 - An application cannot cancel a flow.
 - `OperationGraph::read_goal` refuses a receive from any source or of any tag.

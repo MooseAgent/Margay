@@ -319,12 +319,11 @@ fn tcp_ends_every_flow() {
     tcp("BBRv3", bbr_2016::TCP, &draft_ietf_ccwg_bbr_07::bbr3(1));
 }
 
-fn roce<C, S>(name: &str, program: S, control: impl Fn(Rate, Duration) -> C)
+fn roce<C, S>(name: &str, program: impl Fn(Case) -> S, control: impl Fn(Rate, Duration) -> C)
 where
     C: roce::CongestionControl<Telemetry: Send> + Send,
-    S: Program<roce::Header<C::Telemetry>, Shim = (), Message = Infallible>,
-    S: Program<roce::Header<C::Telemetry>, Timer = Infallible, Input = Infallible>,
-    S: Program<roce::Header<C::Telemetry>, Record = Infallible> + Clone + Send,
+    S: Program<roce::Header<C::Telemetry>, Message = Infallible>,
+    S: Program<roce::Header<C::Telemetry>, Input = Infallible, Record = Infallible>,
 {
     for case in (0..12).map(Case::draw) {
         let line = Rate::of(case.link.speed);
@@ -338,7 +337,7 @@ where
             };
             let queues = [Queue::new(1 << 30), Queue::new(case.queue)];
             let control = control(line, case.base_rtt);
-            case.check(name, program.clone(), &queues, |number| {
+            case.check(name, program(case), &queues, |number| {
                 case.clocked(number, Roce::new(config, control.clone()))
             });
         }
@@ -347,20 +346,20 @@ where
 
 #[test]
 fn rocev2_ends_every_flow() {
-    roce("fixed rate", Telemetry, |line, _| roce::FixedRate(line));
-    roce("DCQCN", Telemetry, |line, _| {
+    roce("fixed rate", Case::copies, |line, _| roce::FixedRate(line));
+    roce("DCQCN", Case::copies, |line, _| {
         dcqcn::Dcqcn::new(hpcc_2019::dcqcn(line))
     });
-    roce("TIMELY", Telemetry, |line, _| {
+    roce("TIMELY", Case::copies, |line, _| {
         timely::Timely::new(hpcc_2019::timely(line))
     });
-    roce("DCTCP", Telemetry, |line, rtt| {
+    roce("DCTCP", Case::copies, |line, rtt| {
         dctcp::Dctcp::new(hpcc_2019::dctcp(line, rtt))
     });
-    roce("HPCC", Telemetry, |line, rtt| {
+    roce("HPCC", Case::copies, |line, rtt| {
         hpcc::Hpcc::new(hpcc_2019::hpcc(line, rtt))
     });
-    let switch = program::bolt::Bolt::new(bolt_2023::switch(1_048));
+    let switch = |_| program::bolt::Bolt::new(bolt_2023::switch(1_048));
     roce("Bolt", switch, |line_rate, base_rtt| {
         let config = roce::bolt::Config {
             line_rate,
@@ -368,7 +367,7 @@ fn rocev2_ends_every_flow() {
         };
         roce::bolt::Bolt::new(config)
     });
-    roce("PowerTCP", Telemetry, |line, base_rtt| {
+    roce("PowerTCP", Case::copies, |line, base_rtt| {
         let config = powertcp::Config {
             base_rtt,
             ..ns3::powertcp(line)

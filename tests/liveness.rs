@@ -131,10 +131,10 @@ impl Case {
     fn draw(seed: u64) -> Case {
         let mut dice = Random::new(seed, 0, 0);
         let mut pick = |from: [u64; 3]| from[dice.below(3) as usize];
-        // cables of 4 m to 2 km, and from no loss to one packet in ten
+        // cables of 4 m to 2 km, and from one lost packet in a thousand to one in ten
         let delay = Duration::from_ns(pick([20, 500, 10_000]));
         let speed = Speed::gbps(pick([10, 100, 400]));
-        let loss = LossModel::Bernoulli((pick([0, 20, 100]) << 32).div_euclid(1_000) as u32);
+        let loss = LossModel::Bernoulli((pick([1, 20, 100]) << 32).div_euclid(1_000) as u32);
         Case {
             seed,
             link: Link {
@@ -165,16 +165,17 @@ impl Case {
     }
 
     /// at node `number`. in 2 of 3 cases the clocks do not agree. one that is 25% fast never shows
-    /// every fifth ps, so a timer for it comes late. those that are 25% slow are 1 ppm apart:
-    /// without that, senders that keep their rate stay in step at a full queue, which drops the
-    /// same packet of each every time
+    /// every fifth ps, so a timer for it comes late. each has a drift of its own, and each link
+    /// some loss: without both, senders can stay in step at a full queue, which drops what each
+    /// of them needs every time
     fn clocked<T>(self, number: u32, runs: T) -> Clocked<T> {
         let random = &mut Random::new(self.seed, number, 3);
         let mut off = |ppb| Clock::within(Duration::from_us(50), random).drift(ppb);
+        let own = 1_000 * number as i32;
         let clock = match self.seed / 2 % 3 {
-            0 => Clock::default(),
-            1 => off(250_000_000 - number as i32),
-            _ => off(1_000 * number as i32 - 250_000_000),
+            0 => Clock::default().drift(own),
+            1 => off(250_000_000 - own),
+            _ => off(own - 250_000_000),
         };
         Clocked::new(clock, runs)
     }

@@ -27,6 +27,7 @@ These can come after it, and are left out on purpose: a pacing rate from the con
 2. Demand-aware circuits over several circuit switches, and paths over more than one circuit. Then results for reconfiguration delays from nanoseconds to seconds.
 3. CSIG's delay signal, and a sender that reacts to CSIG.
 4. One file that describes a whole run: topology, transports, workload and failures. A format for the trace.
+5. Jitter of hosts: a random time up to a bound that a packet takes longer to leave, as `overhead_` in ns-2, so that senders do not [stay in step](limits.md#hosts).
 
 ## Performance
 

@@ -1,0 +1,34 @@
+# experiments, on this branch alone: instructions of one case at each commit
+name: each
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  each:
+    runs-on: ubuntu-26.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: [4a7d5c584b49, 42ae61b57e21, 68ac1034ce40, dc2ee7f8d743, 16f1ef98d9e4, ef676a3e5714, 223d36865b7a, 4a9f6d8ff1ad, 8bb81eae264a, b39aacd978e0, cb4f1c312781, 512267bb6175, 965ba11cce56, dfdef1169f1c, d72cf1c74c06, 423461e49086, 1882d734ca3c, 386bdadbe3ee, f5666f5f5a4a, e268220ddc14, 4a656206fbe3, ca473338c2a4, 109eae178b92]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: (sudo apt-get update -q && sudo apt-get install -y -q valgrind) >/dev/null
+      - run: |
+          git worktree add -q --detach ../it ${{ matrix.commit }}; cd ../it
+          cargo bench --features mimalloc --bench programs --no-run 2>&1 | tee build.txt | tail -2
+          b=$(sed -n 's/.*Executable.*(\(.*\))/\1/p' build.txt | tail -1)
+          export MIMALLOC_PURGE_DELAY=-1
+          for n in 300 900; do valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null $b leaves=16 each=16 packets=$n program=dequeued > $n.out 2>&1 & done; wait
+          a=$(sed -n 's/.*I *refs: *//p' 300.out | tr -d ,) c=$(sed -n 's/.*I *refs: *//p' 900.out | tr -d ,)
+          python3 -c "print('@%.2f %s' % (($c - $a) / 614400, '''$(git log -1 --format='%h %s')'''))"

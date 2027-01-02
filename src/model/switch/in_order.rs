@@ -27,7 +27,9 @@ impl<H, S: Program<H>> Switch<H, S> {
         inbox.sort();
         let hardware = &self.data_plane.hardware;
         let departures = &mut self.parts[inbox.part() as usize].departures;
-        departures.begin(until, |port| hardware.ports[port as usize].due());
+        departures.begin((inbox.since(), until), |port| {
+            hardware.ports[port as usize].due()
+        });
         while self.run_to_input(inbox, out) {
             self.take_input(inbox, out);
         }

@@ -43,11 +43,14 @@ pub struct FlowScaling {
 }
 
 impl FlowScaling {
-    fn of(&self, cwnd: f64) -> f64 {
-        let root = |cwnd: f64| 1.0 / cwnd.sqrt();
-        let range = self.range.as_ps() as f64;
-        let alpha = range / (root(self.min_cwnd) - root(self.max_cwnd));
-        (alpha * (root(cwnd) - root(self.max_cwnd))).clamp(0.0, range)
+    /// what one over the root of a window counts for
+    fn alpha(&self) -> f64 {
+        self.range.as_ps() as f64 / FlowScaling::above(self.min_cwnd, self.max_cwnd)
+    }
+
+    /// how much higher one over the root of `cwnd` is than that of `most`
+    fn above(cwnd: f64, most: f64) -> f64 {
+        1.0 / cwnd.sqrt() - 1.0 / most.sqrt()
     }
 }
 
@@ -65,6 +68,8 @@ impl TelemetryHeader for Hops {
 #[derive(Clone, Debug)]
 pub struct Swift {
     config: Config,
+    /// `FlowScaling::alpha`
+    alpha: f64,
     mss: u32,
     mtu: u32,
     cwnd: f64,
@@ -93,9 +98,16 @@ impl Swift {
             check_positive(min, scaling.min_cwnd);
             check_positive(max, scaling.max_cwnd);
             check_less((min, scaling.min_cwnd), (max, scaling.max_cwnd));
+            assert!(
+                scaling.alpha().is_finite(),
+                "{min} is {} and {max} {}, and their roots are the same",
+                scaling.min_cwnd,
+                scaling.max_cwnd
+            );
         }
         Swift {
             config,
+            alpha: config.flow_scaling.map_or(0.0, |scaling| scaling.alpha()),
             mss: 1,
             mtu: 1,
             cwnd: config.initial_window,
@@ -119,7 +131,11 @@ impl Swift {
             ..
         } = self.config;
         let path = base_target + hop_target.times(hops.into());
-        path.as_ps() as f64 + flow_scaling.map_or(0.0, |scaling| scaling.of(self.cwnd))
+        let more = flow_scaling.map_or(0.0, |scaling| {
+            let more = self.alpha * FlowScaling::above(self.cwnd, scaling.max_cwnd);
+            more.clamp(0.0, scaling.range.as_ps() as f64)
+        });
+        path.as_ps() as f64 + more
     }
 
     fn can_decrease(&self, now: Time) -> bool {

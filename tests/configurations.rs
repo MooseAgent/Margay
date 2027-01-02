@@ -686,6 +686,20 @@ fn roce_swift() {
 }
 
 #[test]
+#[should_panic(expected = "flow_scaling.max_cwnd 1.0000000000000002, and their roots are the same")]
+fn bounds_of_flow_scaling_differ_enough_for_a_slope() {
+    let base = csg::swift(Rate::of(SPEED));
+    swift::Swift::new(swift::Config {
+        flow_scaling: base.flow_scaling.map(|scaling| swift::FlowScaling {
+            min_cwnd: 1.0,
+            max_cwnd: 1.0f64.next_up(),
+            ..scaling
+        }),
+        ..base
+    });
+}
+
+#[test]
 fn roce_timely() {
     let base = timely::Config {
         low_rtt: BASE_RTT * 2,

@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [ubuntu-26.04, ubuntu-26.04-arm]
-        group: [astra-sim]
+        group: [astra-sim, why-datacenter, why-infiniflow]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -45,6 +45,8 @@ jobs:
           python3 -m venv venv
           venv/bin/pip install -q numpy sympy graphviz pandas tqdm pyyaml protobuf==5.28.2
           echo "PYTHON=$PWD/venv/bin/python" >>"$GITHUB_ENV"
+      - if: startsWith(matrix.group, 'why')
+        run: sed -i 's/-ffp-contract=off/-ffp-contract=off -fsanitize=float-cast-overflow,float-divide-by-zero/' reproductions/ns3-datacenter.sh reproductions/infiniflow-2026/ns-3.sh
       - run: python3 -u try/outputs.py ${{ matrix.group }}
       - if: failure()
         run: |

@@ -81,6 +81,14 @@ MORE = {
         ("fattree-800", f"MIXNET_CORRECTED=1 {R}/mixnet-2025/htsim.sh fattree 800"),
         ("mixnet-margay", "mixnet_2025 layers=4 expert=52000 attention=12000"),
     ],
+    "why-datacenter": [
+        (f"theta{name}", f"{env} UBSAN_OPTIONS=log_path={OUT}/ubsan-theta{name}.txt {R}/powertcp-2022/ns-3.sh theta-powertcp")
+        for name, env in (("", ""), ("-heap-1", "MALLOC_PERTURB_=1"), ("-heap-85", "MALLOC_PERTURB_=85"), ("-again", ""))
+    ],
+    "why-infiniflow": [
+        (f"share{name}", f"{env} UBSAN_OPTIONS=log_path={OUT}/ubsan-share{name}.txt {R}/infiniflow-2026/ns-3.sh share 5")
+        for name, env in (("", ""), ("-heap-1", "MALLOC_PERTURB_=1"), ("-heap-85", "MALLOC_PERTURB_=85"), ("-again", ""))
+    ],
     "astra-sim": [
         ("astra-sim-margay", f"{ROOT}/bindings/astra-sim/test.sh"),
         ("astra-sim-ns-3", f"{ROOT}/bindings/astra-sim/ns-3.sh all_gather 8 {GATHER}"),

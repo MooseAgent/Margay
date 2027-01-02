@@ -8,8 +8,8 @@ use margay::kernel::{Duration, InputError, Time};
 use margay::model::presets::ieee_802_3dj_2026::ethernet;
 use margay::model::{
     Asic, Descriptor, Events, Flow, HostId, Input, Link, LinkState, Loss, LossReason, Multipath,
-    Network, NetworkError, OpenLoop, Program, Queue, Random, Record, Routes, SwitchId, WhileDown,
-    open_loop,
+    Network, NetworkError, OcsId, OpenLoop, Program, Queue, Random, Record, Routes, SwitchId,
+    WhileDown, open_loop,
 };
 use std::convert::Infallible;
 
@@ -334,24 +334,50 @@ fn a_program_hears_of_outages() {
     assert_eq!(heard.collect::<Vec<_>>(), expected);
 }
 
+/// all that routes follow from is as it was when they were made, but for the state of links
+#[test]
+fn routes_that_came_too_early_are_refused() {
+    type Unfinished = Network<OpenLoop, ()>;
+    let pair = |seed| {
+        let mut network = Unfinished::new(seed);
+        let [near, far] = [(); 2].map(|()| network.switch(LATENCY));
+        network.link(near, far, LINK, &ROOMY).unwrap();
+        network.ocs(Duration::ZERO);
+        network
+    };
+    let host = OpenLoop::new(SPRAY);
+    let after = |change: &dyn Fn(&mut Unfinished)| {
+        let routes = pair(1).routes(&LinkState::default()).unwrap();
+        let mut network = pair(1);
+        change(&mut network);
+        (network.reroute(Time::ZERO, SwitchId(0), routes[0].clone())).unwrap();
+        network.build().map(|_| ())
+    };
+    assert_eq!(after(&|_| ()), Ok(()));
+    let refused = Err(NetworkError::Routes(SwitchId(0)));
+    let at_a_switch = after(&|network| {
+        let queues = (&ROOMY[..], &ROOMY[..]);
+        (network.host(SwitchId(0), LINK, queues, host.clone(), ())).unwrap();
+    });
+    assert_eq!(at_a_switch, refused);
+    let at_a_circuit_switch = after(&|network| {
+        let host = network.unattached_host(host.clone(), ());
+        (network.fiber(host, OcsId(0), LINK, &ROOMY, Duration::ZERO)).unwrap();
+    });
+    assert_eq!(at_a_circuit_switch, refused);
+    let paths = after(&|network| network.multipath(Multipath::SourceRouting));
+    assert_eq!(paths, refused);
+    let seed = after(&|network| *network = pair(2));
+    assert_eq!(seed, refused);
+}
+
 #[test]
 fn routes_of_another_switch_or_network_are_refused() {
     let (mut network, _) = clos(());
     let routes = network.routes(&LinkState::default()).unwrap();
     let refused = network.reroute(Time::ZERO, SwitchId(1), routes[0].clone());
     assert_eq!(refused, Err(NetworkError::Routes(SwitchId(1))));
-    (network.reroute(Time::ZERO, SwitchId(0), routes[0].clone())).unwrap();
-    // with as many switches and one more host it is another network, before the run and in it
-    (network.host(
-        SwitchId(0),
-        LINK,
-        (&ROOMY, &ROOMY),
-        OpenLoop::new(SPRAY),
-        (),
-    ))
-    .unwrap();
-    let refused = network.build().map(|_| ());
-    assert_eq!(refused, Err(NetworkError::Routes(SwitchId(0))));
+    // with one more host it is another network, in the run too
     let (mut network, _) = clos(());
     let (mut wider, _) = clos(());
     (wider.host(

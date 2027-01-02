@@ -210,7 +210,7 @@ pub enum NetworkError {
     /// `Program::check`
     Program(String),
     /// `reroute` of this switch by the routes of another one or of another network, or by some that
-    /// were made before all switches, hosts and links were there
+    /// were made before all switches, hosts and links were there, or before `Network::multipath`
     Routes(SwitchId),
     /// `link_speed` at this port asks for more than the link was made with, or is for a fiber to an
     /// optical circuit switch
@@ -1036,21 +1036,28 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
             endpoints: self.endpoints().collect(),
             circuits: self.ocs.iter().map(peers).collect(),
             down: BTreeSet::new(),
-            wiring: self.wiring_hash(),
+            network: self.fingerprint(),
         }
     }
 
-    /// another network has another one, and so has this one before all its links are there
-    fn wiring_hash(&self) -> u64 {
+    /// of all that routes follow from but the state of links. another network has another one, and
+    /// so has this one before all its links are there
+    fn fingerprint(&self) -> u64 {
         let word = |end: &CableEnd| match *end {
             CableEnd::Switch(switch) => switch.into(),
             CableEnd::Host(host) => 1 << 62 | host as u64,
             CableEnd::Ocs(ocs, port) => 1 << 63 | u64::from(ocs) << 32 | u64::from(port),
         };
-        let ports = self.switches.iter().map(|(_, ports)| ports);
-        let words = ports
-            .flat_map(|ports| std::iter::once(ports.len() as u64).chain(ports.iter().map(word)));
-        hash(&words.collect::<Vec<u64>>(), 0)
+        let mut words = vec![self.multipath as u64, self.switches.len() as u64];
+        for (_, ports) in &self.switches {
+            words.push(ports.len() as u64);
+            words.extend(ports.iter().map(word));
+        }
+        for optical in &self.ocs {
+            words.push(optical.ports.len() as u64);
+            words.extend(optical.ports.iter().map(|port| word(&port.end)));
+        }
+        hash(&words, self.seed)
     }
 
     /// the switches that have hosts
@@ -1355,8 +1362,8 @@ impl<T: Transport, A: Application<S::Message>, S: Program<T::Header>> Network<T,
     }
 
     fn check_reroutes(&self) -> Result<(), NetworkError> {
-        let wiring = self.wiring_hash();
-        let other = |(_, _, routes): &&(_, _, Routes)| !routes.is_for(wiring);
+        let network = self.fingerprint();
+        let other = |(_, _, routes): &&(_, _, Routes)| !routes.is_for(network);
         match self.reroutes.iter().find(other) {
             Some((_, switch, _)) => Err(NetworkError::Routes(SwitchId(*switch))),
             None => Ok(()),

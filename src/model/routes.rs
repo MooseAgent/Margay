@@ -32,8 +32,8 @@ pub enum Multipath {
 #[derive(Clone)]
 pub struct Routes {
     number: u32,
-    /// of the network that they were made for
-    wiring: u64,
+    /// that they were made for: `Network::fingerprint`
+    network: u64,
     multipath: Multipath,
     seed: Seed,
     /// one for all switches it is the same for, as for all spines of a Clos: read for each
@@ -159,16 +159,15 @@ impl Hash for Routes {
 }
 
 impl Routes {
-    /// `wiring`: `Graph::wiring`
     pub(super) fn new(
-        (number, wiring): (u32, u64),
+        (number, network): (u32, u64),
         multipath: Multipath,
         salt: u64,
         table: Arc<Table>,
     ) -> Routes {
         Routes {
             number,
-            wiring,
+            network,
             multipath,
             seed: Seed::new(salt),
             table,
@@ -182,12 +181,11 @@ impl Routes {
 
     /// both are of one switch of one network
     pub(super) fn can_replace(&self, other: &Routes) -> bool {
-        (self.number, self.wiring) == (other.number, other.wiring)
+        (self.number, self.network) == (other.number, other.network)
     }
 
-    /// they were made for a network with this wiring
-    pub(super) fn is_for(&self, wiring: u64) -> bool {
-        self.wiring == wiring
+    pub(super) fn is_for(&self, network: u64) -> bool {
+        self.network == network
     }
 
     /// how many the network has

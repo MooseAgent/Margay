@@ -7,17 +7,15 @@
 
 mod fabric;
 
-use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TO_HOST, numbers, refuse, report, timed};
+use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TO_HOST, numbers, report, timed};
 use margay::kernel::{Parallel, Time};
 use margay::model::{Device, Flow, Link, Network, OpenLoop, Queue, cable, open_loop};
 
-const USAGE: &str = "long [KM]";
+const USAGE: &str = "long [KM=1000]";
 const PACKETS: u64 = 250_000;
 
 fn main() {
-    let [km] = numbers(USAGE, &[1_000])[..] else {
-        refuse(USAGE)
-    };
+    let [km] = numbers(USAGE, [1_000]);
     let mut network = Network::new(SEED);
     let sites = [(); 2].map(|()| network.switch(LATENCY));
     let queues = [Queue::new(1 << 30)];

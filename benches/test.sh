@@ -3,7 +3,8 @@
 #
 # checks count.sh with programs made for it: a good run gives its numbers, and a run that fails,
 # prints nothing or prints too much gives an error and no numbers. checks too that the network by
-# hand in floor.rs completes its flows when margay does.
+# hand in floor.rs completes its flows when margay does, and that the workflow `speeds` runs every
+# case of times.py.
 #
 #   benches/test.sh
 set -eu
@@ -74,5 +75,11 @@ expect "count, a shorter long run" 1 "" "$count" "$made/program" '20' '10'
 floor() { (cd "$here/.." && cargo test --quiet --locked --features mimalloc --bench floor -- 4 4 50); }
 floor >/dev/null || { echo "FAILED: floor" >&2; failed=1; }
 
-[ "$failed" = 0 ] && echo "benches/test.sh: 10 checks hold"
+for case in $("$here/../reproductions/times.py" list); do
+    grep -q "times.py.* $case\( \|\$\)" "$here/../.github/workflows/speeds.yml" && continue
+    echo "FAILED: no machine of the workflow speeds runs $case" >&2
+    failed=1
+done
+
+[ "$failed" = 0 ] && echo "benches/test.sh: all hold"
 exit "$failed"

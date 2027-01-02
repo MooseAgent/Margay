@@ -7,11 +7,12 @@
 
 mod fabric;
 
-use fabric::{network, numbers, refuse, report, timed};
+use fabric::{network, numbers, report, timed};
 use margay::kernel::{Parallel, Sequential, Time};
 use margay::model::{Device, OpenLoop};
 
-const USAGE: &str = "clos [LEAVES EACH PACKETS [THREADS]]: without THREADS on `Sequential`";
+const USAGE: &str =
+    "clos [LEAVES=16] [EACH=16] [PACKETS=20000] [THREADS=1]. 0 threads: `Sequential`";
 
 /// packets all ports sent. each of `hosts` has the flow to it whole
 fn hops<'a>(nodes: impl Iterator<Item = &'a Device<OpenLoop>>, hosts: u32) -> u64 {
@@ -28,21 +29,17 @@ fn hops<'a>(nodes: impl Iterator<Item = &'a Device<OpenLoop>>, hosts: u32) -> u6
 }
 
 fn main() {
-    let numbers = numbers(USAGE, &[16, 16, 20_000, 1]);
-    let (leaves, each, packets, threads) = match numbers[..] {
-        [leaves, each, packets] => (leaves as u32, each as u32, packets, None),
-        [leaves, each, packets, threads] => (leaves as u32, each as u32, packets, Some(threads)),
-        _ => refuse(USAGE),
-    };
+    let [leaves, each, packets, threads] = numbers(USAGE, [16, 16, 20_000, 1]);
+    let (leaves, each) = (leaves as u32, each as u32);
     let hosts = leaves * each;
     let (inputs, _) = network(leaves, each, packets).build().unwrap();
     let (took, hops, events) = match threads {
-        None => {
+        0 => {
             let mut run = Sequential::new(inputs);
             let took = timed(|| run.run(Time::MAX, &mut ()).unwrap());
             (took, hops(run.nodes(), hosts), run.events())
         }
-        Some(threads) => {
+        _ => {
             let mut run = Parallel::new(inputs, threads as usize);
             let took = timed(|| run.run(Time::MAX, &mut ()).unwrap());
             (took, hops(run.nodes(), hosts), run.events())

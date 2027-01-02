@@ -67,11 +67,12 @@ def git(*words):
     return run(["git", "-C", ROOT, *words]).stdout.strip()
 
 
-def permutation(size):
-    """128 hosts, each sends so many bytes to the one half the network away"""
-    lines = ["Nodes 128", "Connections 128"]
-    lines += [f"{at}->{(at + 64) % 128} id {at + 1} start 0 size {size}" for at in range(128)]
-    with open(f"{WORK}/{size}.cm", "w") as file:
+def permutation(path, hosts, size, among):
+    """each of the first `among` hosts sends so many bytes to the one half of them away"""
+    lines = [f"Nodes {hosts}", f"Connections {among}"]
+    for at in range(among):
+        lines.append(f"{at}->{(at + among // 2) % among} id {at + 1} start 0 size {size}")
+    with open(path, "w") as file:
         print(*lines, sep="\n", file=file)
 
 
@@ -192,7 +193,7 @@ def main():
         sys.exit(__doc__)
     os.makedirs(WORK, exist_ok=True)
     for size in CASES["ultra-ethernet"][2:]:
-        permutation(size)
+        permutation(f"{WORK}/{size}.cm", 128, size, 128)
     before, after = (Version(commit) for commit in (commits + [None])[:2])
     layouts = settings["layouts"]
     columns = ["Case", *COUNTS, *(["Time", "Control"] if layouts else [])]

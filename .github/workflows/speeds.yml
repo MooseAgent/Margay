@@ -1,0 +1,57 @@
+# the speeds of docs/performance.md, for the code of a release. started by hand. benches/page.py makes
+# the tables from what the jobs save
+name: speeds
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# fails if any part of a pipe does
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  measure:
+    name: ${{ matrix.script }} (${{ matrix.machine }}, ${{ matrix.copy }})
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        # which CPU a runner has is not ours to choose
+        copy: [1, 2, 3]
+        script:
+          - benches/speeds.py
+          - reproductions/times.py ue-1.1 ue-1.1/incast ndp-2017 eqds-2022 swift-2020 mptcp-2011
+          - reproductions/times.py opera-2020
+          - reproductions/times.py shoal-2019
+          - reproductions/times.py pfabric-2013 pias-2015 expresspass-2017
+          - reproductions/times.py sird-2025
+          - reproductions/times.py phost-2015 dcpim-2022
+          - reproductions/times.py hpcc-2019
+          - reproductions/times.py irn-2018 conweave-2023
+          - reproductions/times.py abm-2022 reverie-2024
+          - reproductions/times.py bfc-2022
+          - reproductions/times.py infiniflow-2026
+          - reproductions/times.py conga-2014
+          - reproductions/times.py dctcp-2010 bbr-2016
+          - reproductions/times.py homa-2018
+          - reproductions/times.py astra-sim
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q valgrind ninja-build cmake bison flex libexpat1-dev tcl-dev \
+            tk-dev libotcl1-dev libtclcl1-dev tclcl libx11-dev libxext-dev libboost-dev \
+            protobuf-compiler libprotobuf-dev libopenmpi-dev openmpi-bin
+      - run: |
+          lscpu | grep -m 1 'Model name' | tee speeds.txt
+          ${{ matrix.script }} | tee -a speeds.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: speeds-${{ strategy.job-index }}
+          path: speeds.txt

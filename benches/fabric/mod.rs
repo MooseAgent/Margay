@@ -70,22 +70,17 @@ pub fn report(hops: u64, events: u64, took: f64) {
     );
 }
 
-/// numbers on the command line, or `defaults` where there are none. skips `--bench`, which cargo
-/// adds. exits with status 2 on any other word
-pub fn numbers(usage: &str, defaults: &[u64]) -> Vec<u64> {
-    let words = std::env::args()
-        .skip(1)
-        .filter(|word| !word.starts_with("--"));
-    let numbers: Vec<_> = words
-        .map(|word| word.parse().unwrap_or_else(|_| refuse(usage)))
-        .collect();
-    match numbers[..] {
-        [] => defaults.to_vec(),
-        _ => numbers,
+/// the numbers on the command line, and those of `defaults` that are not there. skips `--bench`,
+/// which cargo adds. exits with status 2 on any other word
+pub fn numbers<const N: usize>(usage: &str, defaults: [u64; N]) -> [u64; N] {
+    let mut numbers = defaults;
+    let words = std::env::args().skip(1);
+    for (at, word) in words.filter(|word| !word.starts_with("--")).enumerate() {
+        let (Some(number), Ok(given)) = (numbers.get_mut(at), word.parse()) else {
+            eprintln!("{usage}");
+            std::process::exit(2)
+        };
+        *number = given;
     }
-}
-
-pub fn refuse(usage: &str) -> ! {
-    eprintln!("{usage}");
-    std::process::exit(2)
+    numbers
 }

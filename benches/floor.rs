@@ -5,14 +5,12 @@
 
 mod fabric;
 
-use fabric::{
-    HEADER, HOST, LATENCY, PAYLOAD, SEED, TRUNK, network, numbers, refuse, report, timed,
-};
+use fabric::{HEADER, HOST, LATENCY, PAYLOAD, SEED, TRUNK, network, numbers, report, timed};
 use margay::kernel::{Sequential, Time};
 use margay::model::{Random, Record};
 use std::collections::VecDeque;
 
-const USAGE: &str = "floor [LEAVES EACH PACKETS]";
+const USAGE: &str = "floor [LEAVES=16] [EACH=16] [PACKETS=20000]";
 
 // picoseconds. a packet's first bit to its last, then to where the next may start
 const SENT: u64 = HOST
@@ -343,9 +341,7 @@ fn main() {
             "the floor and margay differ"
         );
     }
-    let [leaves, each, packets] = numbers(USAGE, &[16, 16, 20_000])[..] else {
-        refuse(USAGE)
-    };
+    let [leaves, each, packets] = numbers(USAGE, [16, 16, 20_000]);
     let ran = once(leaves as u32, each as u32, packets);
     report(ran.hops, ran.steps, ran.took);
 }

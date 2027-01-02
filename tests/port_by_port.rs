@@ -866,7 +866,7 @@ impl Dice {
                 xon_offset: self.between(0, 5_000),
             }),
             watermark: self.is(50),
-            ..Buffer::new(reserved + self.one(&[20_000, 100_000, 1 << 40]))
+            ..Buffer::new(reserved + self.one(&[20_000, 100_000, 1 << 39]))
         }
     }
 

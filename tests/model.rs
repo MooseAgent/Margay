@@ -769,7 +769,7 @@ fn a_flow_of_more_packets_than_can_be_counted_is_refused() {
 }
 
 #[test]
-#[should_panic(expected = "a packet of class 1 at port 0, which has 1 queues")]
+#[should_panic(expected = "a packet of class 1 at port 1, which has 1 queues")]
 fn a_class_needs_a_queue() {
     // the open-loop sender of these tests sends in class 1
     let (mut network, hosts) = star(2, &[CONTROL]);
@@ -861,14 +861,10 @@ fn a_byte_takes_no_whole_picoseconds_at_3200_gbps() {
 /// in a release build too: a time past 2^64 ps does not start again at zero
 #[test]
 fn times_that_do_not_fit_are_refused() {
+    const SLOWEST: Speed = Speed::per_8_bytes(Duration::from_ms(1));
     let panics = |compute: fn() -> Duration| std::panic::catch_unwind(compute).is_err();
-    assert!(panics(
-        || Speed::per_byte(Duration::from_ps(1 << 60)).time(16)
-    ));
+    assert!(panics(|| SLOWEST.time(1 << 38)));
     assert!(panics(|| Speed::gbps((1 << 61) + 1).time(1)));
     assert!(panics(|| cable(u64::MAX)));
-    assert_eq!(
-        Speed::per_byte(Duration::from_ps(1 << 60)).time(15),
-        Duration::from_ps(15 << 60)
-    );
+    assert_eq!(SLOWEST.time(1 << 37), Duration::from_ms(1 << 34));
 }

@@ -20,8 +20,8 @@ use super::packet::{Address, Packet};
 use super::random::Random;
 use super::rate::Rate;
 use crate::kernel::{Duration, Time};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `presets` has those of the authors' simulator
 #[derive(Clone, Copy, Debug)]
@@ -90,8 +90,8 @@ pub enum Header {
         number: u32,
         sent: Time,
     },
-    /// CREDIT_STOP. all bytes before `offset` have been sent
-    Stop { flow: u32, offset: u64 },
+    /// CREDIT_STOP. all bytes before `offset` have been sent. of the `round` that it ends
+    Stop { flow: u32, offset: u64, round: u32 },
     /// the byte at `offset` is missing, and none after it is kept
     Nack { flow: u32, offset: u64 },
     /// answers a `Stop` once the flow has arrived
@@ -132,6 +132,8 @@ pub struct ExpressPass {
     sending: BTreeMap<u32, Sending>,
     /// by sender and `Flow::id`, until they have arrived
     receiving: BTreeMap<FlowKey, Receiving>,
+    /// flows that have, of which copies can come
+    complete: BTreeSet<FlowKey>,
     wasted: u64,
 }
 
@@ -260,6 +262,7 @@ impl ExpressPass {
             random,
             sending: BTreeMap::new(),
             receiving: BTreeMap::new(),
+            complete: BTreeSet::new(),
             wasted: 0,
         }
     }
@@ -305,13 +308,14 @@ impl ExpressPass {
     /// wants no more credits
     fn stop<N: Nic<ExpressPass>>(&mut self, id: u32, nic: &mut N) {
         let sending = self.sending.get_mut(&id).expect("not arrived");
-        sending.state = State::Stopped;
-        sending.asked += 1;
-        sending.round += 1;
         let stop = Header::Stop {
             flow: id,
             offset: sending.next,
+            round: sending.round,
         };
+        sending.state = State::Stopped;
+        sending.asked += 1;
+        sending.round += 1;
         // credits on their way let the rest go. all but the first stop only ask for `Arrived`
         let wait = match sending.next < sending.flow.size {
             true => sending.rtt.times(2),
@@ -394,7 +398,7 @@ impl ExpressPass {
         let flow = match self.receiving.entry(key) {
             Entry::Occupied(flow) => flow.into_mut(),
             // one that is not here after a stop has arrived
-            Entry::Vacant(_) if round > 0 => {
+            Entry::Vacant(_) if round > 0 || self.complete.contains(&key) => {
                 return self.control(key.0, key.1, Header::Arrived { flow: key.1 }, nic);
             }
             Entry::Vacant(new) => new.insert(Receiving {
@@ -412,7 +416,7 @@ impl ExpressPass {
             }),
         };
         // else this request was sent again, since its credits are slow
-        if !flow.open || flow.round != round {
+        if round > flow.round || round == flow.round && !flow.open {
             (flow.open, flow.round, flow.feedback) = (true, round, feedback);
             self.credit(key, nic);
         }
@@ -488,6 +492,9 @@ impl ExpressPass {
             };
             let tag = flow.tag;
             self.receiving.remove(&key);
+            if N::HAS_DUPLICATES {
+                self.complete.insert(key);
+            }
             nic.record(|| done);
             nic.received(ReceivedFlow::new(src, key.1, tag));
         }
@@ -551,7 +558,12 @@ impl Transport for ExpressPass {
                 if !self.credited(flow, (number, round, sent), nic) {
                     // an old request went a long way, and began a flow that has arrived
                     self.wasted += 1;
-                    self.control(from, flow, Header::Stop { flow, offset: 0 }, nic);
+                    let stop = Header::Stop {
+                        flow,
+                        offset: 0,
+                        round,
+                    };
+                    self.control(from, flow, stop, nic);
                 }
             }
             Header::Data {
@@ -561,13 +573,18 @@ impl Transport for ExpressPass {
                 number,
                 sent,
             } => self.arrive((from, flow), (offset, payload), (number, sent), nic),
-            Header::Stop { flow, offset } => {
+            Header::Stop {
+                flow,
+                offset,
+                round,
+            } => {
                 let key = (from, flow);
                 match self.receiving.get_mut(&key) {
                     None => self.control(from, flow, Header::Arrived { flow }, nic),
                     Some(_) if offset == 0 => _ = self.receiving.remove(&key),
                     Some(receiving) => {
-                        receiving.open = false;
+                        // an old one can come after the next request
+                        receiving.open &= round < receiving.round;
                         if receiving.until < offset {
                             self.missing(key, nic);
                         }

@@ -197,6 +197,7 @@ impl<H> Program<H> for Conga {
     type Registers = Dre;
 
     const EVENTS: Events = Events::NONE.ingress().egress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn registers(&self, _: SwitchId, _: u32) -> Dre {
         Dre::new(self.config)

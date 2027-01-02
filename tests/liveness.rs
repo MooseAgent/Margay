@@ -9,18 +9,20 @@ use margay::kernel::{Duration, Time};
 use margay::model::paths::Spray;
 use margay::model::presets::{
     bbr_2016, bfc_2022, bolt_2023, conweave_ns3_236a801 as conweave, dcpim_2022,
-    draft_ietf_ccwg_bbr_07, homa_2018, hpcc_2019, linux_6_18, low_2000,
+    draft_ietf_ccwg_bbr_07, homa_2018, hpcc_2019, linux_6_18, low_2000, ndp_2017,
     ns2_xpass_f4e38bc as ns2_xpass, ns3_datacenter_4dd55d8 as ns3, pfabric_2013, phost_2015,
     rfc_9438, sird_2025, ue_1_1, uet_htsim_65ea315 as htsim,
 };
-use margay::model::program::{self, telemetry::Telemetry};
+use margay::model::program;
+use margay::model::program::telemetry::{Telemetry, TelemetryHeader};
 use margay::model::roce::{self, dcqcn, dctcp, hpcc, powertcp, timely};
+use margay::model::tcp::mptcp::{self, Mptcp};
 use margay::model::tcp::{self, Algorithm, CongestionControl, IdleRestart, Recovery, Tcp};
 use margay::model::uet::{self, Nscc, Uet};
 use margay::model::{
-    Application, Classes, Clock, Clocked, Dcpim, ExpressPass, Flow, Homa, Host, HostId, Link,
-    LossModel, Managed, MessageHandler, Network, Phost, Program, Queue, Random, Rate, ReceivedFlow,
-    Record, Roce, Sird, Speed, Transport, Trimming,
+    Application, Asic, Classes, Clock, Clocked, Dcpim, Descriptor, Events, ExpressPass, Flow, Homa,
+    Hop, Host, HostId, Link, LossModel, Managed, MessageHandler, Ndp, Network, Phost, Program,
+    Queue, Random, Rate, ReceivedFlow, Record, Roce, Sird, Speed, SwitchId, Transport, Trimming,
 };
 use margay::model::{dcpim, expresspass, homa, sird};
 use std::collections::BTreeMap;
@@ -66,6 +68,50 @@ impl<M> Application<M> for Listener {
     }
 }
 
+/// adds telemetry, and sends some packets twice, the second time up to 20 us later
+#[derive(Clone, Default)]
+struct Copies {
+    /// of 100 packets
+    share: u64,
+    held: BTreeMap<u32, Descriptor>,
+    count: u32,
+}
+
+impl<H: TelemetryHeader + Clone + Send> Program<H> for Copies {
+    type Shim = ();
+    type Message = Infallible;
+    type Timer = u32;
+    type Input = Infallible;
+    type Record = Infallible;
+    type Registers = u64;
+
+    const EVENTS: Events = Events::NONE.ingress().egress();
+    const SELECTS_NEXT_HOPS: bool = false;
+    const READS_ENTROPY: bool = false;
+
+    fn ingress<X: Asic<H, Copies>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
+        if asic.random().below(100) < self.share {
+            self.count += 1;
+            self.held.insert(self.count, asic.replicate(&packet));
+            let ns = 1 + asic.random().below(20_000);
+            asic.timer(Duration::from_ns(ns), self.count);
+        }
+        asic.forward(packet);
+    }
+
+    fn timer<X: Asic<H, Copies>>(&mut self, number: u32, asic: &mut X) {
+        asic.forward(self.held.remove(&number).unwrap());
+    }
+
+    fn registers(&self, switch: SwitchId, port: u32) -> u64 {
+        Program::<H>::registers(&Telemetry, switch, port)
+    }
+
+    fn egress<P: Hop<H, ()>>(port: &mut u64, hop: &mut P) {
+        <Telemetry as Program<H>>::egress(port, hop);
+    }
+}
+
 /// what one case is made of
 #[derive(Clone, Copy, Debug)]
 struct Case {
@@ -99,6 +145,14 @@ impl Case {
             queue: pick([12_000, 60_000, 1 << 30]),
             spines: 0,
             classes: 0,
+        }
+    }
+
+    /// in every third case some packets come twice
+    fn copies(self) -> Copies {
+        Copies {
+            share: 10 * (self.seed % 3 / 2),
+            ..Copies::default()
         }
     }
 
@@ -202,7 +256,8 @@ fn tcp<C: CongestionControl + Send>(name: &str, config: tcp::Config, control: &C
             delayed_ack: config.delayed_ack.map(|_| Duration::from_us(100)),
             ..config
         };
-        case.check(name, (), &[Queue::new(case.queue)], |number| {
+        let queues = [Queue::new(case.queue)];
+        case.check(name, case.copies(), &queues, |number| {
             case.clocked(number, Tcp::new(config, control.clone()))
         });
     }
@@ -246,6 +301,20 @@ fn tcp_ends_every_flow() {
     };
     tcp("pFabric", probes, &Algorithm::RENO);
     tcp("Vegas", low_2000::TCP, &low_2000::VEGAS);
+    for case in (0..12).map(Case::draw) {
+        let config = tcp::Config {
+            min_rto: Duration::from_ms(1),
+            ..tcp::Config::new(Duration::from_ms(1))
+        };
+        let config = mptcp::Config::new(config, 3);
+        let case = Case { spines: 3, ..case };
+        case.check(
+            "MPTCP",
+            case.copies(),
+            &[Queue::new(case.queue)],
+            |number| case.clocked(number, Mptcp::new(config, Algorithm::RENO)),
+        );
+    }
     tcp("BBR", bbr_2016::TCP, &bbr_2016::bbr(1));
     tcp("BBRv3", bbr_2016::TCP, &draft_ietf_ccwg_bbr_07::bbr3(1));
 }
@@ -432,7 +501,7 @@ fn uet(name: &str, has_window: bool, change: impl Fn(uet::Config, &Case) -> uet:
             };
             let queues = [Queue::new(20_000), data, data, data];
             let queues = &queues[..1 + usize::from(case.classes).max(1)];
-            case.check(name, (), queues, |number| {
+            case.check(name, case.copies(), queues, |number| {
                 let random = Random::new(case.seed, number, 2);
                 let spray = Spray::new(htsim::SPRAYING, htsim::EVS, random);
                 case.clocked(number, Uet::new(config, control.clone(), spray))
@@ -472,7 +541,7 @@ fn expresspass_ends_every_flow() {
         };
         let [credits, _] = ns2_xpass::queues(case.link.speed);
         let queues = [credits, Queue::new(case.queue)];
-        case.check("ExpressPass", (), &queues, |number| {
+        case.check("ExpressPass", case.copies(), &queues, |number| {
             let random = Random::new(case.seed, number, 2);
             case.clocked(number, ExpressPass::new(config, random))
         });
@@ -489,7 +558,7 @@ fn phost_and_dcpim_end_every_flow() {
         let mut queues = [Queue::new(case.queue); 7];
         queues[0].size = 1 << 30;
         let config = phost_2015::phost(case.link.speed);
-        case.check("pHost", (), &queues, |number| {
+        case.check("pHost", case.copies(), &queues, |number| {
             case.clocked(number, Phost::new(config))
         });
         let packet_time = case.link.speed.time(1_500);
@@ -504,7 +573,7 @@ fn phost_and_dcpim_end_every_flow() {
             token_expiry: case.base_rtt,
             ..dcpim_2022::DCPIM
         };
-        case.check("dcPIM", (), &queues, |number| {
+        case.check("dcPIM", case.copies(), &queues, |number| {
             let random = Random::new(case.seed, number, 2);
             // the rounds of all hosts have to be about the same
             let error = Duration::from_ps(case.base_rtt.as_ps() / 4);
@@ -532,7 +601,7 @@ fn homa_and_sird_end_every_flow() {
             resend_timeout,
             ..homa_2018::homa(7)
         };
-        case.check("Homa", (), &queues, |number| {
+        case.check("Homa", case.copies(), &queues, |number| {
             case.clocked(number, Homa::new(config.clone()))
         });
         let config = sird::Config {
@@ -546,8 +615,34 @@ fn homa_and_sird_end_every_flow() {
             resend_timeout,
             ..sird_2025::SIRD
         };
-        case.check("SIRD", (), &queues[..2], |number| {
+        case.check("SIRD", case.copies(), &queues[..2], |number| {
             case.clocked(number, Sird::new(config))
+        });
+    }
+}
+
+/// nothing is lost: what a queue has no room for loses its payload and is asked for again
+#[test]
+fn ndp_ends_every_flow() {
+    // cases with an odd seed cut cables
+    for case in (0..48).step_by(2).map(Case::draw) {
+        let mut case = Case { spines: 3, ..case };
+        case.link.loss = LossModel::None;
+        let trims = Trimming {
+            size: 64,
+            class: 0,
+            newest: true,
+            last_hop: true,
+        };
+        let data = Queue {
+            trimming: Some(trims),
+            ..Queue::new(case.queue)
+        };
+        let config = ndp_2017::ndp(case.link.speed);
+        let queues = [Queue::new(1 << 30), data];
+        case.check("NDP", case.copies(), &queues, |number| {
+            let random = Random::new(case.seed, number, 2);
+            case.clocked(number, Ndp::new(config, random))
         });
     }
 }

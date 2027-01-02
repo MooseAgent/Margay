@@ -64,6 +64,7 @@ impl<H: TelemetryHeader> Program<H> for Telemetry {
     const EVENTS: Events = Events::NONE.egress();
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn registers(&self, switch: SwitchId, port: u32) -> u64 {
         Telemetry::port(switch, port)

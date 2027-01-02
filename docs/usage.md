@@ -56,6 +56,8 @@ let deep = Queue { marking: Some(dctcp_2010::MARKING_10G), ..Queue::new(4 << 20)
 
 Name the presets in a paper, and every field you changed.
 
+A value that has no meaning is refused before the run. Where a model is made, a panic names the field: `gain is 1.5, and has to be in 0.0..=1.0`. What depends on the network is an error of `Network::build`, such as a traffic class that a port has no queue for. A time that something waits is from 1 ps to 1 day. For never there is `None`, or `Duration::MAX` where a time is only compared with another.
+
 ### Typical hardware
 
 The table shows what was in production or newly standardized at the end of 2026, as read in the last week of December 2026.

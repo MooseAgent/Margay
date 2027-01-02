@@ -127,6 +127,8 @@ impl<T: Transport> Transport for PerPort<T> {
 }
 
 impl<T: Transport, N: Nic<PerPort<T>>> Nic<T> for OnePort<'_, N> {
+    const HAS_DUPLICATES: bool = N::HAS_DUPLICATES;
+
     fn now(&self) -> Time {
         self.nic.now()
     }

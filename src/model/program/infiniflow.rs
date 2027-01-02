@@ -255,6 +255,7 @@ impl<H> Program<H> for InfiniFlow {
 
     const EVENTS: Events = Events::NONE.ingress().port_idle();
     const SELECTS_NEXT_HOPS: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor<bool>, asic: &mut X) {
         let Config {

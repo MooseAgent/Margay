@@ -44,6 +44,7 @@ impl<H> Program<H> for Drill {
 
     const EVENTS: Events = Events::NONE.ingress();
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let count = asic.next_hops(packet.dst()).len();

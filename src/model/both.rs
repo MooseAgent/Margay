@@ -256,6 +256,8 @@ impl<T: Transport, W: Transport, N: Nic<W>> SharedNic<'_, T, W, N> {
 }
 
 impl<T: Transport, W: Transport, N: Nic<W>> Nic<T> for SharedNic<'_, T, W, N> {
+    const HAS_DUPLICATES: bool = N::HAS_DUPLICATES;
+
     fn now(&self) -> Time {
         self.nic.now()
     }

@@ -182,6 +182,8 @@ impl<T: Transport> Transport for Clocked<T> {
 }
 
 impl<T: Transport, N: Nic<Clocked<T>>> Nic<T> for ByClock<'_, N> {
+    const HAS_DUPLICATES: bool = N::HAS_DUPLICATES;
+
     fn now(&self) -> Time {
         self.clock.read(self.node.now())
     }
@@ -339,6 +341,7 @@ impl<H, P: Program<H>> Program<H> for Clocked<P> {
     const EVENTS: Events = P::EVENTS;
     const SELECTS_NEXT_HOPS: bool = P::SELECTS_NEXT_HOPS;
     const READS_ENTROPY: bool = P::READS_ENTROPY;
+    const DUPLICATES_PACKETS: bool = P::DUPLICATES_PACKETS;
 
     #[inline(always)]
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, packet: Descriptor<P::Shim>, asic: &mut X) {

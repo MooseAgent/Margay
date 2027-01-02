@@ -65,6 +65,7 @@ impl Program<Header> for Bolt {
     const EVENTS: Events = Events::NONE.ingress();
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<Header, Self>>(&mut self, _: u32, mut packet: Descriptor, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {

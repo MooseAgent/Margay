@@ -129,6 +129,9 @@ pub trait Program<H>: Clone + Send {
     /// `false`: entropy values are nothing to it. `Multipath::SourceRouting`, which uses them
     /// up, goes with no other program
     const READS_ENTROPY: bool = true;
+    /// `false`: no host gets a packet twice, because it copies none or takes the copies out again.
+    /// a transport then has less to remember
+    const DUPLICATES_PACKETS: bool = true;
 
     /// a packet to forward, from port `from`
     #[inline(always)]
@@ -383,6 +386,7 @@ impl<H> Program<H> for () {
     const EVENTS: Events = Events::NONE;
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 }
 
 /// a switch that only forwards, where hosts send messages `M` to each other
@@ -406,4 +410,5 @@ impl<H, M: Clone + Hash + Send> Program<H> for Forwarding<M> {
     const EVENTS: Events = Events::NONE;
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 }

@@ -89,6 +89,7 @@ impl<H> Program<H> for Csig {
     const EVENTS: Events = Events::NONE.egress();
     const SELECTS_NEXT_HOPS: bool = false;
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn registers(&self, switch: SwitchId, port: u32) -> Meter {
         check_wait("Csig::interval", self.interval);

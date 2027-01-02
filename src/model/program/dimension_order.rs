@@ -68,6 +68,7 @@ impl<H> Program<H> for DimensionOrder {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn check(&self, directory: &Directory) -> Result<(), String> {
         let switches: u32 = self.shape.iter().product();

@@ -113,8 +113,6 @@ pub struct Data {
     pub payload: u32,
     /// `sird.csn`: the sender has more credit than it can use
     pub congested: bool,
-    /// asked for by a RESEND
-    pub is_retransmission: bool,
 }
 
 /// written by a receiver when every byte of a message has arrived
@@ -159,8 +157,8 @@ pub struct Sird {
     receiving: BTreeMap<(HostId, u32), Receiving>,
     /// those that need credit: bytes that have not arrived, sender, `Flow::id`
     waiting: BTreeSet<(u64, HostId, u32)>,
-    /// messages complete after a RESEND: what comes of them later is a copy
-    repeated: BTreeSet<(HostId, u32)>,
+    /// complete messages of which more can come: packets that a RESEND asked for, or copies
+    complete: BTreeSet<(HostId, u32)>,
     /// credit that is out
     out: u64,
     /// the next credit not before
@@ -315,7 +313,7 @@ impl Sird {
             senders: BTreeMap::new(),
             receiving: BTreeMap::new(),
             waiting: BTreeSet::new(),
-            repeated: BTreeSet::new(),
+            complete: BTreeSet::new(),
             out: 0,
             next: Time::ZERO,
             timed: false,
@@ -412,7 +410,6 @@ impl Sird {
             offset: sending.next,
             payload: payload as u32,
             congested,
-            is_retransmission: false,
         };
         sending.next += payload;
         let receiver = self.receivers.get_mut(&host).expect("ready");
@@ -492,7 +489,7 @@ impl Sird {
             known.heard = nic.now();
             return true;
         }
-        if self.repeated.contains(&key) {
+        if self.complete.contains(&key) {
             return false;
         }
         let config = &self.config;
@@ -540,9 +537,7 @@ impl Sird {
             src, flow, size, ..
         } = data.message;
         let key = (src, flow);
-        if data.is_retransmission && !self.receiving.contains_key(&key)
-            || !self.hear(from, data.message, nic)
-        {
+        if !self.hear(from, data.message, nic) {
             return;
         }
         let message = self.receiving.get_mut(&key).expect("heard of");
@@ -561,8 +556,8 @@ impl Sird {
             self.out -= back;
         }
         if new > 0 && left == 0 {
-            if message.asked {
-                self.repeated.insert(key);
+            if N::HAS_DUPLICATES || message.asked {
+                self.complete.insert(key);
             }
             let fct = nic.now().since(message.message.start);
             // one that got here on the credit of another waits, for the other needs the credit
@@ -691,7 +686,6 @@ impl Transport for Sird {
                 offset,
                 payload: (end - offset).min(self.config.mss.into()) as u32,
                 congested: false,
-                is_retransmission: true,
             };
             let to = message.from;
             self.control(to, Header::Resend(data), nic);

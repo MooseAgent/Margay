@@ -86,6 +86,8 @@ pub struct Ndp {
     senders: BTreeMap<u32, Sender>,
     /// flows that have not arrived in full, by sender and `Flow::id`
     receivers: BTreeMap<(Address, u32), Receiver>,
+    /// flows that have, of which copies can come
+    complete: BTreeSet<(Address, u32)>,
     pacer: Pacer,
 }
 
@@ -180,6 +182,7 @@ impl Ndp {
             random,
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
+            complete: BTreeSet::new(),
             pacer,
         }
     }
@@ -315,6 +318,9 @@ impl Transport for Ndp {
                 tag,
             } => {
                 let key = (packet.src, flow);
+                if N::HAS_DUPLICATES && self.complete.contains(&key) {
+                    return;
+                }
                 let random = &mut self.random;
                 let receiver = self.receivers.entry(key).or_insert_with(|| Receiver {
                     cum_ack: 0,
@@ -363,9 +369,12 @@ impl Transport for Ndp {
                     nic,
                 );
                 if complete {
-                    // nothing more comes: a packet is sent again only once its last
+                    // nothing more comes but copies: a packet is sent again only once its last
                     // transmission has come trimmed, so each comes whole once
                     self.receivers.remove(&key);
+                    if N::HAS_DUPLICATES {
+                        self.complete.insert(key);
+                    }
                     self.pacer.waiting.remove(&key);
                     if let Some(src) = nic.directory().host(packet.src) {
                         nic.received(ReceivedFlow::new(src, flow, tag));

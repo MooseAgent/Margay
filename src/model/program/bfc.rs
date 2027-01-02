@@ -126,6 +126,7 @@ impl<H> Program<H> for Bfc {
 
     const EVENTS: Events = Events::NONE.ingress().dequeued();
     const SELECTS_NEXT_HOPS: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, from: u32, mut packet: Descriptor, asic: &mut X) {
         let Some(port) = asic.route(&mut packet) else {

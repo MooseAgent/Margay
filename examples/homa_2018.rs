@@ -177,6 +177,7 @@ impl<H> Program<H> for Watch {
     type Registers = Time;
 
     const EVENTS: Events = Events::NONE.ingress().egress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let ports = asic.next_hops(packet.dst()).len() as u64;

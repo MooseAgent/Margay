@@ -74,6 +74,7 @@ impl<H> Program<H> for ScheduledRouting {
 
     const EVENTS: Events = Events::NONE.ingress();
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn check(&self, _: &Directory) -> Result<(), String> {
         match self.0.slices() {

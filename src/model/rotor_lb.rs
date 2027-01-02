@@ -755,6 +755,7 @@ impl<H> Program<H> for Direct {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Descriptor, asic: &mut X) {
         let (here, dst) = (asic.switch(), packet.dst());

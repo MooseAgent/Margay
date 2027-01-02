@@ -839,8 +839,6 @@ fn the_first_cut_takes_the_share_a_sender_starts_from() {
         after * 5 > before * 3 && after * 5 < before * 4,
         "{before} {after}"
     );
-    // more than all is all
-    assert_eq!(first(5_000), (before, after));
 }
 
 /// what a reduction takes off a cwnd in whole segments is rounded down, so that cwnd is the next

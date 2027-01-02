@@ -389,7 +389,7 @@ fn a_flow_has_a_byte_at_least() {
 
 /// without one it would leave in no time
 #[test]
-#[should_panic(expected = "a packet without payload has 1 to 65,535 bytes, and not 0")]
+#[should_panic(expected = "header_size is 0, and a packet has 1 to 65,535 bytes")]
 fn an_ack_has_a_byte_at_least() {
     let config = tcp::Config {
         header_size: 0,

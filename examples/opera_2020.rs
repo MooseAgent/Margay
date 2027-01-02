@@ -95,6 +95,7 @@ impl<H> Program<H> for Routing {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(
         &mut self,

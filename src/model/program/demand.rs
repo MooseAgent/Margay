@@ -265,6 +265,7 @@ impl<H> Program<H> for DemandAware {
 
     const EVENTS: Events = Events::NONE.ingress().port_idle().link_changed();
     const READS_ENTROPY: bool = false;
+    const DUPLICATES_PACKETS: bool = false;
 
     fn check(&self, directory: &Directory) -> Result<(), String> {
         let (controller, ocs) = self.config.controller;

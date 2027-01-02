@@ -407,6 +407,7 @@ impl<H> Program<H> for ConWeave {
     type Registers = ();
 
     const EVENTS: Events = Events::NONE.ingress();
+    const DUPLICATES_PACKETS: bool = false;
 
     fn ingress<X: Asic<H, Self>>(&mut self, _: u32, packet: Tagged, asic: &mut X) {
         let here = asic.switch();

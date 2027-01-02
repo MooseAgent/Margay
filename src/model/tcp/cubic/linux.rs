@@ -147,6 +147,11 @@ impl LinuxCubic {
 }
 
 impl CongestionControl for LinuxCubic {
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        false
+    }
+
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         let mss = ack.mss;
         let mut acked = ack.acked;

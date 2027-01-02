@@ -44,6 +44,11 @@ impl Reno {
 }
 
 impl CongestionControl for Reno {
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        false
+    }
+
     /// slow start below ssthresh. `PerAck` is RFC 5681 to the letter. `PerWindow` is
     /// Linux's tcp_slow_start and tcp_cong_avoid_ai in bytes: slow start ends at
     /// ssthresh, and the rest of the ACK counts toward congestion avoidance

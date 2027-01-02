@@ -632,6 +632,7 @@ impl Receiver {
     }
 
     /// it has all bytes from `seq` to `end`
+    #[inline]
     fn has(&self, seq: u64, end: u64) -> bool {
         let block = || self.ooo.range(..=seq).next_back();
         end <= self.rcv_nxt || block().is_some_and(|(_, until)| end <= *until)
@@ -639,6 +640,7 @@ impl Receiver {
 
     /// takes the bytes from `seq` to `end` in. returns the block they are part of, if there
     /// is a gap before it
+    #[inline]
     fn take(&mut self, seq: u64, end: u64) -> Option<(u64, u64)> {
         if seq <= self.rcv_nxt {
             self.rcv_nxt = self.rcv_nxt.max(end);

@@ -85,6 +85,11 @@ impl Cubic {
 }
 
 impl CongestionControl for Cubic {
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        false
+    }
+
     fn on_ack(&mut self, window: &mut Window, ack: &Ack) {
         let (mut acked, mss) = (ack.acked, ack.mss);
         // slow start as in RFC 5681, a segment an ACK at most. what an ACK has beyond

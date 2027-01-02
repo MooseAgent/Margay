@@ -143,7 +143,6 @@ fn a_control_frame_overtakes_and_a_paused_class_waits() {
     assert_eq!(port.counters().pauses, 1);
 }
 
-/// the queue of a paused class has room for one packet, and what is cut goes to another class
 /// a class that several hold goes on once the last lets it go
 #[test]
 fn a_class_goes_on_once_nobody_holds_it() {
@@ -164,6 +163,7 @@ fn a_class_goes_on_once_nobody_holds_it() {
     assert_eq!(port.counters().pauses, 1);
 }
 
+/// the queue of a paused class has room for one packet, and what is cut goes to another class
 #[test]
 fn a_trimmed_packet_does_not_wait_for_the_class_it_came_in() {
     let trimming = Some(Trimming {

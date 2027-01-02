@@ -993,7 +993,13 @@ impl<C: CongestionControl, P: PathSelection> Sender<C, P> {
             (_, len) => (start..start + len, None),
         };
         let prior_in_flight = rack.board.in_flight();
-        let sample = rack.board.acknowledge(host.nic.now(), ack, sack, ts_echo);
+        let now = host.nic.now();
+        let newest = rack.board.acknowledge(now, ack, sack, ts_echo);
+        let mut paths = std::iter::once(&self.path).chain(&self.others);
+        let sample = match paths.any(|path| path.congestion.takes_deliveries()) {
+            true => newest.and_then(|sent| rack.board.sample(sent, now)),
+            false => None,
+        };
         let news = rack.board.news_of_all();
         // a probe that repeated a segment repaired a loss if the ACK is for it, and not for
         // the time before

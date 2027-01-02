@@ -28,5 +28,6 @@ jobs:
         with:
           fetch-depth: 0
       - run: (sudo apt-get update -q && sudo apt-get install -y -q valgrind) >/dev/null
-      - run: lscpu | sed -n 's/^ *Model name: */@cpu /p'
+      - run: |
+          lscpu | sed -n 's/^ *Model name: */@cpu /p'
       - run: benches/compare.py ${{ matrix.pair }} layouts=6 | sed 's/^/@/'

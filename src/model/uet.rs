@@ -174,7 +174,7 @@ pub struct Ack<T = ()> {
     pub rcvd_bytes: u32,
     /// a bit per port of `src`: its link is down
     pub down: u16,
-    /// what the packet that caused it had collected
+    /// what the packet that caused it had collected, and nothing if that was a probe
     pub telemetry: T,
 }
 
@@ -1433,7 +1433,8 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             rtt,
             path,
             signal: nic.signal(),
-            ..Feedback::new(now, newly_rcvd_bytes, &ack.telemetry)
+            telemetry: (!is_probe).then_some(&ack.telemetry),
+            ..Feedback::new(now, newly_rcvd_bytes)
         });
         // a packet sent again says nothing of the others: in a class of its own it overtakes
         if let Some(at) = sent_at.filter(|_| !ack.trigger.is_retransmission) {
@@ -1482,7 +1483,8 @@ impl<C: CongestionControl, P: PathSelection> Uet<C, P> {
             rtt,
             path,
             signal: nic.signal(),
-            ..Feedback::new(now, sent.bytes.into(), &nack.telemetry)
+            telemetry: Some(&nack.telemetry),
+            ..Feedback::new(now, sent.bytes.into())
         };
         sender.ccc.on_nack(feedback, nack.last_hop);
         sender.repeat(psn).trimmed += 1;

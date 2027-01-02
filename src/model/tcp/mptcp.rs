@@ -546,8 +546,8 @@ impl<C: CongestionControl> Transport for Mptcp<C> {
     const USES_FLOW_CLASS: bool = true;
     const HANDLES_INIT: bool = false;
 
-    fn max_ports(&self) -> u32 {
-        u32::MAX
+    fn max_ports(&self) -> Option<u32> {
+        Some(u32::MAX)
     }
 
     fn start<N: Nic<Mptcp<C>>>(&mut self, flow: Flow, nic: &mut N) {

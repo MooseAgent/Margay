@@ -85,8 +85,8 @@ impl<T: Transport> Transport for PerPort<T> {
     const USES_FLOW_PORT: bool = true;
     const HANDLES_INIT: bool = T::HANDLES_INIT;
 
-    fn max_ports(&self) -> u32 {
-        self.transports.len() as u32
+    fn max_ports(&self) -> Option<u32> {
+        Some(self.transports.len() as u32)
     }
 
     fn share(&mut self, other: &Self) {

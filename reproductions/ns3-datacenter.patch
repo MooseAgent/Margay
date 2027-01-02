@@ -2,7 +2,7 @@ SPDX-License-Identifier: GPL-2.0-only
 
 Options for ns3-datacenter at commit 4dd55d8. The copyright of the files it changes is in those files.
 
-rdma-queue-pair.cc: PowerTCP compares the telemetry of a flow's first ACK with memory that nothing has written. It is set to zero here, unless KEEP_HOPS is in the environment.
+rdma-queue-pair.cc: PowerTCP compares the telemetry of a flow's first ACK with memory that nothing has written, and theta-PowerTCP its RTT. It is set to zero here, unless KEEP_HOPS is in the environment.
 powertcp-evaluation-burst.cc: with ACKS_FIRST in the environment, switches put ACKs ahead of data. ACK_HIGH_PRIO of the configuration does so at hosts alone.
 abm-evaluation.cc: --flowFile takes the flows from a file. --deviceQueue is what a port holds below the shared buffer, where the buffer management does not count it. --fifoHosts gives a host a FIFO queue in place of FQ-CoDel.
 reverie-evaluation-sigcomm2023.cc: --flowFile takes the flows from a file, and --flowFcts writes when each has completed. The end of the arrivals is no longer cut to whole seconds. --unscheduled is for how many packets of a TCP flow the threshold of a queue is raised, 100 in their program.
@@ -256,12 +256,15 @@ switch-node.cc: with PATH_BY_PORT in the environment, the source port of a flow 
  #include <ns3/hash.h>
  #include <ns3/uinteger.h>
  #include <ns3/seq-ts-header.h>
-@@ -48,6 +49,8 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
+@@ -48,6 +49,11 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
  	hp.m_incStage = 0;
  	hp.m_lastGap = 0;
  	hp.u = 1;
 +	// the first ACK of a flow is compared with these. KEEP_HOPS leaves them as they were found
-+	if (!std::getenv("KEEP_HOPS")) for (uint32_t i = 0; i < IntHeader::maxHop; i++) hp.hop[i].Set(0, 0, 0, 0);
++	if (!std::getenv("KEEP_HOPS")) {
++		for (uint32_t i = 0; i < IntHeader::maxHop; i++) hp.hop[i].Set(0, 0, 0, 0);
++		prevRtt = prevCompletion = 0;
++	}
  	for (uint32_t i = 0; i < IntHeader::maxHop; i++) {
  		hp.hopState[i].u = 1;
  		hp.hopState[i].incStage = 0;

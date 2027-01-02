@@ -1772,8 +1772,8 @@ impl<C: CongestionControl, P: PathSelection> Transport for Uet<C, P> {
     const USES_FLOW_CLASS: bool = true;
     const HANDLES_INIT: bool = P::HANDLES_INIT;
 
-    fn max_ports(&self) -> u32 {
-        u16::BITS
+    fn max_ports(&self) -> Option<u32> {
+        Some(u16::BITS)
     }
 
     fn share(&mut self, other: &Uet<C, P>) {

@@ -173,8 +173,9 @@ impl<A: Transport, B: Transport> Transport for Both<A, B> {
     const USES_FLOW_PORT: bool = A::USES_FLOW_PORT || B::USES_FLOW_PORT;
     const HANDLES_INIT: bool = A::HANDLES_INIT || B::HANDLES_INIT;
 
-    fn max_ports(&self) -> u32 {
-        (self.first.transport.max_ports()).min(self.second.transport.max_ports())
+    fn max_ports(&self) -> Option<u32> {
+        let first = self.first.transport.max_ports()?;
+        Some(first.min(self.second.transport.max_ports()?))
     }
 
     fn share(&mut self, other: &Self) {

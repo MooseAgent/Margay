@@ -609,7 +609,7 @@ impl<H: Clone + Send> Program<H> for Copies {
 }
 
 /// 2 packets, of which one comes twice. the flow is complete once the other has come too, and never
-/// without it
+/// without it. the flow after it is one packet, comes twice and is complete once
 #[test]
 fn a_copy_of_a_packet_completes_no_flow() {
     for drops in [true, false] {
@@ -626,22 +626,28 @@ fn a_copy_of_a_packet_completes_no_flow() {
             let host = network.host(switch, LINK, (&QUEUES, &QUEUES), transport, ());
             host.unwrap()
         });
-        let flow = Flow::new(hosts[1], 0, 2 * 936);
-        network.start(Time::ZERO, hosts[0], flow).unwrap();
+        for (id, packets) in [(0, 2), (1, 1)] {
+            let flow = Flow::new(hosts[1], id, packets * 936);
+            network.start(Time::ZERO, hosts[0], flow).unwrap();
+        }
         let (inputs, nodes) = network.build().unwrap();
         let mut run = Both::with_checksum(inputs);
         let mut trace = Vec::new();
         run.run(Time::MAX, &mut trace).unwrap();
         let slot = Duration::from_ps(10 * 1_020);
-        // the second packet is at the switch a slot after the first, and 2 others go ahead of that
+        // the second packet is at the switch a slot after the first, and goes ahead of it twice
         let end = Time::ZERO + slot + hop(1_000) + slot * 2 + (hop(1_000) - LATENCY);
         let ends = trace.iter().filter_map(|(time, _, record)| match record {
             Record::Transport(done) => Some((*time, done.size)),
             _ => None,
         });
-        let want = if drops { vec![] } else { vec![(end, 2 * 936)] };
+        let want = match drops {
+            true => vec![(end, 936)],
+            false => vec![(end, 2 * 936), (end + slot, 936)],
+        };
         assert_eq!(ends.collect::<Vec<_>>(), want);
         let receiver = run.node(nodes.hosts[1]).host().unwrap().transport();
+        assert_eq!(receiver.completed(), want.len() as u64);
         let left = receiver.received(hosts[0], 0);
         assert_eq!(
             left.map(|left| (left.packets, left.bytes)),

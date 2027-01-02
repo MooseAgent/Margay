@@ -13,7 +13,7 @@ use super::host::{Flow, Nic, Transport, port_of, ports_to, resolve};
 use super::packet::{Address, Ecn, Packet, Trim};
 use super::psn::PsnSet;
 use crate::kernel::{Duration, Time};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -36,7 +36,8 @@ pub struct OpenLoop {
     /// bit `p`: port `p` has packets of ours and calls `port_idle` once they have left.
     /// while a flow waits, the port of its next packet is one of these
     busy: u64,
-    /// by sender and `Flow::id`, the place in `arrived` of a flow that is not complete
+    /// by sender and `Flow::id`, the place of a flow in `arrived`. one that is complete keeps it if
+    /// copies can come
     places: BTreeMap<(HostId, u32), u32>,
     /// what has arrived of each
     arrived: Vec<Arrived>,
@@ -44,8 +45,6 @@ pub struct OpenLoop {
     free: Vec<u32>,
     /// flow and place of the packet before: the next is often of the same
     latest: (u64, u32),
-    /// flows of which copies can come
-    complete: BTreeSet<(HostId, u32)>,
     completed: u64,
 }
 
@@ -137,7 +136,6 @@ impl OpenLoop {
             arrived: Vec::new(),
             free: Vec::new(),
             latest: (NO_FLOW, 0),
-            complete: BTreeSet::new(),
             completed: 0,
         }
     }
@@ -146,7 +144,8 @@ impl OpenLoop {
     pub fn received(&self, src: HostId, flow: u32) -> Option<Received> {
         let place = self.places.get(&(src, flow))?;
         let arrived = &self.arrived[*place as usize];
-        Some(Received {
+        let is_complete = arrived.all > 0 && arrived.packets.next() == arrived.all;
+        (!is_complete).then(|| Received {
             packets: arrived.packets.len(),
             ..arrived.received
         })
@@ -159,9 +158,14 @@ impl OpenLoop {
 
     #[inline(always)]
     fn place(&mut self, flow: (HostId, u32)) -> usize {
-        if self.latest.0 == key(flow) {
-            return self.latest.1 as usize;
+        if self.latest.0 != key(flow) {
+            self.find(flow);
         }
+        self.latest.1 as usize
+    }
+
+    #[inline(never)]
+    fn find(&mut self, flow: (HostId, u32)) {
         let place = *self.places.entry(flow).or_insert_with(|| {
             self.free.pop().unwrap_or_else(|| {
                 self.arrived.push(Arrived::default());
@@ -169,7 +173,6 @@ impl OpenLoop {
             })
         });
         self.latest = (key(flow), place);
-        place as usize
     }
 
     fn forget(&mut self, flow: (HostId, u32)) {
@@ -324,17 +327,10 @@ impl Transport for OpenLoop {
             start,
             tag,
         } = packet.header;
-        if N::HAS_DUPLICATES && self.complete.contains(&(src, flow)) {
-            return;
-        }
         let is_whole = !packet.trim.is_trimmed();
         let mut size = u64::from(payload);
-        // a flow of one packet is not worth a place
-        if is_whole && is_last && number == 0 {
-            if !self.places.is_empty() {
-                self.forget((src, flow));
-            }
-        } else {
+        // without copies a flow of one packet needs no place
+        if N::HAS_DUPLICATES || !(is_whole && is_last && number == 0) {
             let place = self.place((src, flow));
             let Arrived {
                 received,
@@ -357,10 +353,9 @@ impl Transport for OpenLoop {
                 return;
             }
             size = received.bytes;
-            self.forget((src, flow));
-        }
-        if N::HAS_DUPLICATES {
-            self.complete.insert((src, flow));
+            if !N::HAS_DUPLICATES {
+                self.forget((src, flow));
+            }
         }
         self.completed += 1;
         let fct = nic.now().since(start);

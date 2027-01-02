@@ -1405,12 +1405,31 @@ fn buffers() {
         xoff: Xoff::Bytes(30_000),
         xon_offset: 2_000,
     };
+    // what an `Alpha` multiplies has a limit, for a queue and for a pause
+    let alpha = Alpha::new(u16::MAX, 1);
+    let shares = Buffer {
+        alpha: Some(alpha),
+        ..Buffer::new(400_000)
+    };
+    let pauses = Buffer {
+        pfc: Some(Pfc {
+            xoff: Xoff::Free(alpha),
+            ..pfc
+        }),
+        ..Buffer::new(400_000)
+    };
+    let sizes = |base: Buffer| {
+        each!(base => Buffer {
+            size, alpha: none(), pfc: none(), cbfc: none(), watermark: none(),
+        })
+    };
     let pfc = each!(pfc => Pfc {
         classes, xoff: [within(Xoff::Bytes), within(Xoff::Free)].concat(), xon_offset,
     });
     let buffers = each!(Buffer::new(400_000) => Buffer {
         size, alpha, pfc: inside(pfc, Some), cbfc: none(), watermark,
     });
+    let buffers = [buffers, sizes(shares), sizes(pauses)].concat();
     check("Buffer", buffers, |buffer| {
         ports(LINK, &[DEEP; 32], Some(buffer))
     });

@@ -13,13 +13,13 @@ use super::port::Port;
 use crate::kernel::{Group, Time};
 use std::collections::VecDeque;
 
-/// bytes of a buffer: 1 TiB, as good as no limit. times an `Alpha` they fit in 64 bits
+/// bytes: 1 TiB, as good as no limit. times an `Alpha` they fit in 64 bits
 pub(super) const MOST: u64 = 1 << 40;
 
 /// the buffer every switch has
 #[derive(Clone, Copy, Debug)]
 pub struct Buffer {
-    /// up to 2^40
+    /// with an `Alpha` up to 2^40
     pub size: u64,
     /// dynamic thresholds (Choudhury and Hahne, 1998): a queue may hold this many times
     /// the bytes that are free. without it a queue is held to its own size alone
@@ -47,7 +47,10 @@ impl Buffer {
 
     #[track_caller]
     pub(super) fn check(&self) {
-        check_range("size", self.size, ..=MOST);
+        let is_shared = |pfc: Pfc| matches!(pfc.xoff, Xoff::Free(_));
+        if self.alpha.is_some() || self.pfc.is_some_and(is_shared) {
+            check_range("size", self.size, ..=MOST);
+        }
         if let Some(pfc) = self.pfc {
             check_range("pfc.xon_offset", pfc.xon_offset, ..=MOST);
         }

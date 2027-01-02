@@ -1,0 +1,35 @@
+# experiments, on this branch alone: instructions and times of versions, on both architectures
+name: try
+
+on:
+  push:
+    branches: [try]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: ${{ matrix.form }} ${{ matrix.machine }} ${{ matrix.copy }}
+    runs-on: ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-26.04, ubuntu-26.04-arm]
+        form: [net16 db40e8e4a2e124e3a9f94eae294625bc78afb800, net32 88ecc853543b629e8a0339a3212008060959b6ea, by2 efbbe7d65a076d55f363a000b87f93f7218a201c, by4 27c0d8180583d0ccf6a7b066bf90c6a689bbf3e6]
+        copy: [1, 2]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: (sudo apt-get update -q && sudo apt-get install -y -q valgrind) >/dev/null
+      - run: |
+          lscpu | sed -n 's/^ *Model name: */@cpu /p'
+      - run: |
+          set -- ${{ matrix.form }}
+          benches/compare.py 2a20a933b3872de634d7e88be9f6f92177990842 $2 layouts=6 forwarding credits dctcp | sed "s/^/@$1 /"

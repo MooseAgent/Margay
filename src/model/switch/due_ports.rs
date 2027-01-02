@@ -1,7 +1,7 @@
 //! which ports of a switch may send, and when
 
 use super::NO_PORT;
-use crate::kernel::Time;
+use crate::kernel::{Duration, Time};
 use crate::model::port_set::PortSet;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -12,9 +12,10 @@ pub(super) struct DuePorts {
     waiting: PortSet,
     /// of a visit that runs one port after the other: those that are still to be run
     pub left: PortSet,
-    /// of a visit in order of time: the ports that are due in it, the first on top. time, and
-    /// port in the last 32 bits
-    due: BinaryHeap<Reverse<u128>>,
+    /// of a visit in order of time: when ports are due in it, the first on top. in ps after `since`,
+    /// and the port in the last 32 bits
+    due: BinaryHeap<Reverse<u64>>,
+    since: Time,
     until: Time,
 }
 
@@ -24,6 +25,7 @@ impl DuePorts {
             waiting: PortSet::new(ports),
             left: PortSet::new(ports),
             due: BinaryHeap::new(),
+            since: Time::ZERO,
             until: Time::ZERO,
         }
     }
@@ -59,18 +61,19 @@ impl DuePorts {
     }
 
     /// a visit in order of time begins, or goes on in it. `due`: when a port is, as far as it knows
-    pub fn begin(&mut self, until: Time, due: impl Fn(u32) -> Time) {
-        self.until = until;
+    pub fn begin(&mut self, (since, until): (Time, Time), due: impl Fn(u32) -> Time) {
+        (self.since, self.until) = (since, until);
         self.due.clear();
         let ports = self.waiting.iter().map(|port| (due(port), port));
         let ports = ports.filter(|(time, _)| *time <= until);
         self.due
-            .extend(ports.map(|(time, port)| DuePorts::key(time, port)));
+            .extend(ports.map(|(time, port)| DuePorts::key(time.since(since), port)));
     }
 
+    /// no visit takes 2^32 ps
     #[inline(always)]
-    fn key(time: Time, port: u32) -> Reverse<u128> {
-        Reverse(u128::from(time.as_ps()) << u32::BITS | u128::from(port))
+    fn key(after: Duration, port: u32) -> Reverse<u64> {
+        Reverse(after.as_ps() << u32::BITS | u64::from(port))
     }
 
     /// `port` is due at `time`, in a visit in order of time
@@ -78,14 +81,14 @@ impl DuePorts {
     pub fn push(&mut self, time: Time, port: u32) {
         self.expect(port);
         if time <= self.until {
-            self.due.push(DuePorts::key(time, port));
+            self.due.push(DuePorts::key(time.since(self.since), port));
         }
     }
 
     /// when the first is due in this visit
     #[inline(always)]
     pub fn next(&self) -> Time {
-        let time = |Reverse(key): &Reverse<u128>| Time::from_ps((key >> u32::BITS) as u64);
+        let time = |first: &Reverse<u64>| self.since + Duration::from_ps(first.0 >> u32::BITS);
         self.due.peek().map_or(Time::MAX, time)
     }
 

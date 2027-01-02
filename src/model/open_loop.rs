@@ -82,8 +82,8 @@ pub struct Header {
 
 #[derive(Clone, Default)]
 struct Arrived {
-    /// `Received::packets` is that of `packets`
     received: Received,
+    /// those that came whole, if copies can come. else it is enough to count them
     packets: PsnSet,
     /// how many the flow has. 0: the last has not come
     all: u64,
@@ -144,11 +144,8 @@ impl OpenLoop {
     pub fn received(&self, src: HostId, flow: u32) -> Option<Received> {
         let place = self.places.get(&(src, flow))?;
         let arrived = &self.arrived[*place as usize];
-        let is_complete = arrived.all > 0 && arrived.packets.next() == arrived.all;
-        (!is_complete).then(|| Received {
-            packets: arrived.packets.len(),
-            ..arrived.received
-        })
+        let is_complete = arrived.all > 0 && arrived.received.packets == arrived.all;
+        (!is_complete).then_some(arrived.received)
     }
 
     /// flows to this host that are complete
@@ -342,14 +339,15 @@ impl Transport for OpenLoop {
                 received.trimmed += 1;
                 return;
             }
-            if !packets.insert(number) {
+            if N::HAS_DUPLICATES && !packets.insert(number) {
                 return;
             }
+            received.packets += 1;
             received.bytes += size;
             if is_last {
                 *all = u64::from(number) + 1;
             }
-            if *all == 0 || packets.next() < *all {
+            if received.packets != *all {
                 return;
             }
             size = received.bytes;

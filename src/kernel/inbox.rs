@@ -3,6 +3,7 @@
 use super::bounds::END;
 use super::checksum::Checksums;
 use super::node::InEdge;
+use super::sort::sort;
 use super::store::{Slot, Store};
 use super::ties::{Codes, rank};
 use super::time::Time;
@@ -322,7 +323,7 @@ impl<M: Copy> Group<'_, M> {
             all.append(&mut others[left.trailing_zeros() as usize].keys);
             left &= left - 1;
         }
-        all.sort_unstable();
+        sort(all);
         self.kinds = 1 << first;
     }
 }
@@ -488,7 +489,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         if self.items.len() <= PLACES {
             *places = PLACES as u64 - 1;
             keys.extend(items.map(|(place, item)| key(first + place, item)));
-            keys.sort_unstable();
+            sort(keys);
         } else {
             *places = u32::MAX.into();
             let after = |item: &Item<M>| (u64::from(item.time) << 32).wrapping_add(first);
@@ -677,7 +678,7 @@ impl<'a, M: Copy, I> Inbox<'a, M, I> {
         while left != 0 {
             let KeyList { keys, size: add } = &mut by_kind[left.trailing_zeros() as usize];
             if keys.len() > 1 {
-                keys.sort_unstable();
+                sort(keys);
             }
             count += keys.len();
             size += std::mem::take(add);

@@ -39,11 +39,6 @@ harness = false
 required-features = ["mimalloc"]
 
 [[bench]]
-name = "ndp"
-harness = false
-required-features = ["mimalloc"]
-
-[[bench]]
 name = "long"
 harness = false
 required-features = ["mimalloc"]

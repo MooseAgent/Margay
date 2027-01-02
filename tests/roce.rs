@@ -268,6 +268,17 @@ fn irn_waits_less_with_few_packets_in_flight() {
     }
 }
 
+/// the last packet is lost. after 50 us many are in flight and no timeout counts, until few are
+#[test]
+fn irn_can_do_without_the_longer_timeout() {
+    let link = (ROOMY.0, None, [LossModel::None, every(1_000)]);
+    let config = Config { rto: None, ..IRN };
+    let flow = [(Duration::ZERO, 1_000_000)];
+    let ran = run((config, FixedRate(LINE)), &flow, link, Time::MAX);
+    let last_ack = PACKET.times(998) + RTT;
+    assert_eq!(ran.done(), [last_ack + Duration::from_us(50) + RTT]);
+}
+
 /// the first RTT carries 10 packets, and the ACK of each lets the next out
 #[test]
 fn irn_has_no_more_in_flight_than_its_cap() {

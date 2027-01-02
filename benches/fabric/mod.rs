@@ -62,15 +62,27 @@ pub fn timed(run: impl FnOnce()) -> f64 {
     start.elapsed().as_nanos() as f64
 }
 
-/// numbers on the command line. skips `--bench`, which cargo adds. exits with status 2
-/// on any other word
-pub fn sizes(usage: &str) -> Vec<u64> {
+/// as `count.sh` and `speeds.py` read it
+pub fn report(hops: u64, events: u64, took: f64) {
+    println!(
+        "{hops} packet-hops, {events} events, {:.1} ns per packet-hop",
+        took / hops as f64
+    );
+}
+
+/// numbers on the command line, or `defaults` where there are none. skips `--bench`, which cargo
+/// adds. exits with status 2 on any other word
+pub fn numbers(usage: &str, defaults: &[u64]) -> Vec<u64> {
     let words = std::env::args()
         .skip(1)
         .filter(|word| !word.starts_with("--"));
-    words
+    let numbers: Vec<_> = words
         .map(|word| word.parse().unwrap_or_else(|_| refuse(usage)))
-        .collect()
+        .collect();
+    match numbers[..] {
+        [] => defaults.to_vec(),
+        _ => numbers,
+    }
 }
 
 pub fn refuse(usage: &str) -> ! {

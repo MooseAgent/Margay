@@ -4,14 +4,16 @@ mod common;
 
 use common::Both;
 use margay::kernel::{Duration, Time};
+use margay::model::presets::{negotiator_2024, shoal_2019};
 use margay::model::program::infiniflow::{self, InfiniFlow};
 use margay::model::program::scheduled::ScheduledRouting;
 use margay::model::program::{Asic, Events, Hop, Program};
 use margay::model::{
-    Application, Clock, Clocked, Flow, Host, Link, Network, OpenLoop, Queue, Record, RotorSchedule,
-    Speed, SwitchId, open_loop,
+    Application, Clock, Clocked, Flow, Host, HostId, Link, Negotiator, Network, OpenLoop, Queue,
+    Random, Record, RotorSchedule, Shoal, Speed, SwitchId, Transport, negotiator, open_loop, shoal,
 };
 use std::convert::Infallible;
+use std::fmt::Debug;
 use std::sync::Arc;
 
 const NS: fn(u64) -> Duration = Duration::from_ns;
@@ -188,6 +190,64 @@ fn timers_and_times_go_by_the_clock() {
             assert!(late <= Duration::from_ps(2 * count), "{count} {late:?}");
         }
     }
+}
+
+/// how many of 100 flows arrive between 4 hosts, each with a link to every one of some switches.
+/// the clocks of all are 25% fast and never show a multiple of 5 ps, so timers for one come late
+fn by_fast_clocks<T>(links: &[Link], transport: impl Fn(u32) -> T) -> usize
+where
+    T: Transport<Record: Copy + PartialEq + Debug> + Clone,
+{
+    let clock = Clock::ahead(Duration::from_ps(1)).drift(250_000_000);
+    let mut network = Network::new(1);
+    network.cut_through(0);
+    let switches: Vec<_> = (links.iter().map(|_| network.switch(Duration::ZERO))).collect();
+    let queues = [Queue::new(1 << 30)];
+    let queues = (&queues[..], &queues[..]);
+    for number in 0..4 {
+        let transport = Clocked::new(clock, transport(number));
+        let host = (network.host(switches[0], links[0], queues, transport, ())).unwrap();
+        for (switch, link) in switches.iter().zip(links).skip(1) {
+            (network.attach(host, *switch, *link, queues)).unwrap();
+        }
+    }
+    for id in 0..100 {
+        let (from, to) = (id % 4, (id + 1 + id % 3) % 4);
+        let flow = Flow::new(HostId(to), id, 20_000);
+        let start = Time::ZERO + US(id.into());
+        network.start(start, HostId(from), flow).unwrap();
+    }
+    let mut trace = Vec::new();
+    let mut run = Both::with_checksum(network.build().unwrap().0);
+    run.run(Time::ZERO + US(10_000), &mut trace).unwrap();
+    let arrived = |record: &Record<T::Record>| matches!(record, Record::Transport(_));
+    (trace.iter().filter(|(.., record)| arrived(record))).count()
+}
+
+/// of links twice as fast, since the slots are as much shorter as the clocks are faster
+#[test]
+fn slots_go_by_a_fast_clock() {
+    let speed = Speed::gbps(200);
+    let config = shoal::Config {
+        nodes: 4,
+        ..shoal_2019::SHOAL
+    };
+    let link = Link {
+        speed,
+        ..shoal_2019::LINK
+    };
+    assert_eq!(by_fast_clocks(&[link], |_| Shoal::new(config)), 100);
+    let config = negotiator::Config {
+        tors: 4,
+        uplinks: 2,
+        ..negotiator_2024::PARALLEL
+    };
+    let link = Link {
+        speed,
+        ..negotiator_2024::LINK
+    };
+    let tor = |number| Negotiator::new(config, Random::new(1, number, 0));
+    assert_eq!(by_fast_clocks(&[link; 2], tor), 100);
 }
 
 /// 5 packets over 2 NICs and a switch whose program asks whether a port is idle. what the clocks of

@@ -714,15 +714,13 @@ impl<C: CongestionControl> Transport for Roce<C> {
         match timer {
             Timer::Pace(place) => self.serve(place as usize, nic),
             Timer::Rto(id) => {
-                // unless another goes off sooner now
-                let sending = self
-                    .sending
-                    .get_mut(&id)
-                    .filter(|sending| sending.wake == now);
-                let Some((sending, rto)) = sending.and_then(|sending| {
-                    let rto = sending.rto(&self.config)?;
-                    Some((sending, rto))
-                }) else {
+                let sending = self.sending.get_mut(&id);
+                // unless one that was set later has gone off
+                let Some(sending) = sending.filter(|sending| sending.wake <= now) else {
+                    return;
+                };
+                let Some(rto) = sending.rto(&self.config) else {
+                    sending.wake = Time::MAX;
                     return;
                 };
                 let place = sending.serving;

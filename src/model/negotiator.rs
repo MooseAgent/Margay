@@ -210,8 +210,8 @@ pub struct Negotiator {
     accept_rings: Vec<u32>,
     /// of `grants` and `matches`
     epoch: u64,
-    /// when it acts next
-    due: Option<Time>,
+    /// it acts next in the slot of this number in this epoch, at this time
+    due: Option<(u64, u32, Time)>,
     /// bytes in all backlogs
     waiting: u64,
     /// bytes that have come, of flows that are not complete
@@ -409,9 +409,9 @@ impl Negotiator {
 
     /// acts in the first slot after `now`, if not before
     fn act_after(&mut self, now: Time, nic: &mut impl Nic<Negotiator>) {
-        let (.., at) = self.slot(now + Duration::from_ps(1));
-        if self.due.is_none_or(|due| due > at) {
-            self.due = Some(at);
+        let next @ (.., at) = self.slot(now + Duration::from_ps(1));
+        if self.due.is_none_or(|(.., due)| due > at) {
+            self.due = Some(next);
             nic.timer(at - nic.now(), Timer::Slot);
         }
     }
@@ -585,12 +585,10 @@ impl Transport for Negotiator {
 
     fn timer<N: Nic<Negotiator>>(&mut self, _: Timer, nic: &mut N) {
         let now = nic.now();
-        if self.due != Some(now) {
-            // it has acted since, or will before
+        // it may have acted since, or will before
+        let Some((epoch, slot, _)) = self.due.take_if(|(.., at)| *at <= now) else {
             return;
-        }
-        self.due = None;
-        let (epoch, slot, _) = self.slot(now);
+        };
         if slot == 0 {
             self.negotiate(nic);
         } else if epoch != self.epoch {

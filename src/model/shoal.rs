@@ -517,7 +517,7 @@ impl Transport for Shoal {
     fn timer<N: Nic<Shoal>>(&mut self, _: Timer, nic: &mut N) {
         let (here, now) = (nic.host(), nic.now());
         // it may have acted since, or will before
-        let Some((_, epoch, to)) = self.next.take_if(|(at, ..)| *at == now) else {
+        let Some((_, epoch, to)) = self.next.take_if(|(at, ..)| *at <= now) else {
             return;
         };
         let peer = HostId((here.0 + to + 1) % self.config.nodes);

@@ -473,7 +473,7 @@ impl Transport for Phost {
 
     fn timer<N: Nic<Phost>>(&mut self, _: (), nic: &mut N) {
         // one that an RTS has made too late has expired
-        if self.due == Some(nic.now()) {
+        if self.due.is_some_and(|due| due <= nic.now()) {
             self.token(nic);
         }
     }

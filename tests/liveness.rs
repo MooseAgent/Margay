@@ -550,7 +550,7 @@ fn expresspass_ends_every_flow() {
 /// nothing is lost but what a queue for data has no room for: they send nothing else again
 #[test]
 fn phost_and_dcpim_end_every_flow() {
-    // cases with an odd seed cut cables
+    // cases with an odd seed cut links
     for case in (0..48).step_by(2).map(Case::draw) {
         let mut case = case;
         case.link.loss = LossModel::None;
@@ -586,7 +586,7 @@ fn phost_and_dcpim_end_every_flow() {
 /// a receiver does not know
 #[test]
 fn homa_and_sird_end_every_flow() {
-    // cases with an odd seed cut cables
+    // cases with an odd seed cut links
     for case in (0..48).step_by(2).map(Case::draw) {
         let mut case = case;
         case.link.loss = LossModel::None;
@@ -623,7 +623,7 @@ fn homa_and_sird_end_every_flow() {
 /// nothing is lost: what a queue has no room for loses its payload and is asked for again
 #[test]
 fn ndp_ends_every_flow() {
-    // cases with an odd seed cut cables
+    // cases with an odd seed cut links
     for case in (0..48).step_by(2).map(Case::draw) {
         let mut case = Case { spines: 3, ..case };
         case.link.loss = LossModel::None;

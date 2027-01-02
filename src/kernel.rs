@@ -14,6 +14,7 @@ mod node;
 mod parallel;
 mod plan;
 mod sequential;
+mod sort;
 mod store;
 mod ties;
 mod time;

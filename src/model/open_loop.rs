@@ -89,6 +89,12 @@ struct Arrived {
     all: u64,
 }
 
+impl Arrived {
+    fn is_complete(&self) -> bool {
+        self.all > 0 && self.packets.next() == self.all
+    }
+}
+
 /// what has arrived of one flow
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[non_exhaustive]
@@ -144,8 +150,7 @@ impl OpenLoop {
     pub fn received(&self, src: HostId, flow: u32) -> Option<Received> {
         let place = self.places.get(&(src, flow))?;
         let arrived = &self.arrived[*place as usize];
-        let is_complete = arrived.all > 0 && arrived.packets.next() == arrived.all;
-        (!is_complete).then(|| Received {
+        (!arrived.is_complete()).then(|| Received {
             packets: arrived.packets.len(),
             ..arrived.received
         })
@@ -158,14 +163,9 @@ impl OpenLoop {
 
     #[inline(always)]
     fn place(&mut self, flow: (HostId, u32)) -> usize {
-        if self.latest.0 != key(flow) {
-            self.find(flow);
+        if self.latest.0 == key(flow) {
+            return self.latest.1 as usize;
         }
-        self.latest.1 as usize
-    }
-
-    #[inline(never)]
-    fn find(&mut self, flow: (HostId, u32)) {
         let place = *self.places.entry(flow).or_insert_with(|| {
             self.free.pop().unwrap_or_else(|| {
                 self.arrived.push(Arrived::default());
@@ -173,6 +173,7 @@ impl OpenLoop {
             })
         });
         self.latest = (key(flow), place);
+        place as usize
     }
 
     fn forget(&mut self, flow: (HostId, u32)) {
@@ -329,8 +330,12 @@ impl Transport for OpenLoop {
         } = packet.header;
         let is_whole = !packet.trim.is_trimmed();
         let mut size = u64::from(payload);
-        // without copies a flow of one packet needs no place
-        if N::HAS_DUPLICATES || !(is_whole && is_last && number == 0) {
+        let needs_place = N::HAS_DUPLICATES || !(is_whole && is_last && number == 0);
+        if !needs_place {
+            if !self.places.is_empty() {
+                self.forget((src, flow));
+            }
+        } else {
             let place = self.place((src, flow));
             let Arrived {
                 received,

@@ -19,7 +19,7 @@ Each page takes published results, runs their scenario in margay, and compares. 
 | --- | --- | --- |
 | [HPCC](hpcc-2019/README.md), DCQCN, TIMELY and DCTCP, SIGCOMM 2019 | the HPCC authors' ns-3, 320 hosts | mean FCT slowdown within 3% at 30% and 50% load |
 | [DCQCN and PFC](dcqcn-2015/README.md), SIGCOMM 2015 | testbed at 40 Gb/s | a victim of PFC gets 9.3 Gb/s, and 10 on the testbed. With 2 more senders it gets 4.7 and 4.5 |
-| [PowerTCP](powertcp-2022/README.md) and 5 others, NSDI 2022 | the authors' ns-3, 10:1 incast | peak queue within 3%, average queue within 4% |
+| [PowerTCP](powertcp-2022/README.md) and 5 others, NSDI 2022 | the authors' ns-3, 10:1 incast | peak queue within 2%, average queue within 4% |
 | [IRN](irn-2018/README.md), SIGCOMM 2018 | the ConWeave authors' ns-3 with 2 rules corrected, 128 hosts | mean FCT 1% to 6% higher for IRN, and within 3% for go-back-N with PFC |
 | | the paper, 54 hosts | IRN beats RoCEv2 with PFC by 2.7x to 3.7x at 70% load, and by 2.8x to 3.7x in the paper |
 | [Bolt](bolt-2023/README.md), NSDI 2023 | the paper, 5,000:1 incast | 99th percentile queueing delay 51% below that of HPCC, and 41% in the paper |

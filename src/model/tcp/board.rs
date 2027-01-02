@@ -89,7 +89,7 @@ impl Lane {
 }
 
 #[derive(Clone, Copy)]
-struct Sent {
+pub(super) struct Sent {
     at: Time,
     fate: Fate,
     /// it left more than once
@@ -280,14 +280,9 @@ impl Board {
     }
 
     /// an ACK up to byte `ack` and for the bytes of `sack`, brought about by a segment that
-    /// left at `ts`
-    pub fn acknowledge(
-        &mut self,
-        now: Time,
-        ack: u64,
-        sack: Range<u64>,
-        ts: Time,
-    ) -> Option<RateSample> {
+    /// left at `ts`. returns the segment that left last of those that it is the first to tell of
+    #[inline]
+    pub fn acknowledge(&mut self, now: Time, ack: u64, sack: Range<u64>, ts: Time) -> Option<Sent> {
         let mut newest = None;
         self.lane.news = 0;
         self.others.iter_mut().for_each(|lane| lane.news = 0);
@@ -310,7 +305,7 @@ impl Board {
             self.lane(tdn).sacked += 1;
             number = self.not_arrived(number);
         }
-        newest.and_then(|(_, sent)| self.sample(sent, now))
+        newest.map(|(_, sent)| sent)
     }
 
     /// the first from `number` on that is not known to have arrived
@@ -359,7 +354,7 @@ impl Board {
     }
 
     /// the rate of delivery from when `sent` left to `now`. a sample over less than an RTT is none
-    fn sample(&self, sent: Sent, now: Time) -> Option<RateSample> {
+    pub fn sample(&self, sent: Sent, now: Time) -> Option<RateSample> {
         let interval = (sent.at - sent.first_sent).max(now - sent.delivered_at);
         let delivered = self.delivered - sent.delivered;
         (interval >= self.lane.min_rtt && interval > Duration::ZERO).then(|| RateSample {
@@ -571,7 +566,9 @@ mod tests {
         sack: (u64, u64),
     ) -> Option<RateSample> {
         let (ts, sack) = (at(number), sack.0 * MSS..sack.1 * MSS);
-        board.acknowledge(ts + Duration::from_us(100), ack * MSS, sack, ts)
+        let now = ts + Duration::from_us(100);
+        let newest = board.acknowledge(now, ack * MSS, sack, ts)?;
+        board.sample(newest, now)
     }
 
     /// by hand. the first ACK comes after 100 us and tells of 1 segment, the tenth after
@@ -589,7 +586,7 @@ mod tests {
         let tenth = acknowledge(&mut board, 9, 10, (0, 0)).unwrap();
         assert_eq!(tenth.rate, Rate::per(10 * MSS, Duration::from_us(109)));
         let next = board.acknowledge(at(200), 11 * MSS, 0..0, at(100));
-        let next = next.unwrap();
+        let next = board.sample(next.unwrap(), at(200)).unwrap();
         assert_eq!((next.rate, next.prior_delivered), (Rate::mbps(800), MSS));
         assert_eq!((board.in_flight(), board.delivered()), (0, 11 * MSS));
     }

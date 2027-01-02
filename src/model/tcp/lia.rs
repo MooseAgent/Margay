@@ -30,6 +30,11 @@ impl Default for Lia {
 }
 
 impl CongestionControl for Lia {
+    #[inline(always)]
+    fn takes_deliveries(&self) -> bool {
+        false
+    }
+
     /// `alpha = cwnd_total * max(cwnd / rtt^2) / sum(cwnd / rtt)^2`, so `linked` is
     /// `cwnd * (sum(cwnd / rtt) / (cwnd / rtt))^2` for the subflow of that maximum
     fn on_subflows(&mut self, subflows: &[Subflow]) {

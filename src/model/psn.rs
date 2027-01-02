@@ -47,11 +47,6 @@ impl PsnSet {
         self.base + u64::from(first.trailing_ones())
     }
 
-    pub fn len(&self) -> u64 {
-        let words = self.ring().iter();
-        self.base + words.map(|word| u64::from(word.count_ones())).sum::<u64>()
-    }
-
     /// PSNs `64 * at` to `64 * at + 63`, lowest bit first
     pub fn word(&self, at: u64) -> u64 {
         let ring = self.ring();
@@ -181,7 +176,6 @@ mod tests {
                 assert_eq!(set.next(), next);
                 assert_eq!(set.has_gaps(), highest > next);
                 assert_eq!(set.end(), highest + 1);
-                assert_eq!(set.len(), start + plain.len() as u64);
                 assert_eq!(set.last_word(), highest.max(next) / 64);
                 assert!((start..start + 400).all(|psn| set.has(psn) == plain.contains(&psn)));
                 if start == 0 {
@@ -201,7 +195,7 @@ mod tests {
         assert!((0..5_000u64).all(|psn| set.insert(psn)));
         assert!((5_001..14_000u64).all(|psn| set.insert(psn) && set.next() == psn + 1));
         assert!(set.far.is_empty());
-        assert_eq!((set.len(), set.end()), (14_000, 14_000));
+        assert_eq!(set.end(), 14_000);
     }
 
     #[test]

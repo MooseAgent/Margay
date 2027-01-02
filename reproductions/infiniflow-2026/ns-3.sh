@@ -64,7 +64,7 @@ if [ ! -e "$build/build.ninja" ]; then
     cmake -S "$ns3" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=release -DNS3_ASSERT=OFF -DNS3_LOG=OFF \
         -DNS3_EXAMPLES=ON -DNS3_WARNINGS=OFF -DNS3_WARNINGS_AS_ERRORS=OFF -DNS3_NATIVE_OPTIMIZATIONS=ON \
         -DNS3_PRECOMPILE_HEADERS=OFF -DNS3_OUTPUT_DIRECTORY="$build/out" -DNS3_ENABLED_MODULES="$modules" \
-        -DCMAKE_CXX_FLAGS="-w -ffp-contract=off -DQ_CNT=$lanes -DP_CNT=$ports -DF_CNT=$((lanes + 1025)) -DOUTPUT_1=$output" \
+        -DCMAKE_CXX_FLAGS="-w -DQ_CNT=$lanes -DP_CNT=$ports -DF_CNT=$((lanes + 1025)) -DOUTPUT_1=$output" \
         >"$build/configure.log" 2>&1 || { echo "cmake failed: $build/configure.log" >&2; exit 1; }
     # a build writes it, and the repository has one
     git -C "$ns3" checkout -q HEAD -- .lock-ns3_linux_build
